@@ -108,10 +108,13 @@ import com.example.app.ui.components.SheetTitle
 import com.example.app.ui.components.TabutBottomSheet
 import com.example.app.ui.components.TabutLogo
 import com.example.app.ui.components.TabutSwitch
+import com.example.app.ui.components.UpdateSettingsCard
 import com.example.app.ui.components.builtInAvatarAsset
 import com.example.app.ui.components.builtInAvatarIndex
 import com.example.app.ui.theme.AppDimens
 import com.example.app.ui.theme.TabutColors
+import com.example.app.update.UpdateManager
+import com.example.app.update.UpdatePhase
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -127,12 +130,14 @@ fun SettingsScreen(
     api: ApiClient,
     appLockStore: AppLockStore,
     authRepository: AuthRepository,
+    updateManager: UpdateManager,
     onLogout: () -> Unit,
     onScanDeviceCode: () -> Unit,
     onAccountDeleted: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val mode by themeStore.mode.collectAsState(initial = AppThemeMode.LIGHT)
+    val updateState by updateManager.state.collectAsState()
     val showCallTimer by callPrefsStore.showCallTimer.collectAsState(initial = true)
     val lockState by appLockStore.state.collectAsState()
     val context = LocalContext.current
@@ -288,6 +293,8 @@ fun SettingsScreen(
                 }) { Text("Remove photo", color = TabutColors.Blue, fontWeight = FontWeight.W600) }
             }
         }
+        item { SectionLabelCaps("App update") }
+        item { UpdateSettingsCard(updateManager) }
         item { SectionLabelCaps("Appearance") }
         item {
             SettingRowCard(
@@ -338,9 +345,35 @@ fun SettingsScreen(
                     Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) { TabutLogo(size = 30.dp) }
                 },
                 trailing = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Outlined.CheckCircle, null, Modifier.size(16.dp), tint = TabutColors.Success)
-                        Text(" Latest version", color = TabutColors.Success, fontSize = 13.sp, fontWeight = FontWeight.W600)
+                    when (updateState.phase) {
+                        UpdatePhase.READY -> Text(
+                            "Update ready",
+                            color = TabutColors.Blue,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.W700,
+                        )
+                        UpdatePhase.DOWNLOADING -> Text(
+                            "Downloading ${updateState.progressPercent}%",
+                            color = TabutColors.Blue,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.W700,
+                        )
+                        UpdatePhase.AVAILABLE -> Text(
+                            "Update available",
+                            color = TabutColors.Blue,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.W700,
+                        )
+                        UpdatePhase.UP_TO_DATE -> Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Outlined.CheckCircle, null, Modifier.size(16.dp), tint = TabutColors.Success)
+                            Text(" Latest version", color = TabutColors.Success, fontSize = 13.sp, fontWeight = FontWeight.W600)
+                        }
+                        else -> Text(
+                            "v${BuildConfig.VERSION_NAME}",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.W600,
+                        )
                     }
                 },
             ) { message = "Tabut v${BuildConfig.VERSION_NAME} · Native Kotlin · End-to-end encrypted" }

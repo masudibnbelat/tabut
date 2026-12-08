@@ -13,6 +13,7 @@ import com.example.app.data.remote.E2eeService
 import com.example.app.data.remote.TabutSocket
 import com.example.app.data.repository.AuthRepository
 import com.example.app.data.repository.ChatRepository
+import com.example.app.update.UpdateManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -47,6 +48,9 @@ class TabutApplication : Application() {
     lateinit var callManager: LiveKitCallManager
         private set
 
+    lateinit var updateManager: UpdateManager
+        private set
+
     private val _deepLink = MutableStateFlow<String?>(null)
     val deepLink: StateFlow<String?> get() = _deepLink
 
@@ -65,6 +69,11 @@ class TabutApplication : Application() {
         e2eeService = E2eeService(this, api) { authRepository.session.value?.token }
         chatRepository = ChatRepository(this, database, api, socket, e2eeService)
         callManager = LiveKitCallManager(this, api, chatRepository, e2eeService) { authRepository.session.value }
+        // Automatic updates: check GitHub Releases in the background
+        // as soon as the app opens and download a newer version
+        // without waiting for the user to ask.
+        updateManager = UpdateManager(this)
+        updateManager.start()
 
         applicationScope.launch {
             authRepository.session.collect { session ->

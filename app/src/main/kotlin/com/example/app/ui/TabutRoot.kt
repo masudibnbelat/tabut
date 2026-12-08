@@ -60,6 +60,8 @@ import com.example.app.ui.components.clickableScale
 import com.example.app.ui.theme.TabutColors
 import com.example.app.ui.components.TabutToast
 import com.example.app.ui.components.TopToastHost
+import com.example.app.ui.components.UpdateInstallSheet
+import com.example.app.update.UpdatePhase
 import com.example.app.ui.theme.screenWidthPercent
 import com.example.app.ui.components.QrCodes
 import com.example.app.ui.screens.AppLockUnlockScreen
@@ -100,6 +102,7 @@ fun TabutRoot(app: TabutApplication, inPip: Boolean = false) {
     var documentsOpen by remember { mutableStateOf(false) }
     var jumpMessageId by remember { mutableStateOf<String?>(null) }
     val callState by app.callManager.state.collectAsState()
+    val updateState by app.updateManager.state.collectAsState()
     val showCallTimer by app.callPrefsStore.showCallTimer.collectAsState(initial = true)
     // Minimised call: the call keeps running (foreground service)
     // while the user is back in the app; the mini bar brings the
@@ -191,6 +194,12 @@ fun TabutRoot(app: TabutApplication, inPip: Boolean = false) {
 
     LaunchedEffect(deepLink, session?.token, repoOwner) {
         val link = deepLink ?: return@LaunchedEffect
+        // Update notification tap: show the install sheet.
+        if (link == "tabut://update") {
+            app.updateManager.showInstallModal()
+            app.consumeDeepLink()
+            return@LaunchedEffect
+        }
         if (session == null) return@LaunchedEffect
         val username = QrCodes.parseUser(link)
         val groupCode = QrCodes.parseGroupInvite(link)
@@ -434,6 +443,7 @@ fun TabutRoot(app: TabutApplication, inPip: Boolean = false) {
                         api = app.api,
                         appLockStore = app.appLockStore,
                         authRepository = app.authRepository,
+                        updateManager = app.updateManager,
                         onLogout = { scope.launch { app.authRepository.logout() } },
                         onOpenChat = { selectedContact = it },
                         onNewChat = { searchOpen = true },
@@ -564,6 +574,19 @@ fun TabutRoot(app: TabutApplication, inPip: Boolean = false) {
                                 onCreated = { selectedContact = it; groupCreateOpen = false; groupInvite = "" },
                             )
                         }
+                    }
+                }
+                // A downloaded update offers its install sheet as
+                // soon as it is ready, wherever the user is. It
+                // never covers an active call or the app lock.
+                if (initialized &&
+                    updateState.phase == UpdatePhase.READY &&
+                    !updateState.installModalDismissed &&
+                    !locked &&
+                    callState.phase == com.example.app.call.CallPhase.IDLE
+                ) {
+                    UpdateInstallSheet(app.updateManager) {
+                        app.updateManager.dismissInstallModal()
                     }
                 }
                 TopToastHost()

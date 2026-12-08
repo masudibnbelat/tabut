@@ -45,24 +45,46 @@ android {
         }
     }
 
+    // CI (GitHub Actions) signs with the keystore from repository
+    // secrets so auto-update APKs carry the same signature as the
+    // installed app. Local builds keep using the debug key.
+    signingConfigs {
+        val ciKeystorePath = System.getenv("TABUT_KEYSTORE_FILE")
+        if (!ciKeystorePath.isNullOrBlank()) {
+            create("ciRelease") {
+                storeFile = file(ciKeystorePath)
+                storePassword = System.getenv("TABUT_KEYSTORE_PASSWORD") ?: ""
+                keyAlias = System.getenv("TABUT_KEY_ALIAS") ?: ""
+                keyPassword = System.getenv("TABUT_KEY_PASSWORD") ?: ""
+            }
+        }
+    }
+
     buildTypes {
         debug {
             buildConfigField("String", "LIVEKIT_TOKEN_PATH", "\"/calls/token\"")
             buildConfigField("String", "LIVEKIT_URL", "\"\"")
             buildConfigField("String", "SERVER_BASE_URL", "\"$serverBaseUrl\"")
             buildConfigField("String", "SERVER_WS_URL", "\"$serverWsUrl\"")
+            buildConfigField("String", "GITHUB_UPDATE_REPO", "\"masudibnbelat/tabut\"")
         }
         release {
             buildConfigField("String", "LIVEKIT_TOKEN_PATH", "\"/calls/token\"")
             buildConfigField("String", "LIVEKIT_URL", "\"\"")
             buildConfigField("String", "SERVER_BASE_URL", "\"$serverBaseUrl\"")
             buildConfigField("String", "SERVER_WS_URL", "\"$serverWsUrl\"")
+            buildConfigField("String", "GITHUB_UPDATE_REPO", "\"masudibnbelat/tabut\"")
             isMinifyEnabled = true
             isShrinkResources = true
             // Personal build: sign release with the debug key so
             // `installRelease` works on your own phone. The release
-            // build is dramatically faster than debug.
-            signingConfig = signingConfigs.getByName("debug")
+            // build is dramatically faster than debug. On CI the
+            // secret keystore takes over (see signingConfigs above).
+            signingConfig = if (!System.getenv("TABUT_KEYSTORE_FILE").isNullOrBlank()) {
+                signingConfigs.getByName("ciRelease")
+            } else {
+                signingConfigs.getByName("debug")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

@@ -1,0 +1,93 @@
+name: Release
+
+# Push a version tag (for example v3.0.9) and this workflow builds
+# the release APKs and publishes them as a GitHub Release. Phones
+# running Tabut 3.0.8 or newer then download the update by
+# themselves. See AUTO_UPDATE.md for the one-time setup.
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the tagged code
+        uses: actions/checkout@v4
+
+      - name: Verify the tag matches versionName
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          VERSION_NAME=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts | head -n 1)
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          echo "versionName in code: $VERSION_NAME"
+          echo "tag version:         $TAG_VERSION"
+          if [ "$VERSION_NAME" != "$TAG_VERSION" ]; then
+            echo "::error::Tag v$TAG_VERSION does not match versionName $VERSION_NAME in app/build.gradle.kts. Bump the version, commit, then tag again."
+            exit 1
+          fi
+
+      - name: Verify signing secrets exist
+        env:
+          TABUT_KEYSTORE_BASE64: ${{ secrets.TABUT_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$TABUT_KEYSTORE_BASE64" ]; then
+            echo "::error::TABUT_KEYSTORE_BASE64 secret is missing. Auto-update APKs must be signed with the same key as the installed app, otherwise Android refuses the update. Follow the one-time setup in AUTO_UPDATE.md, then run this workflow again."
+            exit 1
+          fi
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Decode the signing keystore
+        env:
+          TABUT_KEYSTORE_BASE64: ${{ secrets.TABUT_KEYSTORE_BASE64 }}
+        run: |
+          echo "$TABUT_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/tabut.keystore"
+          echo "TABUT_KEYSTORE_FILE=$RUNNER_TEMP/tabut.keystore" >> "$GITHUB_ENV"
+
+      - name: Build release APKs
+        env:
+          TABUT_KEYSTORE_PASSWORD: ${{ secrets.TABUT_KEYSTORE_PASSWORD }}
+          TABUT_KEY_ALIAS: ${{ secrets.TABUT_KEY_ALIAS }}
+          TABUT_KEY_PASSWORD: ${{ secrets.TABUT_KEY_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleRelease --stacktrace
+
+      - name: Name the APKs for the release
+        run: |
+          VERSION_NAME=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts | head -n 1)
+          mkdir -p dist
+          cp app/build/outputs/apk/release/app-arm64-v8a-release.apk "dist/Tabut-$VERSION_NAME-arm64-v8a.apk"
+          cp app/build/outputs/apk/release/app-armeabi-v7a-release.apk "dist/Tabut-$VERSION_NAME-armeabi-v7a.apk"
+          cp app/build/outputs/apk/release/app-universal-release.apk "dist/Tabut-$VERSION_NAME-universal.apk"
+          ls -lh dist
+
+      - name: Upload APKs as a build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: tabut-apks
+          path: dist/*.apk
+
+      - name: Publish the GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.apk
+          fail_on_unmatched_files: true
+          generate_release_notes: true
+          body: |
+            Tabut phones running 3.0.8 or newer download this update automatically in the background and offer the install when it is ready. Manual install: pick the APK for your phone (arm64-v8a for most modern phones).

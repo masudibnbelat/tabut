@@ -41,6 +41,13 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        // Back in the app: offer a downloaded update again and
+        // refresh a stale update check in the background.
+        (application as TabutApplication).updateManager.onForeground()
+    }
+
     override fun onDestroy() {
         activityScope.cancel()
         super.onDestroy()

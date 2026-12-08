@@ -34,7 +34,7 @@ The project uses a 2 GB Gradle heap, a 512 MB Metaspace cap, one worker, and in-
 
 The debug APK assembled successfully, its APK v2 signature was verified, and the JVM QR parsing tests passed. Runtime testing on an Android device/emulator was not available in the build sandbox, so device testing is still required for Flutter migration/interoperability, prekeys, app lock, QR camera handling, groups, stories, Black Hole, profile uploads, and screen/camera sharing.
 
-Known remaining gaps: voice/video calls, push/FCM, automatic update download/install, group-photo editing, and some Flutter-only control-message variants are not fully ported. Group reactions/editing/deleting remain disabled in the UI; direct-chat controls are implemented.
+Known remaining gaps: voice/video calls, push/FCM, group-photo editing, and some Flutter-only control-message variants are not fully ported. Automatic update download/install was added in 3.0.8 (see AUTO_UPDATE.md). Group reactions/editing/deleting remain disabled in the UI; direct-chat controls are implemented.
 
 ## Native LiveKit calls (2.8.0-kotlin, code 179)
 
@@ -59,3 +59,13 @@ The supplied Flutter 2.8.0 call service uses flutter_webrtc rather than
 LiveKit, so LiveKit calls require both clients on this protocol. The build
 successfully compiles, but actual calls still require a two-device test against
 the configured LiveKit server. Background/FCM call ringing is not implemented.
+
+## Automatic updates (3.0.8)
+
+Tabut checks this repository's GitHub Releases when the app opens,
+downloads a newer version in the background (Settings → App update
+shows the percentage), verifies it, and offers the install in a
+sheet when it is ready. Publishing is one tag push: the Release
+workflow builds the APKs and attaches them to the release. Full
+setup, publishing and troubleshooting notes live in
+[AUTO_UPDATE.md](AUTO_UPDATE.md).
