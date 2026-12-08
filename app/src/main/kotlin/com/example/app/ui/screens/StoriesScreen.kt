@@ -240,7 +240,7 @@ fun StoriesScreen(session: Session, api: ApiClient, repository: ChatRepository, 
                 modifier = Modifier.weight(1f),
                 beyondViewportPageCount = 1,
             ) { page ->
-                val pageOffset = pagerState.getOffsetFractionForPage(page)
+                val pageOffset = (pagerState.currentPage - page) + pagerState.currentPageOffsetFraction
                 Box(
                     Modifier.fillMaxSize().graphicsLayer {
                         val distance = kotlin.math.abs(pageOffset).coerceIn(0f, 1f)

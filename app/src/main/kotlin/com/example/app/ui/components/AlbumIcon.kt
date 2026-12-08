@@ -28,6 +28,6 @@ val AlbumIcon: ImageVector by lazy {
         viewportHeight = 512f,
     ).addPath(
         pathData = PathParser().parsePathString(ALBUM_PATH).toNodes(),
-        pathFill = SolidColor(Color.Black),
+        fill = SolidColor(Color.Black),
     ).build()
 }

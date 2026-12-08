@@ -713,3 +713,52 @@ private fun ControlCircle(icon: ImageVector, label: String, active: Boolean, onC
         )
     }
 }
+
+/** Share / Join switch with a sliding blue indicator. */
+@Composable
+private fun SegmentedShareJoin(joining: Boolean, onSelect: (Boolean) -> Unit) {
+    BoxWithConstraints(
+        Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(AppDimens.RadiusPill))
+            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+            .padding(4.dp),
+    ) {
+        val segmentWidth = maxWidth / 2
+        val indicatorOffset by animateDpAsState(
+            targetValue = if (joining) segmentWidth else 0.dp,
+            animationSpec = tween(240),
+            label = "segment",
+        )
+        Box(
+            Modifier.offset(x = indicatorOffset).width(segmentWidth).height(44.dp)
+                .clip(RoundedCornerShape(AppDimens.RadiusPill))
+                .background(TabutColors.Blue),
+        )
+        Row(Modifier.fillMaxWidth()) {
+            listOf(false to "Share", true to "Join").forEach { (isJoin, label) ->
+                Box(
+                    Modifier.weight(1f).height(44.dp).clickableScale(0.97f) { onSelect(isJoin) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        label,
+                        fontWeight = FontWeight.W700,
+                        fontSize = AppDimens.TextBody.scaled(),
+                        color = if (joining == isJoin) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** One quiet line for the host: who is watching right now. */
+private fun hostViewerLine(viewerName: String, webViewerCount: Int, viewerCount: Int): String {
+    if (viewerCount <= 0) return "Live · no one is watching yet"
+    val who = when {
+        viewerName.isNotBlank() && viewerCount == 1 -> "$viewerName is watching"
+        viewerCount == 1 -> "1 person is watching"
+        else -> "$viewerCount people are watching"
+    }
+    return if (webViewerCount > 0) "$who · $webViewerCount in a browser" else who
+}

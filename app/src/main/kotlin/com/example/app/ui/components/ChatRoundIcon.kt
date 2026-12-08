@@ -30,7 +30,7 @@ val ChatRoundIcon: ImageVector by lazy {
         viewportHeight = 24f,
     ).addPath(
         pathData = PathParser().parsePathString(CHAT_ROUND_PATH).toNodes(),
-        pathStroke = SolidColor(Color.Black),
+        stroke = SolidColor(Color.Black),
         strokeLineWidth = 1.5f,
         strokeLineCap = StrokeCap.Round,
         strokeLineJoin = StrokeJoin.Round,
@@ -46,6 +46,6 @@ val ChatRoundIconFilled: ImageVector by lazy {
         viewportHeight = 24f,
     ).addPath(
         pathData = PathParser().parsePathString(CHAT_ROUND_PATH).toNodes(),
-        pathFill = SolidColor(Color.Black),
+        fill = SolidColor(Color.Black),
     ).build()
 }
