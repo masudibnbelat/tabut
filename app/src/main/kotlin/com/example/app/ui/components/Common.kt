@@ -442,6 +442,7 @@ fun AvatarImage(
     size: Dp = 52.dp,
     kind: String? = null,
     online: Boolean? = null,
+    photoVersion: Long = 0L,
 ) {
     val api = remember { ApiClient() }
     val scaledSize = size.scaled()
@@ -450,7 +451,9 @@ fun AvatarImage(
             BuiltInAvatar(builtInAvatarIndex(name, kind), size = scaledSize)
         } else {
             SubcomposeAsyncImage(
-                model = api.avatarUrl(username),
+                // Group contacts carry the group id as username;
+                // their photo lives at the group photo address.
+                model = if (kind == "group") api.groupPhotoUrl(username, photoVersion) else api.avatarUrl(username),
                 contentDescription = name,
                 modifier = Modifier.size(scaledSize).clip(CircleShape),
                 contentScale = ContentScale.Crop,
@@ -541,9 +544,9 @@ fun FilterPill(label: String, selected: Boolean, onClick: () -> Unit) {
         Text(
             label,
             color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface,
-            fontSize = AppDimens.TextBody,
+            fontSize = AppDimens.TextCaption,
             fontWeight = if (selected) FontWeight.W700 else FontWeight.W500,
-            modifier = Modifier.padding(horizontal = 20.dp, vertical = 11.dp),
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
         )
     }
 }

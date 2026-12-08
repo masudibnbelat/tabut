@@ -71,23 +71,49 @@ fun MediaFilesScreen(repository: ChatRepository, chatId: String?, initialTab: In
     }
     val docs = messages.filter { it.kind == MessageKind.DOCUMENT && it.deletedBy.isNullOrBlank() }.sortedByDescending { it.timestamp }
 
-    // Document-picker mode (chatId == null) lists the phone's own
-    // documents from MediaStore, not chat history.
+    // Document-picker mode (chatId == null) scans the phone's own
+    // documents (PDF, Office files, text, archives…), not chat
+    // history. MediaStore alone misses files it never indexed or
+    // stored with a generic MIME type, so with all-files access
+    // the scan also walks shared storage directly.
     var deviceDocs by remember { mutableStateOf<List<DeviceDoc>>(emptyList()) }
     var docsLoading by remember { mutableStateOf(chatId == null) }
+    var scanNonce by remember { mutableIntStateOf(0) }
     var storageGranted by remember {
         mutableStateOf(
-            android.os.Build.VERSION.SDK_INT >= 33 ||
-                androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.READ_EXTERNAL_STORAGE) == android.content.pm.PackageManager.PERMISSION_GRANTED,
+            androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.READ_EXTERNAL_STORAGE) == android.content.pm.PackageManager.PERMISSION_GRANTED,
+        )
+    }
+    var allFilesAccess by remember {
+        mutableStateOf(
+            android.os.Build.VERSION.SDK_INT >= 30 && android.os.Environment.isExternalStorageManager(),
         )
     }
     val storageLauncher = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { granted ->
         storageGranted = granted
     }
-    LaunchedEffect(chatId, storageGranted) {
+    // Returning from the system settings page refreshes the
+    // all-files answer and rescans.
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                val now = android.os.Build.VERSION.SDK_INT >= 30 && android.os.Environment.isExternalStorageManager()
+                if (now != allFilesAccess) {
+                    allFilesAccess = now
+                    scanNonce++
+                }
+                storageGranted = androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.READ_EXTERNAL_STORAGE) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val canScan = allFilesAccess || storageGranted || android.os.Build.VERSION.SDK_INT >= 33
+    LaunchedEffect(chatId, storageGranted, allFilesAccess, scanNonce) {
         if (chatId == null) {
             docsLoading = true
-            deviceDocs = if (storageGranted) loadDeviceDocuments(context) else emptyList()
+            deviceDocs = if (canScan) loadDeviceDocuments(context) else emptyList()
             docsLoading = false
         }
     }
@@ -164,15 +190,64 @@ fun MediaFilesScreen(repository: ChatRepository, chatId: String?, initialTab: In
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh, contentColor = MaterialTheme.colorScheme.onSurface),
                     elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp, pressedElevation = 0.dp),
                 ) { Icon(Icons.Outlined.FolderOpen, null, Modifier.size(19.dp)); Text(" Browse files…", fontWeight = FontWeight.W700) }
+                // Scan card: rescan the phone, and (on Android 11+)
+                // offer all-files access so the scan can see every
+                // document, not only the ones MediaStore indexed.
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    shape = RoundedCornerShape(20.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                ) {
+                    Column(Modifier.padding(16.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Documents on this phone", fontWeight = FontWeight.W700, fontSize = 16.sp)
+                                Text(
+                                    when {
+                                        docsLoading -> "Scanning…"
+                                        deviceDocs.isEmpty() -> "No documents found yet"
+                                        deviceDocs.size == 1 -> "1 document found"
+                                        else -> "${deviceDocs.size} documents found"
+                                    },
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontSize = 13.sp,
+                                    modifier = Modifier.padding(top = 2.dp),
+                                )
+                            }
+                            if (docsLoading) CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.5.dp)
+                            else IconButton(onClick = { scanNonce++ }) {
+                                Icon(Icons.Outlined.Refresh, "Rescan documents", tint = TabutColors.Blue)
+                            }
+                        }
+                        if (!allFilesAccess && android.os.Build.VERSION.SDK_INT >= 30) {
+                            Text(
+                                "Allow all-files access so the scan can find every PDF and Office file on the phone.",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = 13.sp,
+                                modifier = Modifier.padding(top = 8.dp),
+                            )
+                            Spacer(Modifier.height(10.dp))
+                            PillButton("Allow all-files access", {
+                                val intent = Intent(
+                                    android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                                    Uri.parse("package:${context.packageName}"),
+                                )
+                                runCatching { context.startActivity(intent) }.onFailure {
+                                    runCatching { context.startActivity(Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)) }
+                                }
+                            }, Modifier.fillMaxWidth())
+                        }
+                    }
+                }
             }
             if (chatId == null) {
                 when {
-                    !storageGranted -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    !canScan -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.padding(horizontal = 36.dp)) {
                             EmptyIllustration(
                                 icon = Icons.Outlined.Description,
                                 title = "Allow storage access",
-                                subtitle = "Tabut needs storage access to list your documents. You can also use Browse files… above.",
+                                subtitle = "Tabut needs storage access to scan your documents. You can also use Browse files… above.",
                             )
                             PillButton("Allow access", { storageLauncher.launch(android.Manifest.permission.READ_EXTERNAL_STORAGE) }, Modifier.fillMaxWidth(0.7f))
                         }
@@ -182,7 +257,7 @@ fun MediaFilesScreen(repository: ChatRepository, chatId: String?, initialTab: In
                         EmptyIllustration(
                             icon = Icons.Outlined.Description,
                             title = "No documents found",
-                            subtitle = "No documents matched here. Tap Browse files… to pick from storage.",
+                            subtitle = "Tap the rescan button above, allow all-files access for a full scan, or use Browse files… to pick from storage.",
                         )
                     }
                     else -> LazyColumn(Modifier.fillMaxSize()) {
@@ -205,7 +280,11 @@ fun MediaFilesScreen(repository: ChatRepository, chatId: String?, initialTab: In
                                 Column(Modifier.weight(1f).padding(start = 14.dp)) {
                                     Text(doc.name, fontWeight = FontWeight.W600, maxLines = 2)
                                     val sizeLabel = when { doc.size >= 1024 * 1024 -> "%.1f MB".format(doc.size / 1024.0 / 1024.0); doc.size >= 1024 -> "%.1f KB".format(doc.size / 1024.0); doc.size > 0 -> "${doc.size} B"; else -> "File" }
-                                    Text("$sizeLabel • ${SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date(doc.modified))}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    val folder = doc.path.substringBeforeLast('/', "").substringAfterLast('/', "")
+                                    Text(
+                                        "$sizeLabel • ${SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date(doc.modified))}" + if (folder.isNotBlank()) " • $folder" else "",
+                                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
+                                    )
                                 }
                                 Icon(Icons.AutoMirrored.Outlined.Send, null, tint = TabutColors.Blue)
                             }
@@ -300,7 +379,13 @@ private fun MediaTabs(tabs: List<String>, selected: Int, onSelect: (Int) -> Unit
 }
 
 
-private data class DeviceDoc(val uri: Uri, val name: String, val size: Long, val modified: Long)
+private data class DeviceDoc(val uri: Uri, val name: String, val size: Long, val modified: Long, val path: String = "")
+
+private val DOCUMENT_EXTENSIONS = listOf(
+    "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx",
+    "txt", "csv", "rtf", "epub", "odt", "ods", "odp",
+    "zip", "rar", "7z", "md",
+)
 
 private val DOCUMENT_MIMES = listOf(
     "application/pdf",
@@ -320,10 +405,19 @@ private val DOCUMENT_MIMES = listOf(
     "application/vnd.oasis.opendocument.presentation",
 )
 
-/** Lists documents across the phone's storage via MediaStore. */
+/**
+ * Scans the phone for documents: MediaStore matched by MIME type
+ * AND by file extension (many files carry a generic MIME type),
+ * plus — with all-files access — a direct walk of shared storage
+ * so unindexed files are found too. Newest first.
+ */
 private suspend fun loadDeviceDocuments(context: android.content.Context): List<DeviceDoc> =
     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-        val out = mutableListOf<DeviceDoc>()
+        val byKey = LinkedHashMap<String, DeviceDoc>()
+        fun add(doc: DeviceDoc) {
+            val key = doc.path.ifBlank { "${doc.name.lowercase()}:${doc.size}" }
+            if (key !in byKey) byKey[key] = doc
+        }
         val collection = android.provider.MediaStore.Files.getContentUri("external")
         val projection = arrayOf(
             android.provider.MediaStore.Files.FileColumns._ID,
@@ -331,31 +425,77 @@ private suspend fun loadDeviceDocuments(context: android.content.Context): List<
             android.provider.MediaStore.Files.FileColumns.SIZE,
             android.provider.MediaStore.Files.FileColumns.DATE_MODIFIED,
             android.provider.MediaStore.Files.FileColumns.MIME_TYPE,
+            android.provider.MediaStore.Files.FileColumns.DATA,
         )
-        val placeholders = DOCUMENT_MIMES.joinToString(",") { "?" }
+        val mimePlaceholders = DOCUMENT_MIMES.joinToString(",") { "?" }
+        val nameClauses = DOCUMENT_EXTENSIONS.joinToString(" OR ") {
+            "${android.provider.MediaStore.Files.FileColumns.DISPLAY_NAME} LIKE ?"
+        }
+        val selection = "(${android.provider.MediaStore.Files.FileColumns.MIME_TYPE} IN ($mimePlaceholders) OR $nameClauses)"
+        val args = (DOCUMENT_MIMES + DOCUMENT_EXTENSIONS.map { "%.$it" }).toTypedArray()
         runCatching {
             context.contentResolver.query(
                 collection,
                 projection,
-                "${android.provider.MediaStore.Files.FileColumns.MIME_TYPE} IN ($placeholders)",
-                DOCUMENT_MIMES.toTypedArray(),
+                selection,
+                args,
                 "${android.provider.MediaStore.Files.FileColumns.DATE_MODIFIED} DESC",
             )?.use { cursor ->
                 val idCol = cursor.getColumnIndexOrThrow(android.provider.MediaStore.Files.FileColumns._ID)
                 val nameCol = cursor.getColumnIndexOrThrow(android.provider.MediaStore.Files.FileColumns.DISPLAY_NAME)
                 val sizeCol = cursor.getColumnIndexOrThrow(android.provider.MediaStore.Files.FileColumns.SIZE)
                 val dateCol = cursor.getColumnIndexOrThrow(android.provider.MediaStore.Files.FileColumns.DATE_MODIFIED)
+                val dataCol = cursor.getColumnIndex(android.provider.MediaStore.Files.FileColumns.DATA)
                 while (cursor.moveToNext()) {
                     val id = cursor.getLong(idCol)
                     val name = cursor.getString(nameCol) ?: continue
-                    out += DeviceDoc(
-                        uri = android.content.ContentUris.withAppendedId(collection, id),
-                        name = name,
-                        size = cursor.getLong(sizeCol),
-                        modified = cursor.getLong(dateCol) * 1000L,
+                    add(
+                        DeviceDoc(
+                            uri = android.content.ContentUris.withAppendedId(collection, id),
+                            name = name,
+                            size = cursor.getLong(sizeCol),
+                            modified = cursor.getLong(dateCol) * 1000L,
+                            path = if (dataCol >= 0) cursor.getString(dataCol).orEmpty() else "",
+                        ),
                     )
                 }
             }
         }
-        out
+        // Direct storage walk: catches files MediaStore never
+        // indexed. Needs all-files access on Android 11+.
+        val canWalk = android.os.Build.VERSION.SDK_INT < 30 ||
+            android.os.Environment.isExternalStorageManager()
+        if (canWalk) {
+            runCatching {
+                val root = android.os.Environment.getExternalStorageDirectory()
+                val skipDirs = setOf("data", "obb", ".thumbnails", "cache")
+                fun walk(dir: File, depth: Int) {
+                    if (depth > 7) return
+                    val children = dir.listFiles() ?: return
+                    for (child in children) {
+                        if (child.isDirectory) {
+                            val name = child.name
+                            if (name.startsWith(".") || name.lowercase() in skipDirs) continue
+                            if (dir.name == "Android" && (name == "data" || name == "obb")) continue
+                            walk(child, depth + 1)
+                        } else if (child.isFile) {
+                            val ext = child.extension.lowercase()
+                            if (ext in DOCUMENT_EXTENSIONS && child.length() > 0L) {
+                                add(
+                                    DeviceDoc(
+                                        uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", child),
+                                        name = child.name,
+                                        size = child.length(),
+                                        modified = child.lastModified(),
+                                        path = child.absolutePath,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                }
+                if (root != null && root.exists()) walk(root, 0)
+            }
+        }
+        byKey.values.sortedByDescending { it.modified }
     }

@@ -201,7 +201,9 @@ fun HomeScreen(
                 Column {
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
                     Row(
-                        modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 20.dp, vertical = 6.dp),
+                        // Extra bottom padding lifts the tabs a little
+                        // above the gesture bar instead of sitting on it.
+                        modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 16.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -269,9 +271,10 @@ fun HomeScreen(
                 )
             }
             // Keep the top inset too: dropping it slid Story/Settings
-            // up under the status bar. The inner screens' own
-            // Scaffolds see the insets already consumed, so the top
-            // space is applied exactly once.
+            // up under the status bar. Padding alone does not consume
+            // window insets, so the Story screen's own Scaffold sets
+            // zero content insets — together the status-bar space is
+            // applied exactly once, with no blank strip on top.
             1 -> Box(Modifier.fillMaxSize().padding(top = padding.calculateTopPadding(), bottom = padding.calculateBottomPadding())) { StoriesScreen(session, api, repository, onOpenChat) }
             2 -> SettingsScreen(
                 session = session,
@@ -364,7 +367,7 @@ private fun ChatList(
     Column(modifier.fillMaxSize()) {
         Row(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             ChatFilter.entries.forEach { item ->
                 FilterPill(item.label, item == filter) { onFilter(item) }

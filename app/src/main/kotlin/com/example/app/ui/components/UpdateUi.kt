@@ -1,6 +1,7 @@
 package com.example.app.ui.components
 
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -64,13 +65,13 @@ private fun rememberCanInstall(manager: UpdateManager): Boolean {
 }
 
 /**
- * Settings card for app updates. While a new version downloads in
- * the background it shows the live percentage, the downloaded and
- * total size, and a cancel button; when the download is verified
- * it offers the install.
+ * The About card: app logo, name and version on top, and the
+ * whole update system inside the same card — live percentage,
+ * downloaded/total size and Cancel while downloading, the
+ * install offer when verified, and the auto-download toggle.
  */
 @Composable
-fun UpdateSettingsCard(manager: UpdateManager) {
+fun AboutUpdateCard(manager: UpdateManager) {
     val state by manager.state.collectAsState()
     val canInstall = rememberCanInstall(manager)
     Surface(
@@ -80,12 +81,12 @@ fun UpdateSettingsCard(manager: UpdateManager) {
     ) {
         Column(Modifier.padding(horizontal = 16.dp, vertical = 16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                IconTile(Icons.Outlined.Download)
+                Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) { TabutLogo(size = 34.dp) }
                 Column(Modifier.weight(1f).padding(horizontal = 13.dp)) {
                     Text(
-                        "App update",
+                        "Tabut",
                         fontSize = AppDimens.TextBodyLg,
-                        fontWeight = FontWeight.W600,
+                        fontWeight = FontWeight.W700,
                     )
                     Text(
                         updateSubtitle(state),
@@ -105,7 +106,16 @@ fun UpdateSettingsCard(manager: UpdateManager) {
                         Modifier.size(22.dp),
                         strokeWidth = 2.5.dp,
                     )
-                    else -> Unit
+                    UpdatePhase.UP_TO_DATE -> Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Outlined.CheckCircle, null, Modifier.size(16.dp), tint = TabutColors.Success)
+                        Text(" Latest", color = TabutColors.Success, fontSize = 13.sp, fontWeight = FontWeight.W600)
+                    }
+                    else -> Text(
+                        "v${state.currentVersion}",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.W600,
+                    )
                 }
             }
 

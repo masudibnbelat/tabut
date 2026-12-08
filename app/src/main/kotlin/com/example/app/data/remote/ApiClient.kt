@@ -337,6 +337,7 @@ class ApiClient(
         mediaId: String? = null,
         fileName: String? = null,
         durationSec: Int = 0,
+        waveform: String = "",
     ): JSONObject = withContext(Dispatchers.IO) {
         val body = JSONObject().put("text", text)
         replyTo?.let { body.put("reply_to", it) }
@@ -348,6 +349,7 @@ class ApiClient(
         mediaId?.let { body.put("media_id", it) }
         fileName?.let { body.put("file_name", it) }
         if (durationSec > 0) body.put("duration_sec", durationSec)
+        if (waveform.isNotBlank()) body.put("waveform", waveform)
         post("/groups/$groupId/messages", body, token)
     }
 
@@ -357,6 +359,20 @@ class ApiClient(
 
     suspend fun recoveryWordsStatus(token: String): Boolean = withContext(Dispatchers.IO) {
         get("/recovery/words/status", token).optBoolean("set", false)
+    }
+
+    suspend fun recoveryStatus(token: String): com.example.app.data.model.RecoveryStatus = withContext(Dispatchers.IO) {
+        val data = get("/recovery/status", token)
+        com.example.app.data.model.RecoveryStatus(
+            pending = data.optBoolean("pending", false),
+            status = data.optString("status", "none"),
+            effectiveAt = data.optLong("effective_at", 0L),
+        )
+    }
+
+    suspend fun cancelRecovery(token: String): Unit = withContext(Dispatchers.IO) {
+        post("/recovery/cancel", JSONObject(), token)
+        Unit
     }
 
     suspend fun deleteAccount(username: String, words: String): Unit = withContext(Dispatchers.IO) {
@@ -388,6 +404,39 @@ class ApiClient(
 
     fun avatarUrl(username: String): String =
         "${ApiConfig.BASE_URL}/users/${android.net.Uri.encode(username)}/avatar?v=${System.currentTimeMillis() / 900000}"
+
+    fun groupPhotoUrl(groupId: String, version: Long = 0L): String =
+        "${ApiConfig.BASE_URL}/groups/${android.net.Uri.encode(groupId)}/photo?v=${if (version > 0L) version else System.currentTimeMillis() / 900000}"
+
+    suspend fun uploadGroupPhoto(token: String, groupId: String, bytes: ByteArray, contentType: String): JSONObject = withContext(Dispatchers.IO) {
+        val builder = Request.Builder().url("${ApiConfig.BASE_URL}/groups/$groupId/photo")
+            .post(bytes.toRequestBody(contentType.toMediaType()))
+            .header("Authorization", "Bearer $token")
+        client.newCall(builder.build()).execute().use { response ->
+            val text = response.body?.string().orEmpty()
+            if (!response.isSuccessful) throw ApiException("Could not upload group photo (${response.code}).", response.code)
+            if (text.isBlank()) JSONObject() else JSONObject(text)
+        }
+    }
+
+    suspend fun deleteGroupPhoto(token: String, groupId: String): JSONObject = withContext(Dispatchers.IO) {
+        Request.Builder().url("${ApiConfig.BASE_URL}/groups/$groupId/photo").delete()
+            .header("Authorization", "Bearer $token").build().let { request ->
+                client.newCall(request).execute().use { response ->
+                    val text = response.body?.string().orEmpty()
+                    if (!response.isSuccessful) throw ApiException("Could not remove group photo (${response.code}).", response.code)
+                    if (text.isBlank()) JSONObject() else JSONObject(text)
+                }
+            }
+    }
+
+    suspend fun setGroupNickname(token: String, groupId: String, username: String, nickname: String): JSONObject = withContext(Dispatchers.IO) {
+        post(
+            "/groups/$groupId/nickname",
+            JSONObject().put("username", username).put("nickname", nickname),
+            token,
+        )
+    }
 
     /** [passwordHash] is SHA-256(password) hex — the password itself
      * never leaves the phone, so the server cannot derive the E2E key. */

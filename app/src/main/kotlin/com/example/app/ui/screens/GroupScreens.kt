@@ -1,29 +1,55 @@
 package com.example.app.ui.screens
 
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.ChatBubble
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.NotificationsOff
+import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.QrCode
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -45,19 +71,29 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.Image
 import com.example.app.data.model.Contact
+import com.example.app.data.model.GroupDetails
 import com.example.app.data.model.Session
 import com.example.app.data.remote.ApiConfig
 import com.example.app.data.repository.ChatRepository
 import com.example.app.ui.components.QrCodes
 import com.example.app.ui.components.AvatarImage
 import com.example.app.ui.components.TabutAvatar
+import com.example.app.ui.components.formatTime
 import com.example.app.ui.theme.TabutColors
+import java.io.ByteArrayOutputStream
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.example.app.ui.components.clickableScale
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
@@ -184,6 +220,9 @@ fun GroupInfoScreen(
     repository: ChatRepository,
     onBack: () -> Unit,
     onLeft: () -> Unit,
+    onCall: (Boolean) -> Unit = {},
+    onOpenMedia: (String, Int) -> Unit = { _, _ -> },
+    onJumpToMessage: (String) -> Unit = {},
 ) {
     val owner by repository.owner.collectAsState()
     val current by remember(owner, contact.chatId) { repository.contacts() }.collectAsState(initial = listOf(contact))
@@ -191,18 +230,26 @@ fun GroupInfoScreen(
     val groupId = shown.chatId.removePrefix("group-")
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var details by remember { mutableStateOf(GroupDetails()) }
     var rename by remember { mutableStateOf<String?>(null) }
     var addMember by remember { mutableStateOf<String?>(null) }
     var inviteCode by remember { mutableStateOf<String?>(null) }
     var showInvite by remember { mutableStateOf(false) }
     var confirmLeave by remember { mutableStateOf(false) }
+    var pinnedOpen by remember { mutableStateOf(false) }
+    var photoOptionsOpen by remember { mutableStateOf(false) }
+    var nicknameFor by remember { mutableStateOf<String?>(null) }
+    var removeFor by remember { mutableStateOf<String?>(null) }
+    var menuFor by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
     LaunchedEffect(groupId) {
-        repository.refreshGroup(groupId)
+        runCatching { details = repository.groupDetails(groupId) }
+            .onFailure { repository.refreshGroup(groupId) }
         runCatching { repository.groupInviteCode(groupId) }.onSuccess { inviteCode = it }
     }
+    val pinned = remember(shown.chatId, pinnedOpen) { repository.pinned(shown.chatId) }
 
     fun action(block: suspend () -> Unit) {
         busy = true
@@ -213,45 +260,177 @@ fun GroupInfoScreen(
         }
     }
 
+    val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) scope.launch {
+            val bmp = withContext(Dispatchers.IO) {
+                runCatching { context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) } }.getOrNull()
+            }
+            if (bmp == null) {
+                error = "Could not read photo."
+                return@launch
+            }
+            val scale = minOf(1f, 512f / maxOf(bmp.width, bmp.height))
+            val scaled = Bitmap.createScaledBitmap(
+                bmp,
+                (bmp.width * scale).toInt().coerceAtLeast(1),
+                (bmp.height * scale).toInt().coerceAtLeast(1),
+                true,
+            )
+            val bytes = ByteArrayOutputStream().also { scaled.compress(Bitmap.CompressFormat.JPEG, 88, it) }.toByteArray()
+            action { details = repository.uploadGroupPhoto(groupId, bytes) }
+        }
+    }
+
     Scaffold(topBar = {
-        TopAppBar(title = { Text("Group info") }, navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") } })
+        TopAppBar(
+            title = { Text("Group info") },
+            navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") } },
+            actions = { IconButton(onClick = { showInvite = true }) { Icon(Icons.Outlined.QrCode, "Group invite QR") } },
+        )
     }) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding).padding(16.dp)) {
+        Column(
+            Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp).navigationBarsPadding(),
+        ) {
             if (busy) LinearProgressIndicatorCompat()
-            Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) { TabutAvatar(shown.name, size = 72.dp) }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center, modifier = Modifier.fillMaxWidth()) {
-                Text(shown.name, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.clickable { rename = shown.name })
-                IconButton(onClick = { rename = shown.name }) { Icon(Icons.Outlined.Edit, "Rename group") }
+            Spacer(Modifier.height(10.dp))
+            Box(Modifier.align(Alignment.CenterHorizontally)) {
+                AvatarImage(shown.username, shown.name, size = 160.dp, kind = "group", photoVersion = details.photoVersion)
+                Box(
+                    Modifier.align(Alignment.BottomEnd).size(44.dp).clip(CircleShape)
+                        .background(TabutColors.Blue).clickableScale(0.92f) { photoOptionsOpen = true },
+                    contentAlignment = Alignment.Center,
+                ) { Icon(Icons.Filled.PhotoCamera, "Change group photo", tint = Color.White, modifier = Modifier.size(22.dp)) }
             }
-            Text("${shown.members.size} members", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp).let { it })
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                TextButton(onClick = { addMember = "" }) { Icon(Icons.Outlined.Add, null); Text("Add") }
-                TextButton(onClick = { showInvite = true }) { Icon(Icons.Outlined.Settings, null); Text("Invite") }
-                TextButton(onClick = {
-                    val code = inviteCode ?: return@TextButton
-                    val link = "${ApiConfig.BASE_URL}/invite-group/$code"
-                    val intent = Intent(Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(Intent.EXTRA_TEXT, "Join my Tabut group: $link") }
-                    context.startActivity(Intent.createChooser(intent, "Invite to group"))
-                }) { Icon(Icons.Outlined.Share, null); Text("Share") }
+            Text(
+                shown.name,
+                fontSize = 28.sp,
+                fontWeight = FontWeight.W700,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+            )
+            Text(
+                if (shown.members.size == 1) "1 member" else "${shown.members.size} members",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 15.sp,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+            )
+            Row(Modifier.fillMaxWidth().padding(top = 18.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
+                GroupActionCircle(Icons.Filled.ChatBubble, "Message", primary = true) { onBack() }
+                GroupActionCircle(Icons.Filled.Call, "Audio call") { onCall(false) }
+                GroupActionCircle(Icons.Filled.Videocam, "Video call") { onCall(true) }
+                GroupActionCircle(
+                    if (shown.muted) Icons.Filled.NotificationsOff else Icons.Filled.Notifications,
+                    if (shown.muted) "Unmute group" else "Mute group",
+                ) { action { repository.setMuted(shown.chatId, !shown.muted) } }
             }
-            error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(vertical = 6.dp)) }
-            LazyColumn(Modifier.weight(1f)) {
-                items(shown.members, key = { it }) { member ->
-                    Surface(Modifier.fillMaxWidth().padding(vertical = 3.dp), shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainerLow) {
-                        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                            AvatarImage(member, member, size = 38.dp)
-                            Column(Modifier.weight(1f).padding(start = 10.dp)) {
-                                Text(member)
-                                if (member.equals(session.username, true)) Text("You", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 10.dp)) }
+            Spacer(Modifier.height(18.dp))
+            Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(vertical = 6.dp)) {
+                    GroupInfoRow(
+                        Icons.Filled.PushPin,
+                        "Pinned messages",
+                        if (pinned.isEmpty()) "No pinned messages" else if (pinned.size == 1) "1 pinned message" else "${pinned.size} pinned messages",
+                        chevron = true,
+                    ) { pinnedOpen = true }
+                    GroupInfoRow(Icons.Filled.Edit, "Change group name") { rename = shown.name }
+                    GroupInfoRow(Icons.Filled.PersonAdd, "Add member") { addMember = "" }
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+            Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth()) {
+                GroupInfoRow(Icons.Filled.Folder, "Media and Files", "Photos, videos, documents & links", chevron = true) {
+                    onOpenMedia(shown.chatId, 0)
+                }
+            }
+            Text(
+                "Members (${shown.members.size})",
+                fontSize = 17.sp,
+                fontWeight = FontWeight.W700,
+                modifier = Modifier.padding(top = 20.dp, bottom = 10.dp),
+            )
+            Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(vertical = 6.dp)) {
+                    val ordered = shown.members.sortedWith(
+                        compareByDescending<String> { it.equals(details.creator, true) }.thenBy { it.lowercase() },
+                    )
+                    ordered.forEach { member ->
+                        val isSelf = member.equals(session.username, true)
+                        val nickname = details.nicknames[member.lowercase()]
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            AvatarImage(member, member, size = 52.dp)
+                            Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                                Text(nickname ?: "@$member", fontSize = 16.sp, fontWeight = FontWeight.W600)
+                                when {
+                                    isSelf -> Text("You", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+                                    nickname != null -> Text("@$member", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+                                }
                             }
-                            if (!member.equals(session.username, true)) {
-                                TextButton(onClick = { action { repository.removeGroupMember(groupId, member) } }) { Text("Remove", color = TabutColors.DeleteRed) }
+                            if (details.creator.isNotBlank()) {
+                                val admin = member.equals(details.creator, true)
+                                Surface(
+                                    color = if (admin) TabutColors.Blue else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    shape = RoundedCornerShape(50),
+                                ) {
+                                    Text(
+                                        if (admin) "Admin" else "Member",
+                                        color = if (admin) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.W700,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                                    )
+                                }
+                                Spacer(Modifier.width(4.dp))
+                            }
+                            if (isSelf) {
+                                IconButton(onClick = { nicknameFor = member }) {
+                                    Icon(Icons.Filled.Edit, "Set your nickname", tint = TabutColors.Blue, modifier = Modifier.size(20.dp))
+                                }
+                            } else {
+                                Box {
+                                    IconButton(onClick = { menuFor = member }) {
+                                        Icon(Icons.Filled.MoreVert, "Member options", tint = TabutColors.Blue)
+                                    }
+                                    DropdownMenu(expanded = menuFor == member, onDismissRequest = { menuFor = null }) {
+                                        DropdownMenuItem(
+                                            text = { Text("Set nickname") },
+                                            onClick = { menuFor = null; nicknameFor = member },
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Remove from group", color = TabutColors.DeleteRed) },
+                                            onClick = { menuFor = null; removeFor = member },
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
-            Button(onClick = { confirmLeave = true }, enabled = !busy, modifier = Modifier.fillMaxWidth(), shape = CircleShape) { Text("Leave group", color = MaterialTheme.colorScheme.onError) }
+            Spacer(Modifier.height(18.dp))
+            Surface(
+                color = TabutColors.DeleteRed,
+                shape = RoundedCornerShape(24.dp),
+                modifier = Modifier.fillMaxWidth().clickableScale(0.98f) { confirmLeave = true },
+            ) {
+                Row(Modifier.padding(vertical = 16.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.AutoMirrored.Filled.ExitToApp, null, tint = Color.White, modifier = Modifier.size(22.dp))
+                    Spacer(Modifier.width(10.dp))
+                    Text("Leave group", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.W700)
+                }
+            }
+            Text(
+                "Name, photo, members and nicknames sync to all members.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 13.sp,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 24.dp),
+            )
         }
     }
 
@@ -277,6 +456,90 @@ fun GroupInfoScreen(
                 val text = draft.trim(); addMember = null; if (text.isNotEmpty()) action { repository.addGroupMember(groupId, text) }
             }, Modifier.fillMaxWidth())
             TextButton(onClick = { addMember = null }, modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 6.dp)) { Text("Cancel") }
+        }
+    }
+    nicknameFor?.let { member ->
+        var draft by remember(member) { mutableStateOf(details.nicknames[member.lowercase()] ?: "") }
+        com.example.app.ui.components.TabutBottomSheet(onDismiss = { nicknameFor = null }) {
+            com.example.app.ui.components.SheetTitle("Nickname for @$member")
+            OutlinedTextField(draft, { draft = it }, label = { Text("Nickname") }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp))
+            Text(
+                "Leave empty to remove the nickname. Everyone in the group sees it.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 13.sp,
+                modifier = Modifier.padding(top = 8.dp),
+            )
+            Spacer(Modifier.height(16.dp))
+            com.example.app.ui.components.PillButton("Save", {
+                nicknameFor = null
+                action { details = repository.setGroupNickname(groupId, member, draft) }
+            }, Modifier.fillMaxWidth())
+            TextButton(onClick = { nicknameFor = null }, modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 6.dp)) { Text("Cancel") }
+        }
+    }
+    removeFor?.let { member ->
+        com.example.app.ui.components.TabutBottomSheet(onDismiss = { removeFor = null }) {
+            com.example.app.ui.components.SheetTitle("Remove @$member?")
+            Text("They will stop receiving new messages from this group.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.height(18.dp))
+            Surface(
+                color = TabutColors.DeleteRed,
+                shape = RoundedCornerShape(com.example.app.ui.theme.AppDimens.RadiusPill),
+                modifier = Modifier.fillMaxWidth().clickableScale(0.97f) {
+                    removeFor = null
+                    action {
+                        repository.removeGroupMember(groupId, member)
+                        details = repository.groupDetails(groupId)
+                    }
+                },
+            ) {
+                Text("Remove", color = Color.White, fontWeight = FontWeight.W700, modifier = Modifier.padding(vertical = 15.dp), textAlign = TextAlign.Center)
+            }
+            TextButton(onClick = { removeFor = null }, modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 6.dp)) { Text("Cancel") }
+        }
+    }
+    if (pinnedOpen) {
+        com.example.app.ui.components.TabutBottomSheet(onDismiss = { pinnedOpen = false }) {
+            com.example.app.ui.components.SheetTitle("Pinned messages")
+            if (pinned.isEmpty()) {
+                Text("No pinned messages in this group yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            } else {
+                Column(Modifier.fillMaxWidth().heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                    pinned.forEach { message ->
+                        Row(
+                            Modifier.fillMaxWidth().clickableScale(0.99f) {
+                                pinnedOpen = false
+                                onJumpToMessage(message.id)
+                            }.padding(vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Icons.Filled.PushPin, null, tint = TabutColors.Blue, modifier = Modifier.size(20.dp))
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(message.text.ifBlank { message.preview }, maxLines = 2)
+                                Text(formatTime(message.timestamp), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+            }
+            TextButton(onClick = { pinnedOpen = false }, modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 6.dp)) { Text("Close") }
+        }
+    }
+    if (photoOptionsOpen) {
+        com.example.app.ui.components.TabutBottomSheet(onDismiss = { photoOptionsOpen = false }) {
+            com.example.app.ui.components.SheetTitle("Group photo")
+            GroupInfoRow(Icons.Outlined.Image, "Choose from gallery") {
+                photoOptionsOpen = false
+                pickImage.launch("image/*")
+            }
+            if (details.hasPhoto) {
+                GroupInfoRow(Icons.Outlined.Close, "Remove group photo") {
+                    photoOptionsOpen = false
+                    action { details = repository.deleteGroupPhoto(groupId) }
+                }
+            }
+            TextButton(onClick = { photoOptionsOpen = false }, modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 6.dp)) { Text("Cancel") }
         }
     }
     if (showInvite) {
@@ -306,10 +569,49 @@ fun GroupInfoScreen(
                 shape = RoundedCornerShape(com.example.app.ui.theme.AppDimens.RadiusPill),
                 modifier = Modifier.fillMaxWidth().clickableScale(0.97f) { confirmLeave = false; action { repository.leaveGroup(groupId); onLeft() } },
             ) {
-                Text("Leave", color = androidx.compose.ui.graphics.Color.White, fontWeight = androidx.compose.ui.text.font.FontWeight.W700, modifier = Modifier.padding(vertical = 15.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                Text("Leave", color = Color.White, fontWeight = FontWeight.W700, modifier = Modifier.padding(vertical = 15.dp), textAlign = TextAlign.Center)
             }
             TextButton(onClick = { confirmLeave = false }, modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 6.dp)) { Text("Cancel") }
         }
+    }
+}
+
+@Composable
+private fun GroupActionCircle(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    description: String,
+    primary: Boolean = false,
+    onClick: () -> Unit,
+) {
+    Box(
+        Modifier.size(64.dp).clip(androidx.compose.foundation.shape.CircleShape)
+            .background(if (primary) TabutColors.Blue else MaterialTheme.colorScheme.surfaceContainerHigh)
+            .clickableScale(0.92f) { onClick() },
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(icon, description, tint = if (primary) Color.White else MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(28.dp))
+    }
+}
+
+@Composable
+private fun GroupInfoRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    subtitle: String? = null,
+    chevron: Boolean = false,
+    onClick: () -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().clickableScale(0.99f) { onClick() }.padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, null, tint = TabutColors.Blue, modifier = Modifier.size(26.dp))
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, fontSize = 17.sp)
+            subtitle?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp) }
+        }
+        if (chevron) Icon(Icons.Filled.KeyboardArrowRight, null, tint = TabutColors.Blue, modifier = Modifier.size(24.dp))
     }
 }
 

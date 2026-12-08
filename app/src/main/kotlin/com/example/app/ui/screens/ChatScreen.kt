@@ -8,7 +8,10 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.core.content.ContextCompat
 import androidx.activity.result.contract.ActivityResultContracts
+import android.graphics.Bitmap
+import android.media.MediaMetadataRetriever
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
@@ -22,7 +25,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.rememberTransformableState
+import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -42,6 +49,8 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Done
 import androidx.compose.material.icons.rounded.Face
@@ -79,6 +88,8 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -87,7 +98,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -111,7 +128,9 @@ import com.example.app.ui.components.TabutAvatar
 import com.example.app.ui.components.formatLastSeen
 import com.example.app.ui.components.formatTime
 import com.example.app.ui.theme.TabutColors
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import com.example.app.ui.components.clickableScale
 
@@ -126,6 +145,7 @@ fun ChatScreen(
     onOpenShare: () -> Unit = {},
     onOpenDocuments: () -> Unit = {},
     onOpenProfile: () -> Unit = {},
+    onOpenMedia: (String, Int) -> Unit = { _, _ -> },
     onCall: (Boolean) -> Unit = {},
     initialJumpMessageId: String? = null,
 ) {
@@ -143,6 +163,7 @@ fun ChatScreen(
     var restoreDraft by remember { mutableStateOf<String?>(null) }
     var reply by remember { mutableStateOf<ChatMessage?>(null) }
     var selectedMessage by remember { mutableStateOf<ChatMessage?>(null) }
+    var viewingMedia by remember { mutableStateOf<ChatMessage?>(null) }
     var showEditDialog by remember { mutableStateOf(false) }
     var showDeleteDialog by remember { mutableStateOf(false) }
     var editText by remember { mutableStateOf("") }
@@ -184,10 +205,20 @@ fun ChatScreen(
         }
     }
 
-    LaunchedEffect(initialJumpMessageId, messages.size) {
-        if (initialJumpMessageId != null) {
-            val index = messages.indexOfFirst { it.id == initialJumpMessageId }
+    var jumpTargetId by remember { mutableStateOf(initialJumpMessageId) }
+    LaunchedEffect(jumpTargetId, messages.size) {
+        val target = jumpTargetId
+        if (target != null) {
+            val index = messages.indexOfFirst { it.id == target }
             if (index >= 0) listState.animateScrollToItem(messages.size - 1 - index)
+        }
+    }
+
+    // Group nicknames for the sender label on group bubbles.
+    var groupNicknames by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    LaunchedEffect(contact.chatId) {
+        if (contact.kind == "group") {
+            runCatching { groupNicknames = repository.groupDetails(contact.chatId.removePrefix("group-")).nicknames }
         }
     }
 
@@ -309,6 +340,10 @@ fun ChatScreen(
     fun stopVoiceRecording(send: Boolean) {
         val instance = recorder
         val file = recordingFile
+        // Capture the wave + length before the recording state
+        // resets — the bubble draws the real waveform from these.
+        val capturedAmplitudes = amplitudes
+        val capturedSeconds = recordingSeconds
         runCatching { instance?.stop() }
         runCatching { instance?.release() }
         recorder = null
@@ -319,11 +354,26 @@ fun ChatScreen(
         amplitudes = emptyList()
         val voice = file
         if (send && voice != null) {
+            // Downsample the sampled amplitudes to at most 30 bars.
+            val bars = if (capturedAmplitudes.size <= 30) {
+                capturedAmplitudes
+            } else {
+                (0 until 30).map { bucket ->
+                    val from = bucket * capturedAmplitudes.size / 30
+                    val to = ((bucket + 1) * capturedAmplitudes.size / 30).coerceAtLeast(from + 1)
+                    capturedAmplitudes.subList(from, to.coerceAtMost(capturedAmplitudes.size)).maxOrNull() ?: 0.1f
+                }
+            }
+            val wave = bars.map { it.toDouble().coerceIn(0.05, 1.0) }
+            val duration = maxOf(capturedSeconds, (capturedAmplitudes.size * 0.12).toInt(), 1)
             scope.launch {
                 sending = true
                 runCatching {
                     val bytes = voice.readBytes()
-                    repository.sendMedia(contact.username, contact.chatId, bytes, "audio/mp4", voice.name, MessageKind.VOICE) { uploadProgress = it }
+                    repository.sendMedia(
+                        contact.username, contact.chatId, bytes, "audio/mp4", voice.name, MessageKind.VOICE,
+                        durationSec = duration, waveform = wave,
+                    ) { uploadProgress = it }
                 }.onFailure { error = it.message }
                 voice.delete()
                 sending = false
@@ -446,7 +496,10 @@ fun ChatScreen(
                                 when {
                                     typing.contains(contact.username) -> "typing…"
                                     online -> "Online"
-                                    contact.kind == "group" -> "${contact.members.size.coerceAtLeast(1)} members"
+                                    contact.kind == "group" -> {
+                                        val memberCount = contact.members.size.coerceAtLeast(1)
+                                        "$memberCount member${if (memberCount == 1) "" else "s"}"
+                                    }
                                     contact.kind == "note" -> "On this phone only"
                                     else -> formatLastSeen(contact.lastTime.takeIf { it > 0 })
                                 },
@@ -462,7 +515,9 @@ fun ChatScreen(
                     IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") }
                 },
                 actions = {
-                    if (contact.kind != "note") {
+                    // Calls exist for people and groups only — a
+                    // note or a pending request has nobody to ring.
+                    if (contact.kind == "chat" || contact.kind == "group") {
                         IconButton(onClick = { onCall(false) }) { Icon(Icons.Outlined.Phone, "Voice call") }
                         IconButton(onClick = { onCall(true) }) { Icon(Icons.Outlined.Videocam, "Video call") }
                     }
@@ -578,10 +633,12 @@ fun ChatScreen(
                 MessageBubble(
                     message = message.copy(status = repository.statusFor(message.id, message.status)),
                     contact = contact,
+                    nicknames = groupNicknames,
                     token = session.token,
                     onReply = { reply = it },
                     selected = selectedMessage?.id == message.id,
                     onSelect = { selectedMessage = it },
+                    onOpenMedia = { viewingMedia = it },
                 )
                 }
             }
@@ -623,8 +680,26 @@ fun ChatScreen(
                 repository = repository,
                 onBack = { groupInfoOpen = false },
                 onLeft = { groupInfoOpen = false; onBack() },
+                onCall = onCall,
+                onOpenMedia = onOpenMedia,
+                onJumpToMessage = { id -> groupInfoOpen = false; jumpTargetId = id },
             )
         }
+    }
+    viewingMedia?.let { media ->
+        val mediaMessages = messages.filter {
+            it.kind in setOf(MessageKind.IMAGE, MessageKind.VIDEO, MessageKind.DRAWING) &&
+                !it.mediaUnavailable && !(it.encrypted && it.mediaPath == null)
+        }.ifEmpty { listOf(media) }
+        MediaViewer(
+            mediaMessages = mediaMessages,
+            initialMessageId = media.id,
+            token = session.token,
+            titleFor = { item ->
+                if (item.mine) "You" else item.senderUsername?.takeIf { it.isNotBlank() } ?: contact.name
+            },
+            onClose = { viewingMedia = null },
+        )
     }
     if (photoManagerOpen) {
         PhotoManagerScreen(
@@ -656,16 +731,21 @@ fun ChatScreen(
 private fun MessageBubble(
     message: ChatMessage,
     contact: Contact,
+    nicknames: Map<String, String> = emptyMap(),
     token: String,
     selected: Boolean,
     onReply: (ChatMessage) -> Unit,
     onSelect: (ChatMessage) -> Unit,
+    onOpenMedia: (ChatMessage) -> Unit,
 ) {
     if (message.kind == MessageKind.SYSTEM) {
         SystemPill(message.text.ifBlank { message.preview })
         return
     }
     val mine = message.mine
+    // Bubbles hug their content: a short message stays narrow,
+    // a long one grows up to two-thirds of the screen width.
+    val maxBubbleWidth = (androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp * 2 / 3).dp
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val bubbleColor = if (mine) TabutColors.Blue else if (dark) MaterialTheme.colorScheme.surfaceContainerHigh else Color.White
     val textColor = if (mine) Color.White else MaterialTheme.colorScheme.onSurface
@@ -686,7 +766,7 @@ private fun MessageBubble(
         }
         Column(
             modifier = Modifier
-                .widthIn(max = 310.dp)
+                .widthIn(max = maxBubbleWidth)
                 .clip(shape)
                 .background(bubbleColor)
                 .then(if (selected) Modifier.border(2.dp, TabutColors.Blue, shape) else Modifier)
@@ -694,11 +774,14 @@ private fun MessageBubble(
                 .padding(horizontal = 12.dp, vertical = 8.dp),
         ) {
             if (!mine && contact.kind == "group") {
-                Text(message.senderUsername ?: contact.username, color = TabutColors.Blue, fontSize = 12.sp, fontWeight = FontWeight.W700)
+                Text(
+                    nicknames[message.senderUsername?.lowercase()] ?: message.senderUsername ?: contact.username,
+                    color = TabutColors.Blue, fontSize = 12.sp, fontWeight = FontWeight.W700,
+                )
             }
             message.replyTo?.let { quote ->
                 Column(
-                    Modifier.fillMaxWidth().padding(bottom = 6.dp)
+                    Modifier.padding(bottom = 6.dp)
                         .background(if (mine) Color.White.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(8.dp))
                         .padding(7.dp),
                 ) {
@@ -716,7 +799,11 @@ private fun MessageBubble(
                     contentScale = ContentScale.Fit,
                 )
                 message.kind == MessageKind.VOICE -> VoiceBubble(message, token, mine, textColor)
-                message.kind in setOf(MessageKind.IMAGE, MessageKind.VIDEO, MessageKind.DRAWING) -> MediaBubble(message, token, mine, textColor)
+                message.kind in setOf(MessageKind.IMAGE, MessageKind.VIDEO, MessageKind.DRAWING) -> MediaBubble(
+                    message, token, mine, textColor,
+                    onOpen = { onOpenMedia(message) },
+                    onLongPress = { onSelect(message) },
+                )
                 message.kind == MessageKind.DOCUMENT -> {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Outlined.Description, null, Modifier.size(20.dp), tint = textColor)
@@ -740,15 +827,18 @@ private fun MessageBubble(
                     modifier = Modifier.padding(top = 3.dp),
                 )
             }
-            BubbleMeta(message, mine, textColor)
+            BubbleMeta(message, mine, textColor, Modifier.align(Alignment.End))
         }
     }
 }
 
 @Composable
-private fun BubbleMeta(message: ChatMessage, mine: Boolean, textColor: Color) {
+private fun BubbleMeta(message: ChatMessage, mine: Boolean, textColor: Color, modifier: Modifier = Modifier) {
+    // No fillMaxWidth here: it forced every bubble to full width,
+    // even for a two-letter message. The caller aligns this row
+    // to the bubble's end instead.
     Row(
-        Modifier.fillMaxWidth().padding(top = 2.dp),
+        modifier.padding(top = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.End,
     ) {
@@ -769,8 +859,16 @@ private fun BubbleMeta(message: ChatMessage, mine: Boolean, textColor: Color) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun MediaBubble(message: ChatMessage, token: String, mine: Boolean, textColor: Color) {
+private fun MediaBubble(
+    message: ChatMessage,
+    token: String,
+    mine: Boolean,
+    textColor: Color,
+    onOpen: () -> Unit,
+    onLongPress: () -> Unit,
+) {
     val model = when {
         message.mediaUnavailable -> null
         message.encrypted && message.mediaPath == null -> null
@@ -787,13 +885,27 @@ private fun MediaBubble(message: ChatMessage, token: String, mine: Boolean, text
         )
         return
     }
-    Box {
-        AsyncImage(
-            model = model,
-            contentDescription = message.fileName ?: "Media",
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.widthIn(max = 270.dp).height(190.dp).clip(RoundedCornerShape(12.dp)),
-        )
+    // Tapping the photo/video itself opens it full-screen; the
+    // bubble's own tap (reply) only applies outside the media.
+    // Media stays inside the bubble's two-thirds-screen cap.
+    val maxMediaWidth = ((androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp * 2 / 3) - 24).dp
+    Box(
+        Modifier.clip(RoundedCornerShape(12.dp))
+            .combinedClickable(onClick = onOpen, onLongClick = onLongPress),
+    ) {
+        if (message.kind == MessageKind.VIDEO) {
+            ChatVideoThumbnail(
+                model,
+                Modifier.widthIn(max = maxMediaWidth).height(190.dp).clip(RoundedCornerShape(12.dp)),
+            )
+        } else {
+            AsyncImage(
+                model = model,
+                contentDescription = message.fileName ?: "Media",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.widthIn(max = maxMediaWidth).height(190.dp).clip(RoundedCornerShape(12.dp)),
+            )
+        }
         if (message.kind == MessageKind.VIDEO) {
             Box(Modifier.align(Alignment.Center).size(48.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.45f)), contentAlignment = Alignment.Center) {
                 Icon(Icons.Rounded.PlayArrow, "Play video", tint = Color.White, modifier = Modifier.size(26.dp))
@@ -821,11 +933,200 @@ private fun MediaBubble(message: ChatMessage, token: String, mine: Boolean, text
     }
 }
 
+/** First-frame thumbnail for a video bubble (Coil cannot decode video files). */
+@Composable
+private fun ChatVideoThumbnail(model: String, modifier: Modifier = Modifier) {
+    val thumb by produceState<Bitmap?>(null, model) {
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                val retriever = MediaMetadataRetriever()
+                if (model.startsWith("http")) {
+                    retriever.setDataSource(model, emptyMap())
+                } else {
+                    retriever.setDataSource(model)
+                }
+                val frame = retriever.getFrameAtTime(0)
+                retriever.release()
+                frame
+            }.getOrNull()
+        }
+    }
+    val bmp = thumb
+    if (bmp != null) {
+        Image(bmp.asImageBitmap(), "Video thumbnail", modifier, contentScale = ContentScale.Crop)
+    } else {
+        Box(modifier.background(Color.Black), contentAlignment = Alignment.Center) {
+            Icon(Icons.Outlined.Videocam, null, Modifier.size(30.dp), tint = Color.White.copy(alpha = 0.7f))
+        }
+    }
+}
+
+/**
+ * Full-screen viewer for photos, videos and drawings from a chat.
+ * Photos pinch/double-tap to zoom, videos play in place, and the
+ * side arrows move between the chat's media.
+ */
+@Composable
+private fun MediaViewer(
+    mediaMessages: List<ChatMessage>,
+    initialMessageId: String,
+    token: String,
+    titleFor: (ChatMessage) -> String,
+    onClose: () -> Unit,
+) {
+    if (mediaMessages.isEmpty()) return
+    var index by remember(initialMessageId) {
+        mutableIntStateOf(mediaMessages.indexOfFirst { it.id == initialMessageId }.coerceAtLeast(0))
+    }
+    val current = mediaMessages[index.coerceIn(mediaMessages.indices)]
+    val model = current.mediaPath
+        ?: current.mediaId?.let { "${ApiConfig.BASE_URL}/media/$it?token=${Uri.encode(token)}" }
+    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(Modifier.fillMaxSize(), color = Color.Black) {
+            Column(Modifier.fillMaxSize()) {
+                Row(
+                    Modifier.fillMaxWidth().statusBarsPadding().padding(start = 4.dp, end = 16.dp, top = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(onClick = onClose) {
+                        Icon(Icons.Rounded.Close, "Close", tint = Color.White)
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text(titleFor(current), color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.W700, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(formatTime(current.timestamp), color = Color(0xFF9A9AA0), fontSize = 12.sp, maxLines = 1)
+                    }
+                    if (mediaMessages.size > 1) {
+                        Text("${index + 1} / ${mediaMessages.size}", color = Color(0xFF9A9AA0), fontSize = 13.sp)
+                    }
+                }
+                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    when {
+                        model == null -> Text("This media is unavailable.", color = Color.White, fontSize = 15.sp)
+                        current.kind == MessageKind.VIDEO -> ViewerVideo(model)
+                        else -> ZoomableImage(model, current.fileName ?: "Photo")
+                    }
+                    if (index > 0) {
+                        Box(
+                            Modifier.align(Alignment.CenterStart).padding(start = 8.dp).size(40.dp)
+                                .clip(CircleShape).background(Color.Black.copy(alpha = 0.5f))
+                                .clickableScale(0.9f) { index -= 1 },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, "Previous", tint = Color.White, modifier = Modifier.size(26.dp))
+                        }
+                    }
+                    if (index < mediaMessages.lastIndex) {
+                        Box(
+                            Modifier.align(Alignment.CenterEnd).padding(end = 8.dp).size(40.dp)
+                                .clip(CircleShape).background(Color.Black.copy(alpha = 0.5f))
+                                .clickableScale(0.9f) { index += 1 },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, "Next", tint = Color.White, modifier = Modifier.size(26.dp))
+                        }
+                    }
+                }
+                if (current.text.isNotBlank()) {
+                    Text(
+                        current.text,
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 12.dp),
+                    )
+                } else {
+                    Spacer(Modifier.navigationBarsPadding().height(8.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ZoomableImage(model: String, contentDescription: String) {
+    var scale by remember(model) { mutableFloatStateOf(1f) }
+    var offset by remember(model) { mutableStateOf(Offset.Zero) }
+    val transformState = rememberTransformableState { zoomChange, panChange, _ ->
+        scale = (scale * zoomChange).coerceIn(1f, 5f)
+        offset = if (scale <= 1f) Offset.Zero else offset + panChange
+    }
+    AsyncImage(
+        model = model,
+        contentDescription = contentDescription,
+        contentScale = ContentScale.Fit,
+        modifier = Modifier.fillMaxSize()
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+                translationX = offset.x
+                translationY = offset.y
+            }
+            .transformable(transformState)
+            .pointerInput(model) {
+                detectTapGestures(onDoubleTap = {
+                    if (scale > 1f) {
+                        scale = 1f
+                        offset = Offset.Zero
+                    } else {
+                        scale = 2.5f
+                    }
+                })
+            },
+    )
+}
+
+@Composable
+private fun ViewerVideo(model: String) {
+    var playing by remember(model) { mutableStateOf(true) }
+    var videoView by remember(model) { mutableStateOf<android.widget.VideoView?>(null) }
+    DisposableEffect(model) {
+        onDispose {
+            runCatching { videoView?.stopPlayback() }
+            videoView = null
+        }
+    }
+    Box(
+        Modifier.fillMaxSize().clickable {
+            val vv = videoView ?: return@clickable
+            if (vv.isPlaying) {
+                vv.pause()
+                playing = false
+            } else {
+                vv.start()
+                playing = true
+            }
+        },
+        contentAlignment = Alignment.Center,
+    ) {
+        AndroidView(
+            factory = { ctx ->
+                android.widget.VideoView(ctx).apply {
+                    val uri = if (model.startsWith("http")) Uri.parse(model) else Uri.fromFile(java.io.File(model))
+                    setVideoURI(uri)
+                    setOnPreparedListener { start() }
+                    setOnCompletionListener { playing = false }
+                    setOnErrorListener { _, _, _ -> playing = false; true }
+                    videoView = this
+                }
+            },
+            modifier = Modifier.fillMaxSize(),
+        )
+        if (!playing) {
+            Box(
+                Modifier.size(72.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Rounded.PlayArrow, "Play", Modifier.size(38.dp), tint = Color.White)
+            }
+        }
+    }
+}
+
 @Composable
 private fun VoiceBubble(message: ChatMessage, token: String, mine: Boolean, textColor: Color) {
     var player by remember(message.id) { mutableStateOf<MediaPlayer?>(null) }
     var playing by remember(message.id) { mutableStateOf(false) }
     var progress by remember(message.id) { mutableStateOf(0f) }
+    var positionSec by remember(message.id) { mutableIntStateOf(0) }
     var error by remember(message.id) { mutableStateOf<String?>(null) }
     DisposableEffect(message.id) {
         onDispose {
@@ -840,6 +1141,7 @@ private fun VoiceBubble(message: ChatMessage, token: String, mine: Boolean, text
                 val duration = runCatching { p.duration }.getOrDefault(0)
                 val position = runCatching { p.currentPosition }.getOrDefault(0)
                 progress = if (duration > 0) position.toFloat() / duration else 0f
+                positionSec = position / 1000
             }
             delay(120)
         }
@@ -866,14 +1168,18 @@ private fun VoiceBubble(message: ChatMessage, token: String, mine: Boolean, text
             val created = MediaPlayer().apply {
                 setDataSource(source)
                 setOnPreparedListener { it.start(); playing = true }
-                setOnCompletionListener { playing = false; progress = 0f }
+                setOnCompletionListener { playing = false; progress = 0f; positionSec = 0 }
                 setOnErrorListener { _, _, _ -> error = "Could not play voice message"; playing = false; true }
                 prepareAsync()
             }
             player = created
         }.onFailure { error = "Could not play voice message" }
     }
-    Column(Modifier.width(240.dp)) {
+    // Wider for longer voice notes, always inside the bubble's
+    // two-thirds-screen cap.
+    val screenCap = (androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp * 2 / 3 - 24).coerceAtLeast(160)
+    val voiceWidth = (175 + message.durationSec * 5).coerceIn(195, 270).coerceAtMost(screenCap).dp
+    Column(Modifier.width(voiceWidth)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
                 Modifier.size(38.dp).clip(CircleShape)
@@ -888,18 +1194,36 @@ private fun VoiceBubble(message: ChatMessage, token: String, mine: Boolean, text
                     modifier = Modifier.size(21.dp),
                 )
             }
+            // Real waveform when the sender recorded one; the
+            // fallback uses a floor-mod so bar heights can never
+            // go negative (the old % could, hiding the wave).
             val levels = if (message.waveform.isNotEmpty()) message.waveform.map { it.toFloat().coerceIn(0.08f, 1f) }
-            else List(28) { i -> 0.25f + ((message.id.hashCode() + i * 37) % 60) / 100f }
+            else List(28) { i -> 0.25f + Math.floorMod(message.id.hashCode() + i * 37, 60) / 100f }
             Row(
-                Modifier.weight(1f).padding(start = 10.dp).height(30.dp),
+                Modifier.weight(1f).padding(start = 10.dp).height(32.dp)
+                    .pointerInput(message.id) {
+                        detectTapGestures { offset ->
+                            val p = player
+                            if (p != null) {
+                                val duration = runCatching { p.duration }.getOrDefault(0)
+                                if (duration > 0 && size.width > 0) {
+                                    val fraction = (offset.x / size.width).coerceIn(0f, 1f)
+                                    runCatching { p.seekTo((fraction * duration).toInt()) }
+                                    progress = fraction
+                                }
+                            } else {
+                                toggle()
+                            }
+                        }
+                    },
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.5.dp),
             ) {
                 levels.take(30).forEachIndexed { index, level ->
                     val played = index.toFloat() / levels.size.coerceAtLeast(1) <= progress
                     Box(
-                        Modifier.width(3.dp).height((5 + level * 22).dp).clip(RoundedCornerShape(2.dp))
-                            .background(textColor.copy(alpha = if (played) 1f else 0.55f)),
+                        Modifier.width(3.5.dp).height((6 + level * 24).dp).clip(RoundedCornerShape(2.dp))
+                            .background(textColor.copy(alpha = if (played) 1f else 0.5f)),
                     )
                 }
             }
@@ -912,7 +1236,12 @@ private fun VoiceBubble(message: ChatMessage, token: String, mine: Boolean, text
             size > 0 -> "%.1f KB".format(size / 1024.0)
             else -> ""
         }
-        val label = listOf(sizeLabel, duration).filter { it.isNotBlank() }.joinToString(" • ")
+        val timeLabel = when {
+            duration.isBlank() -> ""
+            playing || progress > 0f -> "%d:%02d / %s".format(positionSec / 60, positionSec % 60, duration)
+            else -> duration
+        }
+        val label = listOf(sizeLabel, timeLabel).filter { it.isNotBlank() }.joinToString(" • ")
         if (label.isNotBlank()) {
             Text(label, color = textColor.copy(alpha = 0.8f), fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp, start = 48.dp))
         }

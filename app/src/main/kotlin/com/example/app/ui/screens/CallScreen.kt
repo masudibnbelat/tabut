@@ -137,8 +137,32 @@ fun CallScreen(state: CallState, manager: LiveKitCallManager, onMinimize: () -> 
             return@Box
         }
         if (state.phase == CallPhase.ENDED) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text(state.error.ifBlank { "Call ended" }, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.W600)
+            Column(
+                Modifier.fillMaxSize().padding(horizontal = 28.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Text(
+                    state.error.ifBlank { "Call ended" },
+                    color = Color.White,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.W600,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                )
+                Spacer(Modifier.height(20.dp))
+                Surface(
+                    color = CallControlBg,
+                    shape = RoundedCornerShape(50),
+                    modifier = Modifier.clickableScale(0.96f) { manager.dismissEnded() },
+                ) {
+                    Text(
+                        "Close",
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.W700,
+                        modifier = Modifier.padding(horizontal = 28.dp, vertical = 12.dp),
+                    )
+                }
             }
             return@Box
         }
@@ -147,7 +171,9 @@ fun CallScreen(state: CallState, manager: LiveKitCallManager, onMinimize: () -> 
             // Video call: the peer fills the screen once they join; until
             // then our own camera fills it, so a video call always looks
             // like one. Avatar only while the camera is still starting.
+            // Group calls show every remote camera in a grid.
             when {
+                state.remoteVideos.size > 1 -> RemoteVideoGrid(state.remoteVideos, manager, Modifier.fillMaxSize())
                 state.remoteVideo != null -> LiveKitVideo(state.remoteVideo!!, manager, Modifier.fillMaxSize(), mirror = false)
                 state.localVideo != null && state.cameraOn -> LiveKitVideo(state.localVideo!!, manager, Modifier.fillMaxSize(), mirror = true)
                 else -> Box(
@@ -175,6 +201,9 @@ fun CallScreen(state: CallState, manager: LiveKitCallManager, onMinimize: () -> 
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Text(state.peerName, color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.W700)
+                if (state.groupSize > 0) {
+                    Text("Group call · ${state.groupSize} people", color = Color(0xFFC7C7CC), fontSize = 13.sp)
+                }
                 CallStatusText(state, showTimer)
                 if (state.e2ee) E2eeBadge()
             }
@@ -211,6 +240,9 @@ fun CallScreen(state: CallState, manager: LiveKitCallManager, onMinimize: () -> 
                     }
                 }
                 Text(state.peerName, color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.W700, modifier = Modifier.padding(top = 22.dp))
+                if (state.groupSize > 0) {
+                    Text("Group call · ${state.groupSize} people", color = Color(0xFFC7C7CC), fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
+                }
                 if (incoming) StatusPill("Incoming ${if (state.video) "video" else "voice"} call") else CallStatusText(state, showTimer)
                 if (state.e2ee && !incoming) E2eeBadge()
             }
@@ -415,6 +447,23 @@ private fun callSubtitle(state: CallState): String = when (state.phase) {
     CallPhase.CONNECTED -> com.example.app.call.formatCallDuration(state.elapsedSeconds)
     CallPhase.ENDED -> state.error
     CallPhase.IDLE -> ""
+}
+
+/** Group video: two cameras split the screen, more form a grid. */
+@Composable
+private fun RemoteVideoGrid(tracks: List<VideoTrack>, manager: LiveKitCallManager, modifier: Modifier) {
+    Column(modifier) {
+        tracks.chunked(2).forEach { rowTracks ->
+            Row(Modifier.weight(1f).fillMaxWidth()) {
+                rowTracks.forEach { track ->
+                    Box(Modifier.weight(1f).fillMaxSize()) {
+                        LiveKitVideo(track, manager, Modifier.fillMaxSize(), mirror = false)
+                    }
+                }
+                if (rowTracks.size == 1) Spacer(Modifier.weight(1f))
+            }
+        }
+    }
 }
 
 @Composable

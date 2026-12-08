@@ -121,6 +121,21 @@ data class Contact(
     val members: List<String> = emptyList(),
 )
 
+/** Whether a password recovery is open on this account. */
+data class RecoveryStatus(
+    val pending: Boolean = false,
+    val status: String = "none",
+    val effectiveAt: Long = 0L,
+)
+
+/** Server-held group facts the contact row does not store. */
+data class GroupDetails(
+    val creator: String = "",
+    val nicknames: Map<String, String> = emptyMap(),
+    val hasPhoto: Boolean = false,
+    val photoVersion: Long = 0L,
+)
+
 data class PublicProfile(
     val username: String,
     val displayName: String?,

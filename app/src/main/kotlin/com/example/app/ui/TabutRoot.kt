@@ -116,7 +116,14 @@ fun TabutRoot(app: TabutApplication, inPip: Boolean = false) {
             else -> app.callManager.ensureCallService()
         }
     }
-    var pendingCall by remember { mutableStateOf<Triple<String, String, Boolean>?>(null) }
+    var pendingCall by remember { mutableStateOf<PendingCall?>(null) }
+    fun dispatchCall(call: PendingCall) {
+        if (call.groupChatId.isNotBlank()) {
+            app.callManager.startGroup(call.groupChatId, call.name, call.members, call.video)
+        } else {
+            app.callManager.start(call.peer, call.name, call.video)
+        }
+    }
     val callPermissionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions()) {
         val call = pendingCall
         pendingCall = null
@@ -124,17 +131,31 @@ fun TabutRoot(app: TabutApplication, inPip: Boolean = false) {
         // must never block the call itself.
         if (call != null) {
             val micOk = androidx.core.content.ContextCompat.checkSelfPermission(app.applicationContext, android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED
-            val cameraOk = !call.third || androidx.core.content.ContextCompat.checkSelfPermission(app.applicationContext, android.Manifest.permission.CAMERA) == android.content.pm.PackageManager.PERMISSION_GRANTED
-            if (micOk && cameraOk) app.callManager.start(call.first, call.second, call.third)
+            val cameraOk = !call.video || androidx.core.content.ContextCompat.checkSelfPermission(app.applicationContext, android.Manifest.permission.CAMERA) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            if (micOk && cameraOk) dispatchCall(call)
         }
     }
-    fun startCall(peer: String, name: String, video: Boolean) {
+    fun launchCall(call: PendingCall) {
         val needed = mutableListOf(android.Manifest.permission.RECORD_AUDIO)
-        if (video) needed += android.Manifest.permission.CAMERA
+        if (call.video) needed += android.Manifest.permission.CAMERA
         if (android.os.Build.VERSION.SDK_INT >= 31) needed += android.Manifest.permission.BLUETOOTH_CONNECT
         val missing = needed.filter { androidx.core.content.ContextCompat.checkSelfPermission(app.applicationContext, it) != android.content.pm.PackageManager.PERMISSION_GRANTED }
-        if (missing.isEmpty()) app.callManager.start(peer, name, video)
-        else { pendingCall = Triple(peer, name, video); callPermissionLauncher.launch(missing.toTypedArray()) }
+        if (missing.isEmpty()) dispatchCall(call)
+        else { pendingCall = call; callPermissionLauncher.launch(missing.toTypedArray()) }
+    }
+    fun startCall(peer: String, name: String, video: Boolean) {
+        launchCall(PendingCall(peer = peer, name = name, video = video))
+    }
+    fun startGroupCall(contact: com.example.app.data.model.Contact, video: Boolean) {
+        launchCall(
+            PendingCall(
+                peer = contact.chatId,
+                name = contact.name,
+                video = video,
+                groupChatId = contact.chatId,
+                members = contact.members,
+            ),
+        )
     }
     var groupCreateOpen by remember { mutableStateOf(false) }
     var homeTab by remember { mutableIntStateOf(0) }
@@ -375,29 +396,16 @@ fun TabutRoot(app: TabutApplication, inPip: Boolean = false) {
                         },
                     ) } }
                     "share" -> session?.let {
-                        // Eye icon opens the Share hub first: pick Screen
-                        // or Camera, or join with a link.
-                        if (shareLink.isBlank() && shareAutoStart == null) {
-                            com.example.app.share.ShareHubScreen(
-                                onBack = { shareOpen = false },
-                                onPickKind = { kind -> shareAutoStart = kind },
-                                onJoin = { link -> shareLink = link },
-                            )
-                        } else {
-                            com.example.app.share.ShareScreen(
-                                session = it,
-                                repository = app.chatRepository,
-                                api = app.api,
-                                initialLink = shareLink,
-                                autoStart = shareAutoStart,
-                                onBack = {
-                                    // Back from a hub-picked share returns
-                                    // to the hub; from a link, closes.
-                                    if (shareLink.isBlank()) shareAutoStart = null
-                                    else { shareOpen = false; shareLink = "" }
-                                },
-                            )
-                        }
+                        // One Share page: Screen/Camera pills and the
+                        // Share/Join tabs live on it, no hub page.
+                        com.example.app.share.ShareScreen(
+                            session = it,
+                            repository = app.chatRepository,
+                            api = app.api,
+                            initialLink = shareLink,
+                            autoStart = shareAutoStart,
+                            onBack = { shareOpen = false; shareLink = ""; shareAutoStart = null },
+                        )
                     }
                     "chat" -> selectedContact?.let { contact -> session?.let { currentSession -> ChatScreen(
                         initialContact = contact,
@@ -406,8 +414,16 @@ fun TabutRoot(app: TabutApplication, inPip: Boolean = false) {
                         onOpenShare = { shareOpen = true },
                         onOpenDocuments = { documentsOpen = true },
                         onOpenProfile = { profileContact = contact },
+                        onOpenMedia = { chat, tab -> mediaChat = chat; mediaTab = tab },
                         onCall = { video ->
-                            if (!contact.username.startsWith("group-")) startCall(contact.username, contact.name, video)
+                            // Group contacts carry the group id as
+                            // their username, so the kind — not the
+                            // username — decides how the call starts.
+                            when (contact.kind) {
+                                "group" -> startGroupCall(contact, video)
+                                "chat" -> if (contact.username.isNotBlank()) startCall(contact.username, contact.name, video)
+                                else -> Unit
+                            }
                         },
                         initialJumpMessageId = jumpMessageId,
                         onBack = { selectedContact = null; jumpMessageId = null },
@@ -594,6 +610,15 @@ fun TabutRoot(app: TabutApplication, inPip: Boolean = false) {
         }
     }
 }
+
+/** A call waiting for its microphone/camera permissions. */
+private data class PendingCall(
+    val peer: String,
+    val name: String,
+    val video: Boolean,
+    val groupChatId: String = "",
+    val members: List<String> = emptyList(),
+)
 
 @Composable
 private fun SplashScreen() {

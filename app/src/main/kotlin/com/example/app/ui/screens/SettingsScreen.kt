@@ -50,6 +50,7 @@ import androidx.compose.material.icons.outlined.QrCode
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Timer
+import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -95,6 +96,7 @@ import com.example.app.BuildConfig
 import com.example.app.data.local.AppLockStore
 import com.example.app.data.local.AppThemeMode
 import com.example.app.data.local.ThemeStore
+import com.example.app.data.model.RecoveryStatus
 import com.example.app.data.model.Session
 import com.example.app.data.remote.ApiClient
 import com.example.app.data.repository.AuthRepository
@@ -108,13 +110,12 @@ import com.example.app.ui.components.SheetTitle
 import com.example.app.ui.components.TabutBottomSheet
 import com.example.app.ui.components.TabutLogo
 import com.example.app.ui.components.TabutSwitch
-import com.example.app.ui.components.UpdateSettingsCard
+import com.example.app.ui.components.AboutUpdateCard
 import com.example.app.ui.components.builtInAvatarAsset
 import com.example.app.ui.components.builtInAvatarIndex
 import com.example.app.ui.theme.AppDimens
 import com.example.app.ui.theme.TabutColors
 import com.example.app.update.UpdateManager
-import com.example.app.update.UpdatePhase
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -137,7 +138,6 @@ fun SettingsScreen(
     modifier: Modifier = Modifier,
 ) {
     val mode by themeStore.mode.collectAsState(initial = AppThemeMode.LIGHT)
-    val updateState by updateManager.state.collectAsState()
     val showCallTimer by callPrefsStore.showCallTimer.collectAsState(initial = true)
     val lockState by appLockStore.state.collectAsState()
     val context = LocalContext.current
@@ -161,6 +161,8 @@ fun SettingsScreen(
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var wordsSet by remember { mutableStateOf<Boolean?>(null) }
+    var recoveryStatus by remember { mutableStateOf<RecoveryStatus?>(null) }
+    var cancelRecoveryOpen by remember { mutableStateOf(false) }
     var localAvatar by remember { mutableStateOf<File?>(null) }
     val hasAvatar = localAvatar != null
     val darkOn = mode == AppThemeMode.DARK || mode == AppThemeMode.AMOLED
@@ -214,6 +216,7 @@ fun SettingsScreen(
             localAvatar = null
         } else refreshAvatar()
         runCatching { api.recoveryWordsStatus(session.token) }.onSuccess { wordsSet = it }
+        runCatching { api.recoveryStatus(session.token) }.onSuccess { recoveryStatus = it }
     }
 
     val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
@@ -293,8 +296,6 @@ fun SettingsScreen(
                 }) { Text("Remove photo", color = TabutColors.Blue, fontWeight = FontWeight.W600) }
             }
         }
-        item { SectionLabelCaps("App update") }
-        item { UpdateSettingsCard(updateManager) }
         item { SectionLabelCaps("Appearance") }
         item {
             SettingRowCard(
@@ -338,52 +339,50 @@ fun SettingsScreen(
             SettingRowCard(Icons.Outlined.Devices, "Link a device", "See where you're logged in") { devicesOpen = true }
         }
         item { SectionLabelCaps("About") }
-        item {
-            SettingRowCard(
-                Icons.Outlined.QrCode, "Tabut", "v${BuildConfig.VERSION_NAME}",
-                leading = {
-                    Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) { TabutLogo(size = 30.dp) }
-                },
-                trailing = {
-                    when (updateState.phase) {
-                        UpdatePhase.READY -> Text(
-                            "Update ready",
-                            color = TabutColors.Blue,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.W700,
-                        )
-                        UpdatePhase.DOWNLOADING -> Text(
-                            "Downloading ${updateState.progressPercent}%",
-                            color = TabutColors.Blue,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.W700,
-                        )
-                        UpdatePhase.AVAILABLE -> Text(
-                            "Update available",
-                            color = TabutColors.Blue,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.W700,
-                        )
-                        UpdatePhase.UP_TO_DATE -> Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Outlined.CheckCircle, null, Modifier.size(16.dp), tint = TabutColors.Success)
-                            Text(" Latest version", color = TabutColors.Success, fontSize = 13.sp, fontWeight = FontWeight.W600)
-                        }
-                        else -> Text(
-                            "v${BuildConfig.VERSION_NAME}",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.W600,
-                        )
-                    }
-                },
-            ) { message = "Tabut v${BuildConfig.VERSION_NAME} · Native Kotlin · End-to-end encrypted" }
-        }
+        item { AboutUpdateCard(updateManager) }
         item {
             SettingRowCard(Icons.Outlined.Code, "Developer Contact", "masudibnbelat.vercel.app", external = true) {
                 runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://masudibnbelat.vercel.app"))) }
             }
         }
         item { SectionLabelCaps("Account") }
+        if (recoveryStatus?.pending == true) {
+            item {
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    shape = RoundedCornerShape(20.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(Modifier.padding(16.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Outlined.WarningAmber, null, tint = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.size(22.dp))
+                            Spacer(Modifier.width(10.dp))
+                            Text("Password recovery pending", fontWeight = FontWeight.W700, color = MaterialTheme.colorScheme.onErrorContainer)
+                        }
+                        val effectiveAt = recoveryStatus?.effectiveAt ?: 0L
+                        Text(
+                            if (effectiveAt > 0L) {
+                                val whenText = java.text.SimpleDateFormat("d MMM, h:mm a", java.util.Locale.getDefault())
+                                    .format(java.util.Date(effectiveAt * 1000))
+                                "A new password takes effect on $whenText. If that was not you, cancel it now."
+                            } else {
+                                "A password recovery was requested for this account. If that was not you, cancel it now."
+                            },
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.padding(top = 6.dp),
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        Surface(
+                            color = TabutColors.DeleteRed,
+                            shape = RoundedCornerShape(AppDimens.RadiusPill),
+                            modifier = Modifier.fillMaxWidth().clickableScale(0.97f) { cancelRecoveryOpen = true },
+                        ) {
+                            Text("Cancel recovery", color = Color.White, fontWeight = FontWeight.W700, modifier = Modifier.padding(vertical = 13.dp), textAlign = TextAlign.Center)
+                        }
+                    }
+                }
+            }
+        }
         item {
             SettingRowCard(Icons.Outlined.Key, "Recovery words", when (wordsSet) { true -> "Set"; false -> "Not set"; null -> "1-3 words to reset your password" }) { recoveryOpen = true }
         }
@@ -508,6 +507,29 @@ fun SettingsScreen(
         recoveryOpen = false; wordsSet = true; message = "Recovery words saved."
     })
     if (deleteDialog) DeleteAccountSheet(wordsSet, session.username, api, onSetWords = { deleteDialog = false; recoveryOpen = true }, onDismiss = { deleteDialog = false }, onDeleted = onAccountDeleted)
+    if (cancelRecoveryOpen) TabutBottomSheet(onDismiss = { cancelRecoveryOpen = false }) {
+        SheetTitle("Cancel password recovery?")
+        Text("The pending recovery will be stopped and your current password stays active.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(18.dp))
+        Surface(
+            color = TabutColors.DeleteRed,
+            shape = RoundedCornerShape(AppDimens.RadiusPill),
+            modifier = Modifier.fillMaxWidth().clickableScale(0.97f) {
+                cancelRecoveryOpen = false
+                scope.launch {
+                    runCatching { api.cancelRecovery(session.token) }
+                        .onSuccess {
+                            recoveryStatus = RecoveryStatus(pending = false, status = "cancelled")
+                            message = "Recovery cancelled. Your current password stays active."
+                        }
+                        .onFailure { message = it.message ?: "Could not cancel the recovery. Try again." }
+                }
+            },
+        ) {
+            Text("Cancel recovery", color = Color.White, fontWeight = FontWeight.W700, modifier = Modifier.padding(vertical = 15.dp), textAlign = TextAlign.Center)
+        }
+        TextButton({ cancelRecoveryOpen = false }, modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 6.dp)) { Text("Keep recovery") }
+    }
     if (showLockSetup) AppLockSetupDialog(onDismiss = { showLockSetup = false }, onSetPin = { appLockStore.setPin(it) })
     if (showLockVerify) AppLockVerifyDialog(appLockStore, onDismiss = { showLockVerify = false }, onVerified = { appLockStore.disable(); showLockVerify = false })
     if (changeLock) AppLockSetupDialog(onDismiss = { changeLock = false }, onSetPin = { appLockStore.setPin(it) })

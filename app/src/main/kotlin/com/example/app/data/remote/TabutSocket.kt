@@ -66,6 +66,11 @@ class TabutSocket(
     private var username: String = ""
     @Volatile private var stopped = true
 
+    // The server sends the recovery warning on every connect;
+    // reconnects are frequent, so show it at most once per
+    // 6 hours per app run instead of on every reconnect.
+    @Volatile private var lastRecoveryWarningAt = 0L
+
     fun connect(newToken: String, newUsername: String) {
         if (!stopped && this.token == newToken && webSocket != null) return
         stop()
@@ -226,8 +231,12 @@ class TabutSocket(
             "signal_ringing" -> data.optString("to").takeIf { it.isNotBlank() }?.let {
                 scope.launch { _events.emit(SocketEvent.PeerRinging(it)) }
             }
-            "recovery_warning" -> data.optString("message").takeIf { it.isNotBlank() }?.let {
-                scope.launch { _events.emit(SocketEvent.Warning(it)) }
+            "recovery_warning" -> data.optString("message").takeIf { it.isNotBlank() }?.let { message ->
+                val now = System.currentTimeMillis()
+                if (now - lastRecoveryWarningAt > 6 * 60 * 60 * 1000L) {
+                    lastRecoveryWarningAt = now
+                    scope.launch { _events.emit(SocketEvent.Warning(message)) }
+                }
             }
         }
     }

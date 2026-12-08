@@ -8,6 +8,7 @@ import com.example.app.data.local.TabutDatabase
 import com.example.app.data.model.ChatMessage
 import com.example.app.data.model.Contact
 import com.example.app.data.model.DeliveryStatus
+import com.example.app.data.model.GroupDetails
 import com.example.app.data.model.IncomingMessage
 import com.example.app.data.model.MessageKind
 import com.example.app.data.model.OutgoingMessage
@@ -240,6 +241,8 @@ class ChatRepository(
         mime: String,
         fileName: String,
         kind: MessageKind,
+        durationSec: Int = 0,
+        waveform: List<Double> = emptyList(),
         onProgress: (Int) -> Unit,
     ): ChatMessage {
         val token = currentTokenOrThrow()
@@ -274,6 +277,8 @@ class ChatRepository(
                 mediaPath = localFile.absolutePath,
                 encrypted = false,
                 localOnly = true,
+                durationSec = durationSec,
+                waveform = waveform,
             )
             putMessage(blocked)
             if (groupContact != null) {
@@ -310,6 +315,8 @@ class ChatRepository(
                 mediaPath = localFile.absolutePath,
                 mediaKey = material.takeIf { groupCipher != null },
                 encrypted = groupCipher != null,
+                durationSec = durationSec,
+                waveform = waveform,
             )
             putMessage(local)
             val sent = runCatching {
@@ -320,6 +327,8 @@ class ChatRepository(
                     mediaKind = kind.wire,
                     mediaId = mediaId,
                     fileName = fileName,
+                    durationSec = durationSec,
+                    waveform = waveform.joinToString("") { ((it.coerceIn(0.0, 1.0) * 9).toInt()).toString() },
                 )
             }.isSuccess
             val displayed = if (sent) local else local.copy(localOnly = true)
@@ -339,6 +348,8 @@ class ChatRepository(
             mediaKind = kind.wire,
             fileName = fileName,
             mediaKeyWire = wrappedKey?.text,
+            durationSec = durationSec,
+            waveform = waveform,
         )
         val local = ChatMessage(
             id = outgoing.id,
@@ -352,6 +363,8 @@ class ChatRepository(
             mediaPath = localFile.absolutePath,
             mediaKey = material.takeIf { wrappedKey != null },
             encrypted = wrappedKey != null,
+            durationSec = durationSec,
+            waveform = waveform,
         )
         putMessage(local)
         dao.enqueue(OutboxEntity(outgoing.id, _owner.value, MessageCodec.encodeOutgoing(outgoing), System.currentTimeMillis()))
@@ -414,6 +427,52 @@ class ChatRepository(
         val token = currentTokenOrThrow()
         api.leaveGroup(token, groupId)
         dao.deleteContact(_owner.value, "group-$groupId")
+    }
+
+    /** Creator, nicknames and photo state for the group profile. */
+    suspend fun groupDetails(groupId: String): GroupDetails {
+        val token = currentTokenOrThrow()
+        val data = api.getGroup(token, groupId)
+        upsertGroup(_owner.value, groupId, data)
+        return parseGroupDetails(data)
+    }
+
+    suspend fun setGroupNickname(groupId: String, username: String, nickname: String): GroupDetails {
+        val token = currentTokenOrThrow()
+        val data = api.setGroupNickname(token, groupId, username, nickname.trim())
+        upsertGroup(_owner.value, groupId, data)
+        return parseGroupDetails(data)
+    }
+
+    suspend fun uploadGroupPhoto(groupId: String, bytes: ByteArray): GroupDetails {
+        val token = currentTokenOrThrow()
+        api.uploadGroupPhoto(token, groupId, bytes, "image/jpeg")
+        return groupDetails(groupId)
+    }
+
+    suspend fun deleteGroupPhoto(groupId: String): GroupDetails {
+        val token = currentTokenOrThrow()
+        api.deleteGroupPhoto(token, groupId)
+        return groupDetails(groupId)
+    }
+
+    private fun parseGroupDetails(json: JSONObject): GroupDetails {
+        val nicknames = mutableMapOf<String, String>()
+        val map = json.optJSONObject("nicknames")
+        if (map != null) {
+            val keys = map.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val value = map.optString(key)
+                if (value.isNotBlank()) nicknames[key.lowercase()] = value
+            }
+        }
+        return GroupDetails(
+            creator = json.optString("creator"),
+            nicknames = nicknames,
+            hasPhoto = json.optBoolean("has_photo", false),
+            photoVersion = json.optLong("photo_version", 0L),
+        )
     }
 
     suspend fun groupInviteCode(groupId: String): String {

@@ -1,11 +1,11 @@
 package com.example.app.ui.screens
 
 import android.graphics.BitmapFactory
-import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.foundation.layout.Box
@@ -169,21 +169,45 @@ fun StoriesScreen(session: Session, api: ApiClient, repository: ChatRepository, 
         }
     }
 
-    var pendingMediaKind by remember { mutableStateOf("photo") }
     var mediaBusy by remember { mutableStateOf(false) }
-    val pickMedia = rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null) scope.launch {
+    var photoManagerOpen by remember { mutableStateOf(false) }
+    var videoManagerOpen by remember { mutableStateOf(false) }
+    var editorUri by remember { mutableStateOf<android.net.Uri?>(null) }
+
+    fun uploadAndPost(kind: String, bytes: ByteArray) {
+        scope.launch {
             mediaBusy = true
             runCatching {
-                val bytes = withContext(Dispatchers.IO) { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("Could not read media") }
-                api.uploadMedia(session.token, if (pendingMediaKind == "photo") "image" else "video", bytes)
-            }.onSuccess { mediaId -> post(pendingMediaKind, "", mediaId) }
+                api.uploadMedia(session.token, if (kind == "photo") "image" else "video", bytes)
+            }.onSuccess { mediaId -> post(kind, "", mediaId) }
                 .onFailure { error = it.message }
             mediaBusy = false
         }
     }
 
-    Scaffold { padding ->
+    fun uploadVideoAndPost(uri: android.net.Uri) {
+        scope.launch {
+            mediaBusy = true
+            runCatching {
+                val bytes = withContext(Dispatchers.IO) { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("Could not read media") }
+                api.uploadMedia(session.token, "video", bytes)
+            }.onSuccess { mediaId -> post("video", "", mediaId) }
+                .onFailure { error = it.message }
+            mediaBusy = false
+        }
+    }
+
+    // Back closes the manager/editor first, then leaves the tab.
+    androidx.activity.compose.BackHandler(enabled = photoManagerOpen || videoManagerOpen || editorUri != null) {
+        photoManagerOpen = false
+        videoManagerOpen = false
+        editorUri = null
+    }
+
+    // Home already applied the status-bar inset before this screen
+    // is shown, so this Scaffold must not add it a second time —
+    // doing so left a tall blank strip above the "Story" title.
+    Scaffold(contentWindowInsets = WindowInsets(0, 0, 0, 0)) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
             Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 8.dp, top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("Story", fontSize = 24.sp, fontWeight = FontWeight.W800, modifier = Modifier.weight(1f))
@@ -240,13 +264,11 @@ fun StoriesScreen(session: Session, api: ApiClient, repository: ChatRepository, 
                 }
                 SettingRowCard(Icons.Outlined.Image, "Photo story", "Who can see it: ${audienceLabel(visibilityFor("photo"))}") {
                     createOpen = false
-                    pendingMediaKind = "photo"
-                    pickMedia.launch("image/*")
+                    photoManagerOpen = true
                 }
                 SettingRowCard(Icons.Outlined.PlayCircle, "Video story", "Who can see it: ${audienceLabel(visibilityFor("video"))}") {
                     createOpen = false
-                    pendingMediaKind = "video"
-                    pickMedia.launch("video/*")
+                    videoManagerOpen = true
                 }
             }
         }
@@ -265,6 +287,28 @@ fun StoriesScreen(session: Session, api: ApiClient, repository: ChatRepository, 
 
     viewing?.let { list ->
         if (list.isNotEmpty()) StoryViewer(list, viewIndex, session, api, context, onIndex = { viewIndex = it }, onClose = { viewing = null; scope.launch { load() } })
+    }
+
+    // Photo/Video manager, same as in chat: gallery grid, then
+    // the editor (crop/markup/rotate) or video preview, then post.
+    if (photoManagerOpen) {
+        PhotoManagerScreen(
+            onBack = { photoManagerOpen = false },
+            onPick = { uri -> photoManagerOpen = false; editorUri = uri },
+        )
+    }
+    if (videoManagerOpen) {
+        VideoManagerScreen(
+            onBack = { videoManagerOpen = false },
+            onSend = { uri -> videoManagerOpen = false; uploadVideoAndPost(uri) },
+        )
+    }
+    editorUri?.let { uri ->
+        PhotoEditorScreen(
+            uri = uri,
+            onBack = { editorUri = null },
+            onSend = { bytes, _ -> editorUri = null; uploadAndPost("photo", bytes) },
+        )
     }
 }
 

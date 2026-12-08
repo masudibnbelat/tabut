@@ -2,4 +2,5 @@
 <paths>
     <files-path name="tabut_files" path="." />
     <cache-path name="tabut_cache" path="." />
+    <external-path name="tabut_external" path="." />
 </paths>

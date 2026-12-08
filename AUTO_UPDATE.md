@@ -7,11 +7,18 @@ No app store, no manual APK hunting.
 
 1. When Tabut opens, it checks GitHub Releases in the background
    (and again when the app returns to the front after 30 minutes).
+   Since 3.1.0 the check reads the ordinary github.com release
+   pages instead of the GitHub API: the unauthenticated API
+   allows only 60 requests an hour per network address, which
+   phones on shared carrier addresses exhaust quickly (the old
+   "rate-limiting" error). The web pages carry the same facts —
+   newest tag, APK files, SHA-256 digests — with no hourly cap.
+   The API remains only as a fallback.
 2. If a newer version exists, the APK for the phone's CPU
    architecture (arm64-v8a on modern phones) downloads in the
    background. The download resumes where it stopped if the
    connection drops.
-3. **Settings → App update** shows the live download percentage,
+3. **Settings → About (Tabut card)** shows the live download percentage,
    the downloaded / total size, and a Cancel button.
 4. When the download finishes, Tabut verifies it before offering
    anything: SHA-256 when GitHub provides a digest, the package
@@ -92,19 +99,29 @@ each phone picks its own build.
 
 ## Testing the update flow end to end
 
-Auto-update starts working from Tabut **3.0.8**, so test it with
-the next version:
+Auto-update starts working from Tabut **3.0.8**. The v3.0.8
+release is published and the phone runs 3.0.8, so this 3.1.0
+build is the end-to-end test — and it also carries the
+rate-limit-free update check, so it is the last version that
+can ever show the old API rate-limit error:
 
-1. Install 3.0.8 manually once (build + `adb install -r`).
-2. Add the signing secrets above, push this code, and publish
-   the `v3.0.8` release (script above). Open Tabut → Settings →
-   App update: it should say you are on the latest version.
-   This proves the check works.
-3. Bump to 3.0.9, publish again, wait for the workflow to
-   finish, then open Tabut on the phone. The update downloads
-   in the background, Settings shows the percentage, and the
-   install sheet appears when it is ready. Tap **Install
-   update** (allow the install permission the first time).
+1. Push this 3.1.0 code and publish with
+   `bash scripts/publish-release.sh`. Wait for the Release
+   workflow to finish with a green tick.
+2. Open Tabut on the phone. The phone still runs the old
+   3.0.8 checker for this one transition: if it shows the
+   rate-limit error, wait for the minutes it names (or switch
+   between Wi-Fi and mobile data, which changes the network
+   address) and tap **Try again** — or install 3.1.0 once by
+   hand (`./gradlew :app:assembleRelease`, then
+   `adb install -r app/build/outputs/apk/release/app-arm64-v8a-release.apk`).
+3. Once 3.1.0 is installed, open Tabut → Settings → App
+   update: it should say you are on the latest version, with
+   no rate-limit error on any network. That proves the new
+   check works. Future versions then download in the
+   background as described above; Settings → About showing
+   the new version after tapping **Install update** is the
+   proof the whole flow works.
 
 ## Troubleshooting
 
@@ -114,14 +131,24 @@ the next version:
 | "Release … has no APK file attached" | The release exists but carries no `.apk` asset. Upload the release APKs to it. |
 | "signed with a different key" | The release APK was signed with another keystore. Publish with the secrets setup above, or uninstall Tabut first (uninstalling deletes local data). |
 | Install button opens a permission screen | First update on this phone: allow Tabut to install apps, come back, tap Install again. |
-| "GitHub is rate-limiting" | Too many unauthenticated checks from this network. Wait a few minutes and tap Try again. |
+| "GitHub is rate-limiting" | Only Tabut 3.0.8–3.0.9 can show this (they used the hourly-capped GitHub API). Wait the minutes named, or switch Wi-Fi / mobile data, then tap Try again. From 3.1.0 the check uses github.com pages and this error no longer occurs. |
 | Download stopped at some % | Connection dropped. Tap Try again — the download resumes from the saved partial file. |
-| Do not want downloads on mobile data | Settings → App update → turn off **Download automatically**. |
+| Do not want downloads on mobile data | Settings → About → turn off **Download automatically**. |
+
+### Workflow failures (GitHub Actions tab)
+
+| Failing step | Cause and fix |
+| --- | --- |
+| "Decode the signing keystore" — length is not a multiple of 4 | The `TABUT_KEYSTORE_BASE64` paste was cut off. Run `bash scripts/check-keystore-secret.sh`, paste the file it writes (select all, no quotes), update the secret, re-run. The step prints the character count — it must match the script's count. |
+| "Decode the signing keystore" — characters that are not base64 | The paste picked up extra text (quotes, a prompt line). Same fix as above. |
+| "Decode the signing keystore" — password or alias does not match | `TABUT_KEYSTORE_PASSWORD` / `TABUT_KEY_PASSWORD` must be `android` and `TABUT_KEY_ALIAS` must be `androiddebugkey` for the debug keystore. |
+| "Verify the tag matches versionName" | The tag and `versionName` in `app/build.gradle.kts` differ. Bump the version, commit, delete the tag, publish again. |
 
 ## Security notes
 
-- Update checks and downloads use HTTPS to `api.github.com`
-  and GitHub's asset hosts only.
+- Update checks and downloads use HTTPS to `github.com`
+  (release pages and asset downloads), GitHub's asset hosts,
+  and — only as a fallback — `api.github.com`.
 - A downloaded APK is verified (SHA-256 digest when GitHub
   provides one, package name, newer version code, matching
   signing certificate) before the install is offered. A file

@@ -63,8 +63,34 @@ jobs:
       - name: Decode the signing keystore
         env:
           TABUT_KEYSTORE_BASE64: ${{ secrets.TABUT_KEYSTORE_BASE64 }}
+          TABUT_KEYSTORE_PASSWORD: ${{ secrets.TABUT_KEYSTORE_PASSWORD }}
+          TABUT_KEY_ALIAS: ${{ secrets.TABUT_KEY_ALIAS }}
         run: |
-          echo "$TABUT_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$RUNNER_TEMP/tabut.keystore"
+          # Clean the secret before decoding: drop whitespace and any
+          # surrounding quotes a paste may have added. Only the length
+          # is printed, never the secret itself.
+          CLEAN=$(printf '%s' "$TABUT_KEYSTORE_BASE64" | tr -d '[:space:]' | sed -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//")
+          LENGTH=${#CLEAN}
+          echo "TABUT_KEYSTORE_BASE64 length after cleaning: $LENGTH characters"
+          if [ $((LENGTH % 4)) -ne 0 ]; then
+            echo "::error::TABUT_KEYSTORE_BASE64 has $LENGTH characters, which is not a multiple of 4, so the paste was cut off or extra text was included. On your computer run: bash scripts/check-keystore-secret.sh and paste the file it writes, selecting all of it, with no quotes around it. Then update the secret and re-run this workflow."
+            exit 1
+          fi
+          if printf '%s' "$CLEAN" | grep -q '[^A-Za-z0-9+/=]'; then
+            echo "::error::TABUT_KEYSTORE_BASE64 contains characters that are not base64 (letters, digits, +, /, = only). The paste picked up extra text. Run bash scripts/check-keystore-secret.sh and paste the file it writes, selecting all of it, with no quotes around it. Then update the secret and re-run this workflow."
+            exit 1
+          fi
+          if ! printf '%s' "$CLEAN" | base64 -d > "$RUNNER_TEMP/tabut.keystore"; then
+            echo "::error::TABUT_KEYSTORE_BASE64 still does not decode. Run bash scripts/check-keystore-secret.sh, paste the file it writes into the secret, and re-run this workflow."
+            exit 1
+          fi
+          # Prove the decoded file really is the keystore and the
+          # password/alias secrets match it, before Gradle starts.
+          if ! keytool -list -keystore "$RUNNER_TEMP/tabut.keystore" -storepass "$TABUT_KEYSTORE_PASSWORD" -alias "$TABUT_KEY_ALIAS" > /dev/null 2>&1; then
+            echo "::error::The keystore decoded, but TABUT_KEYSTORE_PASSWORD or TABUT_KEY_ALIAS does not match it. For the debug keystore these must be password 'android' and alias 'androiddebugkey'. Fix the secrets and re-run this workflow."
+            exit 1
+          fi
+          echo "Keystore decoded and verified (alias: $TABUT_KEY_ALIAS)."
           echo "TABUT_KEYSTORE_FILE=$RUNNER_TEMP/tabut.keystore" >> "$GITHUB_ENV"
 
       - name: Build release APKs

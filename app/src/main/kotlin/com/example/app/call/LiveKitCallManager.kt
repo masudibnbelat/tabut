@@ -74,6 +74,12 @@ data class CallState(
     val wiredAvailable: Boolean = false,
     val bluetoothName: String = "",
     val remoteVideo: VideoTrack? = null,
+    /** Every remote camera in the room (group calls show them all). */
+    val remoteVideos: List<VideoTrack> = emptyList(),
+    /** Group call: the other members invited (usernames). Empty = 1:1 call. */
+    val groupMembers: List<String> = emptyList(),
+    /** Group call: total people in the group, for the header line. */
+    val groupSize: Int = 0,
     val remoteAudio: Track? = null,
     val localVideo: VideoTrack? = null,
     val localAudio: Track? = null,
@@ -104,6 +110,10 @@ class LiveKitCallManager(
      * cannot decrypt. */
     private var pendingCallKey = ""
     private var outgoing = false
+    /** Group call bookkeeping: who was invited, who already said no. */
+    private var groupCall = false
+    private var invitedMembers: MutableSet<String> = mutableSetOf()
+    private var declinedMembers: MutableSet<String> = mutableSetOf()
     private var elapsedJob: Job? = null
     private var ringJob: Job? = null
     private var cleanupJob: Job? = null
@@ -141,7 +151,17 @@ class LiveKitCallManager(
         scope.launch {
             repository.peerOfflineEvents.collect { peer ->
                 val current = _state.value
-                if (outgoing && current.peer == peer && current.phase in listOf(CallPhase.DIALING, CallPhase.CONNECTING)) {
+                if (!outgoing || current.phase !in listOf(CallPhase.DIALING, CallPhase.CONNECTING)) return@collect
+                if (groupCall) {
+                    // One offline member does not kill a group call;
+                    // it only ends when nobody invited can be reached.
+                    if (peer in invitedMembers) {
+                        declinedMembers += peer
+                        if (invitedMembers.isNotEmpty() && declinedMembers.containsAll(invitedMembers)) {
+                            fail("No one is online")
+                        }
+                    }
+                } else if (current.peer == peer) {
                     fail("User is offline")
                 }
             }
@@ -149,19 +169,76 @@ class LiveKitCallManager(
     }
 
     fun start(peer: String, displayName: String, video: Boolean) {
+        if (peer.isBlank()) return
+        beginCall(peer, displayName, video, listOf(peer), isGroup = false)
+    }
+
+    /**
+     * Group call: everyone in the group is invited to one LiveKit
+     * room. The call key is encrypted separately for each member
+     * through their own encrypted channel, so the media stays
+     * end-to-end encrypted for the whole group.
+     */
+    fun startGroup(groupChatId: String, groupName: String, members: List<String>, video: Boolean) {
+        val current = session() ?: return
+        val invitees = members.map { it.trim() }
+            .filter { it.isNotBlank() && !it.equals(current.username, true) }
+            .distinctBy { it.lowercase() }
+        if (invitees.isEmpty()) {
+            showEndedError(
+                groupChatId,
+                groupName,
+                video,
+                "This group has no other members to call yet. Add someone to the group first.",
+            )
+            return
+        }
+        beginCall(groupChatId, groupName, video, invitees, isGroup = true)
+    }
+
+    /** Shows a call error screen that clears itself after a few seconds. */
+    private fun showEndedError(peerKey: String, displayName: String, video: Boolean, message: String) {
+        if (_state.value.phase !in listOf(CallPhase.IDLE, CallPhase.ENDED)) return
+        cleanupJob?.cancel()
+        _state.value = CallState(
+            phase = CallPhase.ENDED,
+            peer = peerKey,
+            peerName = displayName,
+            video = video,
+            error = message,
+        )
+        cleanupJob = scope.launch {
+            delay(3500)
+            if (_state.value.phase == CallPhase.ENDED) _state.value = CallState()
+        }
+    }
+
+    /** Dismisses the ended/error call screen right away. */
+    fun dismissEnded() {
+        if (_state.value.phase != CallPhase.ENDED) return
+        cleanupJob?.cancel()
+        _state.value = CallState()
+    }
+
+    private fun beginCall(peerKey: String, displayName: String, video: Boolean, invitees: List<String>, isGroup: Boolean) {
         if (_state.value.phase !in listOf(CallPhase.IDLE, CallPhase.ENDED)) return
         val current = session() ?: return
         cleanupJob?.cancel()
         outgoing = true
+        groupCall = isGroup
+        invitedMembers = mutableSetOf()
+        declinedMembers = mutableSetOf()
         routePickedByUser = false
         callId = "tabut-${UUID.randomUUID()}"
         val availability = detectAvailability()
         _state.value = CallState(
             phase = CallPhase.DIALING,
-            peer = peer,
-            peerName = displayName.ifBlank { peer },
+            peer = peerKey,
+            peerName = displayName.ifBlank { peerKey },
             video = video,
             cameraOn = video,
+            groupMembers = if (isGroup) invitees else emptyList(),
+            groupSize = if (isGroup) invitees.size + 1 else 0,
             audioRoute = preferredRoute(availability),
             bluetoothAvailable = availability.first,
             wiredAvailable = availability.second,
@@ -180,18 +257,40 @@ class LiveKitCallManager(
                 // the encrypted message channel. If it cannot be
                 // encrypted the call does not start — calls are
                 // never placed without end-to-end encryption.
+                // Each invitee gets the key encrypted for them
+                // personally; a member whose key is not ready yet
+                // is skipped instead of blocking everyone else.
+                e2ee.ensureOwnKey()
                 val keyBytes = ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }
                 val callKey = android.util.Base64.encodeToString(keyBytes, android.util.Base64.NO_WRAP)
-                repository.warmPeerKey(peer)
-                val keyWire = e2ee.encryptFor(peer, "tabut-call-key-v1:$callKey")?.text
-                    ?: e2ee.encryptFor(peer, "tabut-call-key-v1:$callKey")?.text
-                    ?: throw IllegalStateException("Could not set up an encrypted call")
+                val wires = mutableMapOf<String, String>()
+                for (member in invitees) {
+                    repository.warmPeerKey(member)
+                    val wire = e2ee.encryptFor(member, "tabut-call-key-v1:$callKey")?.text
+                        ?: run {
+                            repository.warmPeerKey(member)
+                            e2ee.encryptFor(member, "tabut-call-key-v1:$callKey")?.text
+                        }
+                    if (wire != null) wires[member] = wire
+                }
+                if (wires.isEmpty()) {
+                    throw IllegalStateException(
+                        "Could not set up an encrypted call. The other phone's encryption key is not ready yet — ask them to open Tabut once, then try again.",
+                    )
+                }
+                invitedMembers = wires.keys.toMutableSet()
                 pendingCallKey = callKey
                 val credentials = api.liveKitToken(current.token, callId, video)
-                signal(peer, JSONObject().put("kind", "livekit-invite").put("protocol", "tabut-livekit-v1")
-                    .put("room", callId).put("call_id", callId).put("isVideo", video).put("is_video", video)
-                    .put("e2ee_key", keyWire)
-                    .put("from", current.username).put("from_name", current.username))
+                for ((member, wire) in wires) {
+                    signal(member, JSONObject().put("kind", "livekit-invite").put("protocol", "tabut-livekit-v1")
+                        .put("room", callId).put("call_id", callId).put("isVideo", video).put("is_video", video)
+                        .put("e2ee_key", wire)
+                        .put("group", isGroup)
+                        .put("group_id", if (isGroup) peerKey else "")
+                        .put("group_name", if (isGroup) displayName else "")
+                        .put("group_size", if (isGroup) invitees.size + 1 else 0)
+                        .put("from", current.username).put("from_name", current.username))
+                }
                 // Stay in DIALING while joining the room: the peer is
                 // ringing, so the UI must say "Ringing...", not
                 // "Connecting...", until they actually join.
@@ -367,8 +466,12 @@ class LiveKitCallManager(
         val remote = current.remoteParticipants.values.firstOrNull()
         val publications = remote?.trackPublications.orEmpty()
         val local = current.localParticipant
+        val remoteVideos = current.remoteParticipants.values.flatMap { participant ->
+            participant.trackPublications.values.mapNotNull { it.track as? VideoTrack }
+        }
         _state.value = _state.value.copy(
-            remoteVideo = publications.values.firstOrNull { it.track is VideoTrack }?.track as? VideoTrack,
+            remoteVideo = remoteVideos.firstOrNull(),
+            remoteVideos = remoteVideos,
             remoteAudio = publications.values.firstOrNull { it.kind == Track.Kind.AUDIO }?.track,
             localVideo = local.getTrackPublication(Track.Source.CAMERA)?.track as? VideoTrack,
             localAudio = local.getTrackPublication(Track.Source.MICROPHONE)?.track,
@@ -414,13 +517,34 @@ class LiveKitCallManager(
             }
             "livekit-accept" -> if (payload.optString("call_id") in listOf("", callId)) ringJob?.cancel()
             "livekit-decline", "livekit-ended", "livekit-busy" -> {
-                if (_state.value.peer == from && payload.optString("call_id") in listOf("", callId)) {
+                if (payload.optString("call_id") in listOf("", callId)) {
                     val reason = when (payload.optString("kind")) {
                         "livekit-decline" -> "Call declined"
                         "livekit-busy" -> "User is on another call"
                         else -> "Call ended"
                     }
-                    endCall(notifyPeer = false, reason = reason)
+                    if (groupCall) {
+                        when {
+                            // The caller ended the whole group call.
+                            !outgoing && _state.value.peer == from -> endCall(notifyPeer = false, reason = reason)
+                            outgoing -> {
+                                // One member saying no does not end
+                                // the call for everyone; it ends
+                                // only when every invited member has
+                                // declined (or left while ringing).
+                                declinedMembers += from
+                                if (_state.value.phase in listOf(CallPhase.DIALING, CallPhase.CONNECTING) &&
+                                    invitedMembers.isNotEmpty() &&
+                                    declinedMembers.containsAll(invitedMembers)
+                                ) {
+                                    endCall(notifyPeer = false, reason = reason)
+                                }
+                            }
+                            else -> Unit // Another member left; LiveKit updates the media.
+                        }
+                    } else if (_state.value.peer == from) {
+                        endCall(notifyPeer = false, reason = reason)
+                    }
                 }
             }
         }
@@ -431,16 +555,25 @@ class LiveKitCallManager(
         run {
                 callId = payload.optString("room").ifBlank { payload.optString("call_id") }.ifBlank { return }
                 outgoing = false
+                groupCall = payload.optBoolean("group", false)
+                invitedMembers = mutableSetOf()
+                declinedMembers = mutableSetOf()
                 routePickedByUser = false
                 ringJob?.cancel()
                 val availability = detectAvailability()
                 val video = payload.optBoolean("isVideo", true)
-                val peerName = payload.optString("from_name").ifBlank { from }
+                val peerName = if (groupCall) {
+                    payload.optString("group_name").ifBlank { payload.optString("from_name").ifBlank { from } }
+                } else {
+                    payload.optString("from_name").ifBlank { from }
+                }
                 _state.value = CallState(
                     phase = CallPhase.INCOMING,
                     peer = from,
                     peerName = peerName,
                     video = video,
+                    groupMembers = if (groupCall) listOf(from) else emptyList(),
+                    groupSize = if (groupCall) payload.optInt("group_size", 0) else 0,
                     // While ringing, sound goes to Bluetooth when a
                     // headset is connected, otherwise the phone
                     // speaker so the ringtone is actually heard.
@@ -480,11 +613,23 @@ class LiveKitCallManager(
         pendingCallKey = ""
         MessageNotifier.cancelIncomingCall(appContext)
         CallForegroundService.stop(appContext)
-        if (notifyPeer && s.peer.isNotBlank()) {
-            signal(s.peer, JSONObject().put("kind", if (s.phase == CallPhase.INCOMING) "livekit-decline" else "livekit-ended")
-                .put("call_id", callId).put("from", session()?.username ?: ""))
+        if (notifyPeer) {
+            val kind = if (s.phase == CallPhase.INCOMING) "livekit-decline" else "livekit-ended"
+            if (groupCall && outgoing) {
+                // The caller ending a group call tells every member.
+                invitedMembers.forEach { member ->
+                    signal(member, JSONObject().put("kind", kind)
+                        .put("call_id", callId).put("from", session()?.username ?: ""))
+                }
+            } else if (s.peer.isNotBlank()) {
+                signal(s.peer, JSONObject().put("kind", kind)
+                    .put("call_id", callId).put("from", session()?.username ?: ""))
+            }
         }
-        _state.value = s.copy(phase = CallPhase.ENDED, error = reason, remoteVideo = null, remoteAudio = null, localVideo = null, localAudio = null, elapsedSeconds = 0)
+        groupCall = false
+        invitedMembers = mutableSetOf()
+        declinedMembers = mutableSetOf()
+        _state.value = s.copy(phase = CallPhase.ENDED, error = reason, remoteVideo = null, remoteVideos = emptyList(), remoteAudio = null, localVideo = null, localAudio = null, elapsedSeconds = 0)
         disconnectRoom()
         runCatching {
             if (Build.VERSION.SDK_INT >= 31) audio.clearCommunicationDevice()

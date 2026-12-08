@@ -104,6 +104,14 @@ class UpdateManager(context: Context) {
         .readTimeout(60, TimeUnit.SECONDS)
         .build()
 
+    // Same client, but redirects are left for us to read: the
+    // "latest release" web address answers with a redirect to the
+    // newest tag, and that tag is all the update check needs.
+    private val noRedirectClient = client.newBuilder()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build()
+
     private val _state = MutableStateFlow(restoreState())
     val state: StateFlow<UpdateState> = _state.asStateFlow()
 
@@ -339,7 +347,149 @@ class UpdateManager(context: Context) {
         }
     }
 
+    /**
+     * Finds the newest GitHub release without spending GitHub API
+     * quota. The unauthenticated API allows only 60 requests an
+     * hour per network address, which phones on shared carrier
+     * addresses burn through quickly — that is what produced the
+     * "rate-limiting" error. The ordinary github.com release pages
+     * carry the same facts (newest tag, APK files, SHA-256
+     * digests) and have no such hourly cap, so they are read
+     * first; the API stays only as a fallback if the web pages
+     * ever change shape.
+     */
     private fun fetchLatestRelease(): ReleaseInfo {
+        return try {
+            fetchLatestReleaseWeb()
+        } catch (e: UpdateException) {
+            // A clear web answer (for example "no release yet" or
+            // "release has no APK") is final; only an unexpected
+            // web failure falls through to the API below.
+            if (e.message?.startsWith("GitHub web check failed") == true) {
+                fetchLatestReleaseApi()
+            } else {
+                throw e
+            }
+        } catch (e: IOException) {
+            // No connection: the API would fail the same way, so
+            // let the caller show its "could not reach GitHub"
+            // message instead of spending a second request.
+            throw e
+        }
+    }
+
+    private fun fetchLatestReleaseWeb(): ReleaseInfo {
+        val repo = BuildConfig.GITHUB_UPDATE_REPO
+        val latestRequest = Request.Builder()
+            .url("https://github.com/$repo/releases/latest")
+            .header("User-Agent", "Tabut/${BuildConfig.VERSION_NAME} (Android)")
+            .build()
+        val tag: String
+        val pageUrl: String
+        noRedirectClient.newCall(latestRequest).execute().use { response ->
+            when (response.code) {
+                404 -> throw UpdateException(
+                    "No GitHub release found yet. Publish a release with an APK file, then check again.",
+                )
+                301, 302, 307, 308 -> Unit
+                else -> throw UpdateException(
+                    "GitHub web check failed (HTTP ${response.code}).",
+                )
+            }
+            val location = response.header("Location")
+                ?: throw UpdateException("GitHub web check failed (no redirect).")
+            val rawTag = location.substringAfter("/tag/", "")
+                .substringBefore('?').substringBefore('#')
+            if (rawTag.isBlank()) {
+                throw UpdateException("GitHub web check failed (no tag in redirect).")
+            }
+            tag = Uri.decode(rawTag)
+            pageUrl = if (location.startsWith("http")) location
+            else "https://github.com/$repo/releases/tag/$tag"
+        }
+        val version = versionFromTag(tag)
+        if (compareVersions(version, BuildConfig.VERSION_NAME) <= 0) {
+            // Already current: no asset details are needed.
+            return ReleaseInfo(
+                version = version,
+                tag = tag,
+                notes = "",
+                pageUrl = pageUrl,
+                assetName = "",
+                assetUrl = "",
+                assetSize = 0L,
+                sha256 = null,
+            )
+        }
+        val assetsRequest = Request.Builder()
+            .url("https://github.com/$repo/releases/expanded_assets/${Uri.encode(tag)}")
+            .header("User-Agent", "Tabut/${BuildConfig.VERSION_NAME} (Android)")
+            .build()
+        val assets = client.newCall(assetsRequest).execute().use { response ->
+            if (!response.isSuccessful) {
+                throw UpdateException(
+                    "GitHub web check failed (HTTP ${response.code} for release files).",
+                )
+            }
+            val body = response.body?.string()
+                ?: throw UpdateException("GitHub web check failed (empty release files).")
+            parseWebAssets(body)
+        }
+        val picked = pickBestAsset(assets)
+            ?: throw UpdateException(
+                "Release $tag has no APK file attached. Upload the release APK to the GitHub release, then check again.",
+            )
+        return ReleaseInfo(
+            version = version,
+            tag = tag,
+            notes = "",
+            pageUrl = pageUrl,
+            assetName = picked.name,
+            assetUrl = picked.url,
+            assetSize = exactAssetSize(picked.url),
+            sha256 = picked.sha256,
+        )
+    }
+
+    /** Reads APK links and their SHA-256 digests from the release files page. */
+    private fun parseWebAssets(html: String): List<Asset> {
+        val hrefRegex = Regex("href=\"(/[^\"]+/releases/download/[^\"]+\\.apk)\"")
+        val shaRegex = Regex("""sha256:([0-9a-fA-F]{64})""")
+        val result = mutableListOf<Asset>()
+        for (match in hrefRegex.findAll(html)) {
+            val path = match.groupValues[1]
+            val name = Uri.decode(path.substringAfterLast('/'))
+            if (result.any { it.name == name }) continue
+            // The digest for this file is printed right after its
+            // link, before the next file's link starts.
+            val after = html.substring(
+                match.range.last + 1,
+                minOf(html.length, match.range.last + 1 + 6000),
+            )
+            val sha = shaRegex.find(after)?.groupValues?.get(1)?.lowercase()
+            result += Asset(name, "https://github.com$path", 0L, sha)
+        }
+        return result
+    }
+
+    /** Exact APK size from a HEAD request; 0 when GitHub does not say. */
+    private fun exactAssetSize(url: String): Long {
+        return runCatching {
+            val request = Request.Builder()
+                .url(url)
+                .head()
+                .header("User-Agent", "Tabut/${BuildConfig.VERSION_NAME} (Android)")
+                .build()
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) 0L
+                else response.header("Content-Length")?.toLongOrNull()
+                    ?: response.body?.contentLength()?.takeIf { it > 0L }
+                    ?: 0L
+            }
+        }.getOrDefault(0L)
+    }
+
+    private fun fetchLatestReleaseApi(): ReleaseInfo {
         val url = "https://api.github.com/repos/${BuildConfig.GITHUB_UPDATE_REPO}/releases?per_page=10"
         val request = Request.Builder()
             .url(url)
@@ -351,9 +501,22 @@ class UpdateManager(context: Context) {
                 404 -> throw UpdateException(
                     "No GitHub release found yet. Publish a release with an APK file, then check again.",
                 )
-                403 -> throw UpdateException(
-                    "GitHub is rate-limiting update checks right now. Try again in a few minutes.",
-                )
+                403, 429 -> {
+                    val resetSeconds = response.header("X-RateLimit-Reset")?.toLongOrNull()
+                    val waitMinutes = if (resetSeconds != null) {
+                        ((resetSeconds * 1000L - System.currentTimeMillis()) / 60000L)
+                            .coerceIn(1L, 60L)
+                    } else {
+                        0L
+                    }
+                    throw UpdateException(
+                        if (waitMinutes > 0L) {
+                            "GitHub is rate-limiting update checks on this network right now. Try again in about $waitMinutes minutes, or switch network (Wi-Fi / mobile data) and tap Try again."
+                        } else {
+                            "GitHub is rate-limiting update checks right now. Try again in a few minutes."
+                        },
+                    )
+                }
             }
             if (!response.isSuccessful) {
                 throw UpdateException("GitHub returned HTTP ${response.code} while checking for updates.")
@@ -403,27 +566,37 @@ class UpdateManager(context: Context) {
 
     private fun pickApkAsset(assets: JSONArray?): Asset? {
         if (assets == null) return null
-        val abis = Build.SUPPORTED_ABIS.toList()
-        var best: Asset? = null
-        var bestScore = Int.MIN_VALUE
+        val parsed = mutableListOf<Asset>()
         for (i in 0 until assets.length()) {
             val item = assets.optJSONObject(i) ?: continue
             val name = item.optString("name")
             if (!name.lowercase().endsWith(".apk")) continue
             val url = item.optString("browser_download_url")
             if (url.isBlank()) continue
-            val lower = name.lowercase()
+            val size = item.optLong("size", 0L)
+            val digest = item.optString("digest").removePrefix("sha256:")
+                .takeIf { it.isNotBlank() && it != item.optString("digest") }
+            parsed += Asset(name, url, size, digest)
+        }
+        return pickBestAsset(parsed)
+    }
+
+    /** Picks the APK matching this phone's CPU architecture. */
+    private fun pickBestAsset(assets: List<Asset>): Asset? {
+        val abis = Build.SUPPORTED_ABIS.toList()
+        var best: Asset? = null
+        var bestScore = Int.MIN_VALUE
+        for (asset in assets) {
+            if (!asset.name.lowercase().endsWith(".apk")) continue
+            if (asset.url.isBlank()) continue
+            val lower = asset.name.lowercase()
             var score = 0
             if (abis.isNotEmpty() && lower.contains(abis.first())) score += 100
             else if (abis.any { lower.contains(it) }) score += 80
             if (lower.contains("universal")) score += 60
             if (lower.contains("release")) score += 10
             if (lower.contains("debug")) score -= 30
-            val size = item.optLong("size", 0L)
-            val digest = item.optString("digest").removePrefix("sha256:")
-                .takeIf { it.isNotBlank() && it != item.optString("digest") }
-            val asset = Asset(name, url, size, digest)
-            if (score > bestScore || (score == bestScore && size > (best?.size ?: 0L))) {
+            if (score > bestScore || (score == bestScore && asset.size > (best?.size ?: 0L))) {
                 best = asset
                 bestScore = score
             }
