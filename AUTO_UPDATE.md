@@ -97,7 +97,7 @@ the next version:
 
 1. Install 3.0.8 manually once (build + `adb install -r`).
 2. Add the signing secrets above, push this code, and publish
-   the `v3.0.9` release (script above). Open Tabut → Settings →
+   the `v3.0.8` release (script above). Open Tabut → Settings →
    App update: it should say you are on the latest version.
    This proves the check works.
 3. Bump to 3.0.9, publish again, wait for the workflow to
