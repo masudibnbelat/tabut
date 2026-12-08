@@ -3,7 +3,7 @@
 # tags v<versionName> and pushes the tag, which starts the
 # Release workflow (.github/workflows/release.yml). The workflow
 # builds the APKs and attaches them to the release; phones with
-# Tabut 3.0.8+ then download the update automatically.
+# Tabut 3.0.9+ then download the update automatically.
 #
 # Before running: bump versionCode and versionName in
 # app/build.gradle.kts and commit everything.
