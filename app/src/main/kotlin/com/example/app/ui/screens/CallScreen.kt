@@ -86,6 +86,11 @@ import io.livekit.android.room.track.VideoTrack
 import livekit.org.webrtc.EglBase
 import livekit.org.webrtc.RendererCommon
 import livekit.org.webrtc.VideoSink
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.runtime.mutableIntStateOf
 
 private val CallControlBg = AppColors.DarkSurface
 private val CallControlBgVideo = AppColors.DarkSurface
@@ -185,6 +190,14 @@ fun CallScreen(state: CallState, manager: LiveKitCallManager, onMinimize: () -> 
             return@Box
         }
         val showVideo = state.video && !incoming
+        // Video-call gestures: single tap hides/shows every
+        // button, double tap switches the camera, tapping the
+        // mini preview swaps it with the full-screen video.
+        var controlsVisible by remember { mutableStateOf(true) }
+        var swapped by remember { mutableStateOf(false) }
+        var flipPulse by remember { mutableIntStateOf(0) }
+        val bothVideos = state.remoteVideo != null && state.localVideo != null && state.cameraOn
+        LaunchedEffect(bothVideos) { if (!bothVideos) swapped = false }
         if (showVideo) {
             // Video call: the peer fills the screen once they join; until
             // then our own camera fills it, so a video call always looks
@@ -192,6 +205,20 @@ fun CallScreen(state: CallState, manager: LiveKitCallManager, onMinimize: () -> 
             // Group calls show every remote camera in a grid.
             when {
                 state.remoteVideos.size > 1 -> RemoteVideoGrid(state.remoteVideos, manager, Modifier.fillMaxSize())
+                bothVideos -> AnimatedContent(
+                    targetState = swapped,
+                    transitionSpec = {
+                        (fadeIn(tween(320)) + scaleIn(tween(320), initialScale = 0.96f)) togetherWith
+                            (fadeOut(tween(220)) + scaleOut(tween(220), targetScale = 1.04f))
+                    },
+                    label = "mainVideoSwap",
+                ) { localMain ->
+                    if (localMain) {
+                        LiveKitVideo(state.localVideo!!, manager, Modifier.fillMaxSize(), mirror = true)
+                    } else {
+                        LiveKitVideo(state.remoteVideo!!, manager, Modifier.fillMaxSize(), mirror = false)
+                    }
+                }
                 state.remoteVideo != null -> LiveKitVideo(state.remoteVideo!!, manager, Modifier.fillMaxSize(), mirror = false)
                 state.localVideo != null && state.cameraOn -> LiveKitVideo(state.localVideo!!, manager, Modifier.fillMaxSize(), mirror = true)
                 else -> Box(
@@ -206,16 +233,58 @@ fun CallScreen(state: CallState, manager: LiveKitCallManager, onMinimize: () -> 
                     }
                 }
             }
-            if (state.remoteVideo != null && state.localVideo != null && state.cameraOn) {
+            // Gesture layer over the video: tap toggles the
+            // buttons, double tap flips the camera. The mini
+            // preview and the buttons sit above this layer, so
+            // their own taps win.
+            Box(
+                Modifier.fillMaxSize().pointerInput(Unit) {
+                    detectTapGestures(
+                        onTap = { controlsVisible = !controlsVisible },
+                        onDoubleTap = {
+                            manager.switchCamera()
+                            flipPulse++
+                        },
+                    )
+                },
+            )
+            if (bothVideos) {
+                val pipScale = remember { androidx.compose.animation.core.Animatable(1f) }
+                LaunchedEffect(flipPulse) {
+                    if (flipPulse > 0) {
+                        pipScale.animateTo(0.86f, tween(110))
+                        pipScale.animateTo(1f, tween(180))
+                    }
+                }
                 Box(
-                    Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(top = 64.dp, end = 14.dp).size(104.dp, 150.dp)
-                        .clip(RoundedCornerShape(14.dp)).background(AppColors.DarkCard),
+                    Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(top = 64.dp, end = 14.dp)
+                        .size(104.dp, 150.dp)
+                        .graphicsLayer { scaleX = pipScale.value; scaleY = pipScale.value }
+                        .clip(RoundedCornerShape(14.dp)).background(AppColors.DarkCard)
+                        .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(14.dp))
+                        .clickableScale(0.96f) { swapped = !swapped },
                 ) {
-                    LiveKitVideo(state.localVideo!!, manager, Modifier.fillMaxSize(), mirror = true)
+                    AnimatedContent(
+                        targetState = swapped,
+                        transitionSpec = { fadeIn(tween(280)) togetherWith fadeOut(tween(200)) },
+                        label = "pipVideoSwap",
+                    ) { localMain ->
+                        if (localMain) {
+                            LiveKitVideo(state.remoteVideo!!, manager, Modifier.fillMaxSize(), mirror = false)
+                        } else {
+                            LiveKitVideo(state.localVideo!!, manager, Modifier.fillMaxSize(), mirror = true)
+                        }
+                    }
                 }
             }
+            AnimatedVisibility(
+                visible = controlsVisible,
+                enter = fadeIn(tween(220)) + slideInVertically(tween(220)) { -it / 2 },
+                exit = fadeOut(tween(180)) + slideOutVertically(tween(180)) { -it / 2 },
+                modifier = Modifier.align(Alignment.TopCenter),
+            ) {
             Column(
-                Modifier.align(Alignment.TopCenter).fillMaxWidth().statusBarsPadding().padding(top = 18.dp),
+                Modifier.fillMaxWidth().statusBarsPadding().padding(top = 18.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Text(state.peerName, color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.W700)
@@ -224,6 +293,7 @@ fun CallScreen(state: CallState, manager: LiveKitCallManager, onMinimize: () -> 
                 }
                 CallStatusText(state, showTimer)
                 if (state.e2ee) E2eeBadge()
+            }
             }
         } else {
             Column(
@@ -275,12 +345,19 @@ fun CallScreen(state: CallState, manager: LiveKitCallManager, onMinimize: () -> 
         }
 
         if (!incoming) {
+            AnimatedVisibility(
+                visible = controlsVisible,
+                enter = fadeIn(tween(220)),
+                exit = fadeOut(tween(180)),
+                modifier = Modifier.align(Alignment.TopStart),
+            ) {
             Box(
-                Modifier.align(Alignment.TopStart).statusBarsPadding().padding(top = 10.dp, start = 14.dp)
+                Modifier.statusBarsPadding().padding(top = 10.dp, start = 14.dp)
                     .size(40.dp).clip(CircleShape).background(CallControlBg)
                     .clickableScale(0.9f) { onMinimize() },
                 contentAlignment = Alignment.Center,
             ) { Icon(Icons.Rounded.KeyboardArrowDown, "Minimize call", Modifier.size(24.dp), tint = Color.White) }
+            }
         }
 
         // Controls always sit at the bottom of the screen. (They were
@@ -294,16 +371,23 @@ fun CallScreen(state: CallState, manager: LiveKitCallManager, onMinimize: () -> 
                 CallRoundButton(Icons.Rounded.CallEnd, "Decline", TabutColors.CallRed, 68.dp) { manager.decline() }
                 CallRoundButton(Icons.Rounded.Phone, "Answer", TabutColors.RecordGreen, 68.dp) { withPermissions { manager.accept() } }
             }
-            showVideo -> Row(
-                Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(bottom = 30.dp, start = 10.dp, end = 10.dp),
+            showVideo -> AnimatedVisibility(
+                visible = controlsVisible,
+                enter = fadeIn(tween(220)) + slideInVertically(tween(220)) { it / 2 },
+                exit = fadeOut(tween(180)) + slideOutVertically(tween(180)) { it / 2 },
+                modifier = Modifier.align(Alignment.BottomCenter),
+            ) {
+            Row(
+                Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 30.dp, start = 10.dp, end = 10.dp),
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.Bottom,
             ) {
                 CallRoundButton(if (state.muted) Icons.Rounded.MicOff else Icons.Rounded.Mic, "Mute", CallControlBgVideo, 56.dp) { manager.toggleMute() }
                 CallRoundButton(if (state.cameraOn) Icons.Rounded.Videocam else Icons.Rounded.VideocamOff, "Video", CallControlBgVideo, 56.dp) { manager.toggleCamera() }
                 CallRoundButton(Icons.Rounded.CallEnd, "End", TabutColors.CallRed, 64.dp) { manager.hangUp() }
-                CallRoundButton(Icons.Rounded.Cameraswitch, "Switch", CallControlBgVideo, 56.dp) { manager.switchCamera() }
+                CallRoundButton(Icons.Rounded.Cameraswitch, "Switch", CallControlBgVideo, 56.dp) { manager.switchCamera(); flipPulse++ }
                 CallRoundButton(routeIcon(state.audioRoute), routeLabel(state.audioRoute), CallControlBgVideo, 56.dp) { audioSheetOpen = true }
+            }
             }
             else -> Row(
                 Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(bottom = 36.dp),
@@ -387,19 +471,14 @@ private fun CallStatusText(state: CallState, showTimer: Boolean) {
     }
 }
 
+/** E2EE is shown as a small lock only — no text. */
 @Composable
 private fun E2eeBadge() {
-    Row(
-        modifier = Modifier.padding(top = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    Box(
+        Modifier.padding(top = 8.dp).size(26.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.35f)),
+        contentAlignment = Alignment.Center,
     ) {
-        Icon(Icons.Outlined.Lock, null, Modifier.size(13.dp), tint = Color.White.copy(alpha = 0.85f))
-        Text(
-            " End-to-end encrypted",
-            color = Color.White.copy(alpha = 0.85f),
-            fontSize = 12.sp,
-            fontWeight = FontWeight.W600,
-        )
+        Icon(Icons.Outlined.Lock, "End-to-end encrypted", Modifier.size(14.dp), tint = AppColors.Success)
     }
 }
 

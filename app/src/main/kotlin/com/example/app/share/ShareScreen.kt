@@ -240,15 +240,7 @@ fun ShareScreen(
                                         Modifier.size(40.dp).clip(CircleShape).background(TabutColors.Blue.copy(alpha = 0.14f)),
                                         contentAlignment = Alignment.Center,
                                     ) { Icon(Icons.Rounded.Link, null, Modifier.size(20.dp), tint = TabutColors.Blue) }
-                                    Column(Modifier.padding(start = 12.dp)) {
-                                        Text("Join with a link", fontSize = 16.sp, fontWeight = FontWeight.W700)
-                                        Text(
-                                            "Paste the share link you received, including its password.",
-                                            fontSize = 13.sp,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.padding(top = 2.dp),
-                                        )
-                                    }
+                                    Text("Join with a link", fontSize = 16.sp, fontWeight = FontWeight.W700, modifier = Modifier.padding(start = 12.dp))
                                 }
                                 OutlinedTextField(
                                     link, { link = it },
@@ -277,14 +269,12 @@ fun ShareScreen(
                                 KindCard(
                                     icon = Icons.Rounded.Monitor,
                                     title = "Screen",
-                                    subtitle = "Your whole screen",
                                     selected = kind == "screen",
                                     modifier = Modifier.weight(1f),
                                 ) { kind = "screen" }
                                 KindCard(
                                     icon = Icons.Rounded.Videocam,
                                     title = "Camera",
-                                    subtitle = "Front or back camera",
                                     selected = kind == "camera",
                                     modifier = Modifier.weight(1f),
                                 ) { kind = "camera" }
@@ -311,7 +301,6 @@ fun ShareScreen(
                                 state == ShareEngine.State.ENDED -> PreviewPlaceholder(
                                     icon = if (kind == "camera") Icons.Rounded.VideocamOff else Icons.Rounded.Monitor,
                                     title = "Share ended",
-                                    subtitle = "The link no longer works.",
                                 )
                                 starting || state == ShareEngine.State.STARTING -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                     CircularProgressIndicator(color = Color.White, modifier = Modifier.size(32.dp))
@@ -320,12 +309,10 @@ fun ShareScreen(
                                 inSession -> PreviewPlaceholder(
                                     icon = if (kind == "camera") Icons.Rounded.Videocam else Icons.Rounded.Monitor,
                                     title = if (isHost) "Waiting for a viewer" else "Connecting",
-                                    subtitle = if (isHost) "Anyone with the link can join." else "Connecting to the share…",
                                 )
                                 else -> PreviewPlaceholder(
                                     icon = if (kind == "camera") Icons.Rounded.Videocam else Icons.Rounded.Monitor,
                                     title = if (kind == "camera") "Camera preview" else "Screen preview",
-                                    subtitle = "Your picture appears here once sharing starts.",
                                 )
                             }
                             val viewerFrame = viewer
@@ -453,36 +440,23 @@ fun ShareScreen(
                             shape = RoundedCornerShape(AppDimens.RadiusXl.scaled()),
                             color = MaterialTheme.colorScheme.surfaceContainerLow,
                         ) {
-                            Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
+                            Row(
+                                Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
                                 Text(
                                     when {
                                         live && isHost -> hostViewerLine(viewerName, webViewerCount, viewerCount)
                                         live -> "Watching ${share?.kind ?: kind} share"
-                                        starting || state == ShareEngine.State.STARTING -> "Starting… Android asks for permission first."
-                                        state == ShareEngine.State.ENDED -> "This share has ended."
-                                        else -> "Live · anyone with the link can watch — in the app or any browser."
+                                        starting || state == ShareEngine.State.STARTING -> "Starting…"
+                                        state == ShareEngine.State.ENDED -> "Share ended"
+                                        else -> "Ready"
                                     },
                                     fontSize = 15.sp,
                                     fontWeight = FontWeight.W600,
+                                    modifier = Modifier.weight(1f),
                                 )
-                                Row(
-                                    Modifier.padding(top = 8.dp),
-                                    verticalAlignment = Alignment.Top,
-                                ) {
-                                    Icon(Icons.Outlined.Lock, null, Modifier.size(AppDimens.IconSm.scaled()).padding(top = 2.dp), tint = AppColors.Success)
-                                    Text(
-                                        androidx.compose.ui.text.buildAnnotatedString {
-                                            withStyle(androidx.compose.ui.text.SpanStyle(fontWeight = FontWeight.W600, color = MaterialTheme.colorScheme.onSurface)) {
-                                                append("End-to-end encrypted")
-                                            }
-                                            withStyle(androidx.compose.ui.text.SpanStyle(color = MaterialTheme.colorScheme.onSurfaceVariant)) {
-                                                append(" · only people with the link can watch")
-                                            }
-                                        },
-                                        fontSize = 13.sp,
-                                        modifier = Modifier.weight(1f).padding(start = 6.dp),
-                                    )
-                                }
+                                Icon(Icons.Outlined.Lock, "End-to-end encrypted", Modifier.size(15.dp), tint = AppColors.Success)
                             }
                         }
                         Spacer(Modifier.height(16.dp))
@@ -527,11 +501,7 @@ fun ShareScreen(
                                                                 fontWeight = FontWeight.W700,
                                                             )
                                                             Spacer(Modifier.weight(1f))
-                                                            Text(
-                                                                "Any browser · no app needed",
-                                                                fontSize = 12.sp,
-                                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                            )
+                                                            Icon(Icons.Outlined.Lock, "End-to-end encrypted", Modifier.size(15.dp), tint = AppColors.Success)
                                                         }
                                                         Surface(
                                                             Modifier.fillMaxWidth().padding(top = 12.dp),
@@ -621,7 +591,6 @@ private fun PrimaryShareButton(
 private fun KindCard(
     icon: ImageVector,
     title: String,
-    subtitle: String,
     selected: Boolean,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
@@ -657,12 +626,6 @@ private fun KindCard(
                     )
                 }
                 Text(title, fontSize = 16.sp, fontWeight = FontWeight.W700, modifier = Modifier.padding(top = 12.dp))
-                Text(
-                    subtitle,
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 2.dp),
-                )
             }
             if (selected) {
                 Box(
@@ -677,7 +640,7 @@ private fun KindCard(
 }
 
 @Composable
-private fun PreviewPlaceholder(icon: ImageVector, title: String, subtitle: String) {
+private fun PreviewPlaceholder(icon: ImageVector, title: String) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier.padding(horizontal = 28.dp),
@@ -689,13 +652,6 @@ private fun PreviewPlaceholder(icon: ImageVector, title: String, subtitle: Strin
             Icon(icon, null, Modifier.size(34.dp), tint = Color(0xFFC7C7CC))
         }
         Text(title, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.W700, modifier = Modifier.padding(top = 16.dp))
-        Text(
-            subtitle,
-            color = Color(0xFFC7C7CC),
-            fontSize = 13.sp,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.padding(top = 6.dp),
-        )
     }
 }
 

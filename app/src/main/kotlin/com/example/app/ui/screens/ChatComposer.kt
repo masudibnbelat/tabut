@@ -74,6 +74,8 @@ fun ChatComposer(
     /** Text to restore after a failed send (null = nothing to restore). */
     restoreDraft: String? = null,
     onDraftRestored: () -> Unit = {},
+    /** Fired on every keystroke so the chat can stay pinned to the bottom. */
+    onInputActivity: () -> Unit = {},
     onAttach: () -> Unit,
     onCamera: () -> Unit,
     onSend: (String) -> Unit,
@@ -183,7 +185,7 @@ fun ChatComposer(
                         ) {
                             BasicTextField(
                                 value = input,
-                                onValueChange = { input = it },
+                                onValueChange = { input = it; onInputActivity() },
                                 modifier = Modifier.weight(1f).padding(vertical = 8.dp),
                                 textStyle = TextStyle(color = MaterialTheme.colorScheme.onSurface, fontSize = 16.sp),
                                 maxLines = 5,

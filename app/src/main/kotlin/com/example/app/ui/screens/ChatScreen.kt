@@ -19,6 +19,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -215,6 +216,28 @@ fun ChatScreen(
         }
     }
 
+    // Keep the conversation pinned to the newest message: a new
+    // message arriving or being sent, the other side typing,
+    // me typing, or the keyboard opening all glide the list to
+    // the very bottom (index 0 in this reversed list) and hold
+    // it there. A pinned-message jump pauses the pinning until
+    // the user scrolls back to the bottom themselves.
+    val peerTyping = typing.contains(contact.username)
+    val imeBottom = androidx.compose.foundation.layout.WindowInsets.ime.getBottom(
+        androidx.compose.ui.platform.LocalDensity.current,
+    )
+    val newestMessageId = messages.lastOrNull()?.id
+    LaunchedEffect(newestMessageId, peerTyping, imeBottom > 0) {
+        if (jumpTargetId == null && messages.isNotEmpty()) {
+            listState.animateScrollToItem(0)
+        }
+    }
+    LaunchedEffect(listState) {
+        androidx.compose.runtime.snapshotFlow {
+            listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
+        }.collect { atBottom -> if (atBottom) jumpTargetId = null }
+    }
+
     // Group nicknames for the sender label on group bubbles.
     var groupNicknames by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     LaunchedEffect(contact.chatId) {
@@ -236,7 +259,8 @@ fun ChatScreen(
     var drawingOpen by remember { mutableStateOf(false) }
 
     // System back closes the open panel first, then leaves the chat.
-    androidx.activity.compose.BackHandler(enabled = drawingOpen || stickerOpen || attachOpen || groupInfoOpen || photoManagerOpen || videoManagerOpen || editorUri != null) {
+    androidx.activity.compose.BackHandler(enabled = cameraOpen || drawingOpen || stickerOpen || attachOpen || groupInfoOpen || photoManagerOpen || videoManagerOpen || editorUri != null) {
+        cameraOpen = false
         drawingOpen = false
         stickerOpen = false
         attachOpen = false
@@ -283,25 +307,10 @@ fun ChatScreen(
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri -> if (uri != null) sendUri(uri) }
     val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri -> if (uri != null) sendUri(uri) }
     val documentPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) sendUri(uri) }
-    var cameraFile by remember { mutableStateOf<java.io.File?>(null) }
-    fun launchCamera() {
-        val file = java.io.File(context.cacheDir, "camera_${System.currentTimeMillis()}.jpg")
-        cameraFile = file
-        val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-        val intent = Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE).putExtra(android.provider.MediaStore.EXTRA_OUTPUT, uri)
-            .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        runCatching { context.startActivity(intent) }.onFailure { error = it.message; cameraFile = null }
-    }
-    val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        val file = cameraFile
-        if (result.resultCode == android.app.Activity.RESULT_OK && file?.exists() == true) {
-            // Camera shots go through the photo editor (crop + markup).
-            val copy = java.io.File(context.cacheDir, "edit_${System.currentTimeMillis()}.jpg")
-            file.copyTo(copy, overwrite = true)
-            editorUri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", copy)
-        }
-        file?.delete(); cameraFile = null
-    }
+    // Tabut's own camera (CameraScreen) — never the phone's
+    // default camera app. Shots go through the photo editor.
+    var cameraOpen by remember { mutableStateOf(false) }
+    fun launchCamera() { cameraOpen = true }
     val cameraPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) launchCamera() else error = "Camera permission is required."
     }
@@ -546,6 +555,13 @@ fun ChatScreen(
                     sending = sending,
                     restoreDraft = restoreDraft,
                     onDraftRestored = { restoreDraft = null },
+                    onInputActivity = {
+                        if (jumpTargetId == null &&
+                            (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0)
+                        ) {
+                            scope.launch { listState.animateScrollToItem(0) }
+                        }
+                    },
                     onAttach = { attachOpen = true },
                     onCamera = {
                         if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) launchCamera()
@@ -626,6 +642,21 @@ fun ChatScreen(
             modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 10.dp),
             verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
+            // First in this reversed list = visually at the very
+            // bottom, right above the composer.
+            item {
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = peerTyping,
+                    enter = androidx.compose.animation.fadeIn() + androidx.compose.animation.slideInVertically { it / 2 },
+                    exit = androidx.compose.animation.fadeOut() + androidx.compose.animation.slideOutVertically { it / 2 },
+                ) {
+                    Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surfaceContainerHighest) {
+                            Text("typing…", Modifier.padding(horizontal = 14.dp, vertical = 8.dp), style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                }
+            }
             items(messages.asReversed(), key = { it.id }, contentType = { it.kind }) { message ->
                 Box(
                     Modifier.animateItem(
@@ -647,19 +678,6 @@ fun ChatScreen(
                     onSelect = { selectedMessage = it },
                     onOpenMedia = { viewingMedia = it },
                 )
-                }
-            }
-            item {
-                androidx.compose.animation.AnimatedVisibility(
-                    visible = typing.contains(contact.username),
-                    enter = androidx.compose.animation.fadeIn() + androidx.compose.animation.slideInVertically { it / 2 },
-                    exit = androidx.compose.animation.fadeOut() + androidx.compose.animation.slideOutVertically { it / 2 },
-                ) {
-                    Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surfaceContainerHighest) {
-                            Text("typing…", Modifier.padding(horizontal = 14.dp, vertical = 8.dp), style = MaterialTheme.typography.labelMedium)
-                        }
-                    }
                 }
             }
         }
@@ -706,6 +724,16 @@ fun ChatScreen(
                 if (item.mine) "You" else item.senderUsername?.takeIf { it.isNotBlank() } ?: contact.name
             },
             onClose = { viewingMedia = null },
+        )
+    }
+    if (cameraOpen) {
+        CameraScreen(
+            onBack = { cameraOpen = false },
+            onCaptured = { file ->
+                cameraOpen = false
+                editorUri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            },
+            onOpenGallery = { cameraOpen = false; photoManagerOpen = true },
         )
     }
     if (photoManagerOpen) {

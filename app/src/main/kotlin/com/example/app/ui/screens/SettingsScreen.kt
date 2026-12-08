@@ -229,20 +229,18 @@ fun SettingsScreen(
             if (bmp != null) uploadPhoto(bmp) else message = "Could not read photo"
         }
     }
-    var cameraFile by remember { mutableStateOf<File?>(null) }
-    val takePhoto = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
-        val file = cameraFile
-        if (ok && file != null && file.exists()) {
-            BitmapFactory.decodeFile(file.absolutePath)?.let { uploadPhoto(it) }
-        }
-        file?.delete()
-        cameraFile = null
+    // Tabut's own camera for the profile photo too — never the
+    // phone's default camera app.
+    var cameraOpen by remember { mutableStateOf(false) }
+    val cameraPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) cameraOpen = true else message = "Camera permission is required."
     }
     fun launchCamera() {
-        val file = File(context.cacheDir, "avatar_camera_${System.currentTimeMillis()}.jpg")
-        cameraFile = file
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-        runCatching { takePhoto.launch(uri) }.onFailure { message = it.message; cameraFile = null }
+        if (androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.CAMERA) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            cameraOpen = true
+        } else {
+            cameraPermission.launch(android.Manifest.permission.CAMERA)
+        }
     }
 
     LazyColumn(modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 28.dp)) {
@@ -420,6 +418,18 @@ fun SettingsScreen(
                 }
             }
         }
+    }
+
+    if (cameraOpen) {
+        CameraScreen(
+            onBack = { cameraOpen = false },
+            onCaptured = { file ->
+                cameraOpen = false
+                BitmapFactory.decodeFile(file.absolutePath)?.let { uploadPhoto(it) }
+                file.delete()
+            },
+            onOpenGallery = { cameraOpen = false; pickImage.launch("image/*") },
+        )
     }
 
     if (avatarPickerOpen) {
