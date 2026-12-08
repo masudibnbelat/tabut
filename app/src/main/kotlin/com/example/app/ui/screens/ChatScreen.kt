@@ -1,0 +1,932 @@
+package com.example.app.ui.screens
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.MediaRecorder
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.core.content.ContextCompat
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.outlined.Create
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Done
+import androidx.compose.material.icons.rounded.Face
+import androidx.compose.material.icons.outlined.Phone
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.rounded.DoneAll
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.outlined.Videocam
+import androidx.compose.material.icons.automirrored.filled.Reply
+import androidx.compose.ui.graphics.graphicsLayer
+import android.media.MediaPlayer
+import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import com.example.app.data.model.ChatMessage
+import com.example.app.data.model.Contact
+import com.example.app.data.model.DeliveryStatus
+import com.example.app.data.model.MessageKind
+import com.example.app.data.model.Session
+import com.example.app.data.remote.ApiConfig
+import com.example.app.data.repository.ChatRepository
+import com.example.app.ui.components.AvatarImage
+import com.example.app.ui.components.SystemPill
+import com.example.app.ui.components.TabutAvatar
+import com.example.app.ui.components.formatLastSeen
+import com.example.app.ui.components.formatTime
+import com.example.app.ui.theme.TabutColors
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import com.example.app.ui.components.clickableScale
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ChatScreen(
+    initialContact: Contact,
+    session: Session,
+    repository: ChatRepository,
+    onBack: () -> Unit,
+    onOpenGroupInfo: (Contact) -> Unit = {},
+    onOpenShare: () -> Unit = {},
+    onOpenDocuments: () -> Unit = {},
+    onOpenProfile: () -> Unit = {},
+    onCall: (Boolean) -> Unit = {},
+    initialJumpMessageId: String? = null,
+) {
+    val owner by repository.owner.collectAsState()
+    val liveContact by remember(owner, initialContact.chatId) { repository.contacts() }.collectAsState(initial = listOf(initialContact))
+    val contact = liveContact.firstOrNull { it.chatId == initialContact.chatId } ?: initialContact
+    var groupInfoOpen by remember { mutableStateOf(false) }
+    var photoManagerOpen by remember { mutableStateOf(false) }
+    var videoManagerOpen by remember { mutableStateOf(false) }
+    var editorUri by remember { mutableStateOf<Uri?>(null) }
+    val messages by remember(owner, contact.chatId) { repository.messages(contact.chatId) }
+        .collectAsState(initial = emptyList())
+    val typing by repository.typingFrom.collectAsState()
+    val presence by repository.presence.collectAsState()
+    var restoreDraft by remember { mutableStateOf<String?>(null) }
+    var reply by remember { mutableStateOf<ChatMessage?>(null) }
+    var selectedMessage by remember { mutableStateOf<ChatMessage?>(null) }
+    var showEditDialog by remember { mutableStateOf(false) }
+    var showDeleteDialog by remember { mutableStateOf(false) }
+    var editText by remember { mutableStateOf("") }
+    var showTimerMenu by remember { mutableStateOf(false) }
+    val disappearing by repository.disappearing.collectAsState()
+    val disappearingSeconds = disappearing[contact.chatId] ?: 0
+    val clipboard = LocalClipboardManager.current
+    var uploadProgress by remember { mutableStateOf(-1) }
+    var sending by remember { mutableStateOf(false) }
+    var recording by remember { mutableStateOf(false) }
+    var recordingPaused by remember { mutableStateOf(false) }
+    var recordingSeconds by remember { mutableIntStateOf(0) }
+    var amplitudes by remember { mutableStateOf(listOf<Float>()) }
+    var recorder by remember { mutableStateOf<MediaRecorder?>(null) }
+    var recordingFile by remember { mutableStateOf<java.io.File?>(null) }
+    var pendingRecord by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var currentKind by remember { mutableStateOf(contact.kind) }
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val listState = rememberLazyListState()
+    val readIds = remember { mutableSetOf<String>() }
+
+    DisposableEffect(contact.chatId) {
+        ChatRepository.currentOpenChatId = contact.chatId
+        com.example.app.notify.MessageNotifier.cancelMessage(context, contact.chatId)
+        onDispose { ChatRepository.currentOpenChatId = null }
+    }
+
+    LaunchedEffect(contact.username) {
+        if (contact.username.isNotBlank()) repository.warmPeerKey(contact.username)
+    }
+
+    LaunchedEffect(contact.chatId, disappearingSeconds) {
+        repository.pruneExpired(contact.chatId, disappearingSeconds)
+        while (disappearingSeconds > 0) {
+            delay(30_000)
+            repository.pruneExpired(contact.chatId, disappearingSeconds)
+        }
+    }
+
+    LaunchedEffect(initialJumpMessageId, messages.size) {
+        if (initialJumpMessageId != null) {
+            val index = messages.indexOfFirst { it.id == initialJumpMessageId }
+            if (index >= 0) listState.animateScrollToItem(messages.size - 1 - index)
+        }
+    }
+
+    LaunchedEffect(messages.size) {
+        val unread = messages.filter { !it.mine && it.status != DeliveryStatus.READ && it.id !in readIds }
+        if (unread.isNotEmpty()) {
+            repository.markReadMessages(contact.chatId, messages)
+            readIds.addAll(unread.map { it.id })
+        }
+    }
+
+    var attachOpen by remember { mutableStateOf(false) }
+    var stickerOpen by remember { mutableStateOf(false) }
+    var drawingOpen by remember { mutableStateOf(false) }
+
+    // System back closes the open panel first, then leaves the chat.
+    androidx.activity.compose.BackHandler(enabled = drawingOpen || stickerOpen || attachOpen || groupInfoOpen || photoManagerOpen || videoManagerOpen || editorUri != null) {
+        drawingOpen = false
+        stickerOpen = false
+        attachOpen = false
+        groupInfoOpen = false
+        photoManagerOpen = false
+        videoManagerOpen = false
+        editorUri = null
+    }
+
+    fun sendBytes(bytes: ByteArray, mime: String, name: String, kind: MessageKind) {
+        scope.launch {
+            sending = true
+            error = null
+            runCatching {
+                repository.sendMedia(contact.username, contact.chatId, bytes, mime, name, kind) { uploadProgress = it }
+            }.onFailure { error = it.message }
+            uploadProgress = -1
+            sending = false
+        }
+    }
+
+    fun sendUri(uri: Uri) {
+        scope.launch {
+            sending = true
+            error = null
+            runCatching {
+                val mime = context.contentResolver.getType(uri) ?: "application/octet-stream"
+                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("Could not read file.")
+                val name = queryFileName(context, uri) ?: "attachment"
+                val kind = when {
+                    mime.startsWith("image/") -> MessageKind.IMAGE
+                    mime.startsWith("video/") -> MessageKind.VIDEO
+                    mime.startsWith("audio/") -> MessageKind.VOICE
+                    else -> MessageKind.DOCUMENT
+                }
+                repository.sendMedia(contact.username, contact.chatId, bytes, mime, name, kind) { uploadProgress = it }
+            }.onFailure { error = it.message }
+            uploadProgress = -1
+            sending = false
+        }
+    }
+
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri -> if (uri != null) sendUri(uri) }
+    val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri -> if (uri != null) sendUri(uri) }
+    val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri -> if (uri != null) sendUri(uri) }
+    val documentPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) sendUri(uri) }
+    var cameraFile by remember { mutableStateOf<java.io.File?>(null) }
+    fun launchCamera() {
+        val file = java.io.File(context.cacheDir, "camera_${System.currentTimeMillis()}.jpg")
+        cameraFile = file
+        val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        val intent = Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE).putExtra(android.provider.MediaStore.EXTRA_OUTPUT, uri)
+            .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        runCatching { context.startActivity(intent) }.onFailure { error = it.message; cameraFile = null }
+    }
+    val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val file = cameraFile
+        if (result.resultCode == android.app.Activity.RESULT_OK && file?.exists() == true) {
+            // Camera shots go through the photo editor (crop + markup).
+            val copy = java.io.File(context.cacheDir, "edit_${System.currentTimeMillis()}.jpg")
+            file.copyTo(copy, overwrite = true)
+            editorUri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", copy)
+        }
+        file?.delete(); cameraFile = null
+    }
+    val cameraPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) launchCamera() else error = "Camera permission is required."
+    }
+
+    val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) pendingRecord = true else error = "Microphone permission is required."
+    }
+
+    fun startVoiceRecording() {
+        runCatching {
+            val file = java.io.File(context.cacheDir, "voice_${System.currentTimeMillis()}.m4a")
+            val instance = MediaRecorder()
+            instance.apply {
+                setAudioSource(MediaRecorder.AudioSource.MIC)
+                setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                setOutputFile(file.absolutePath)
+                prepare()
+                start()
+            }
+            recorder = instance
+            recordingFile = file
+            recording = true
+            recordingPaused = false
+            recordingSeconds = 0
+            amplitudes = emptyList()
+        }.onFailure { error = it.message }
+    }
+
+    LaunchedEffect(pendingRecord) {
+        if (pendingRecord) {
+            pendingRecord = false
+            startVoiceRecording()
+        }
+    }
+
+    fun stopVoiceRecording(send: Boolean) {
+        val instance = recorder
+        val file = recordingFile
+        runCatching { instance?.stop() }
+        runCatching { instance?.release() }
+        recorder = null
+        recordingFile = null
+        recording = false
+        recordingPaused = false
+        recordingSeconds = 0
+        amplitudes = emptyList()
+        val voice = file
+        if (send && voice != null) {
+            scope.launch {
+                sending = true
+                runCatching {
+                    val bytes = voice.readBytes()
+                    repository.sendMedia(contact.username, contact.chatId, bytes, "audio/mp4", voice.name, MessageKind.VOICE) { uploadProgress = it }
+                }.onFailure { error = it.message }
+                voice.delete()
+                sending = false
+            }
+        } else {
+            voice?.delete()
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            runCatching { recorder?.stop() }
+            runCatching { recorder?.release() }
+            recordingFile?.delete()
+        }
+    }
+
+    fun toggleVoice() {
+        if (!recording) {
+            val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+            if (granted) startVoiceRecording() else micPermission.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    fun togglePauseVoice() {
+        val instance = recorder ?: return
+        runCatching {
+            if (recordingPaused) instance.resume() else instance.pause()
+            recordingPaused = !recordingPaused
+        }
+    }
+
+    LaunchedEffect(recording, recordingPaused) {
+        while (recording && !recordingPaused) {
+            delay(120)
+            val amp = runCatching { recorder?.maxAmplitude ?: 0 }.getOrDefault(0)
+            amplitudes = (amplitudes + (amp / 32767f).coerceIn(0.05f, 1f)).takeLast(36)
+        }
+    }
+    LaunchedEffect(recording, recordingPaused) {
+        while (recording && !recordingPaused) {
+            delay(1000)
+            recordingSeconds++
+        }
+    }
+
+    fun send(text: String) {
+        if (text.isBlank() || sending) return
+        val quoted = reply
+        reply = null
+        scope.launch {
+            sending = true
+            runCatching { repository.sendText(contact.username, text, contact.chatId, quoted) }
+                .onFailure { error = it.message; restoreDraft = text }
+            sending = false
+        }
+    }
+
+    if (showEditDialog) {
+        val target = selectedMessage
+        com.example.app.ui.components.TabutBottomSheet(onDismiss = { showEditDialog = false }) {
+            com.example.app.ui.components.SheetTitle("Edit message")
+            TextField(value = editText, onValueChange = { editText = it }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp))
+            Spacer(Modifier.height(16.dp))
+            com.example.app.ui.components.PillButton("Save", {
+                val id = target?.id
+                showEditDialog = false
+                selectedMessage = null
+                if (id != null) scope.launch { repository.editMessage(contact.username, contact.chatId, id, editText) }
+            }, Modifier.fillMaxWidth())
+            TextButton(onClick = { showEditDialog = false }, modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 6.dp)) { Text("Cancel") }
+        }
+    }
+    if (showDeleteDialog) {
+        val target = selectedMessage
+        com.example.app.ui.components.TabutBottomSheet(onDismiss = { showDeleteDialog = false }) {
+            com.example.app.ui.components.SheetTitle("Delete message?")
+            Text("Delete it on this phone, or for everyone in this chat.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.height(18.dp))
+            com.example.app.ui.components.PillButton("Delete for me", {
+                val id = target?.id
+                showDeleteDialog = false
+                selectedMessage = null
+                if (id != null) scope.launch { repository.deleteForMe(contact.chatId, id) }
+            }, Modifier.fillMaxWidth())
+            if (target?.mine == true && contact.chatId == "live-${contact.username}") {
+                Spacer(Modifier.height(10.dp))
+                Surface(
+                    color = MaterialTheme.colorScheme.error,
+                    shape = RoundedCornerShape(com.example.app.ui.theme.AppDimens.RadiusPill),
+                    modifier = Modifier.fillMaxWidth().clickableScale(0.97f) {
+                        val id = target?.id
+                        showDeleteDialog = false
+                        selectedMessage = null
+                        if (id != null) scope.launch { repository.deleteForBoth(contact.username, contact.chatId, id) }
+                    },
+                ) {
+                    Text("Delete for everyone", color = androidx.compose.ui.graphics.Color.White, fontWeight = androidx.compose.ui.text.font.FontWeight.W700, modifier = Modifier.padding(vertical = 15.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                }
+            }
+            TextButton(onClick = { showDeleteDialog = false }, modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 6.dp)) { Text("Cancel") }
+        }
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.clickableScale(0.97f) {
+                            if (contact.kind == "group") groupInfoOpen = true else onOpenProfile()
+                        },
+                    ) {
+                        AvatarImage(contact.username, contact.name, size = 40.dp, kind = contact.kind, online = if (contact.kind == "chat") (presence[contact.username] ?: false) else null)
+                        Column(Modifier.padding(start = 10.dp)) {
+                            Text(contact.name, fontSize = 17.sp, fontWeight = FontWeight.W700, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            val online = presence[contact.username] == true
+                            Text(
+                                when {
+                                    typing.contains(contact.username) -> "typing…"
+                                    online -> "Online"
+                                    contact.kind == "group" -> "${contact.members.size.coerceAtLeast(1)} members"
+                                    contact.kind == "note" -> "On this phone only"
+                                    else -> formatLastSeen(contact.lastTime.takeIf { it > 0 })
+                                },
+                                fontSize = 13.sp,
+                                color = if (online || typing.contains(contact.username)) TabutColors.Success else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                },
+                navigationIcon = {
+                    IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") }
+                },
+                actions = {
+                    if (contact.kind != "note") {
+                        IconButton(onClick = { onCall(false) }) { Icon(Icons.Outlined.Phone, "Voice call") }
+                        IconButton(onClick = { onCall(true) }) { Icon(Icons.Outlined.Videocam, "Video call") }
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
+            )
+        },
+        bottomBar = {
+            Column(Modifier.navigationBarsPadding()) {
+            val selected = selectedMessage
+            if (selected == null) {
+                ChatComposer(
+                    kind = currentKind,
+                    contactName = contact.name,
+                    username = contact.username,
+                    uploadProgress = uploadProgress,
+                    reply = reply,
+                    error = error,
+                    sending = sending,
+                    restoreDraft = restoreDraft,
+                    onDraftRestored = { restoreDraft = null },
+                    onAttach = { attachOpen = true },
+                    onCamera = {
+                        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) launchCamera()
+                        else cameraPermission.launch(Manifest.permission.CAMERA)
+                    },
+                    onSend = { text -> send(text) },
+                    recording = recording,
+                    onVoice = { toggleVoice() },
+                    recordingSeconds = recordingSeconds,
+                    recordingPaused = recordingPaused,
+                    amplitudes = amplitudes,
+                    onPauseToggle = { togglePauseVoice() },
+                    onCancelVoice = { stopVoiceRecording(false) },
+                    onSendVoice = { stopVoiceRecording(true) },
+                    onCancelReply = { reply = null },
+                    onAccept = { scope.launch { repository.acceptRequest(contact.username); currentKind = "chat" } },
+                    onDecline = { scope.launch { repository.declineRequest(contact.username); onBack() } },
+                )
+            } else {
+                Surface(color = MaterialTheme.colorScheme.surface, shadowElevation = 6.dp) {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text("Selected message", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+                            IconButton(onClick = { selectedMessage = null }) { Icon(Icons.Rounded.Close, "Clear selection") }
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceAround, verticalAlignment = Alignment.CenterVertically) {
+                            listOf("❤️", "😂", "👍", "😮", "😢", "🙏").forEach { emoji ->
+                                TextButton(onClick = {
+                                    if (contact.kind == "group") error = "Group reactions are not available yet."
+                                    else scope.launch { repository.react(contact.username, contact.chatId, selected.id, emoji) }
+                                    selectedMessage = null
+                                }) { Text(emoji, fontSize = 20.sp) }
+                            }
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                            TextButton(onClick = {
+                                clipboard.setText(AnnotatedString(selected.text))
+                                selectedMessage = null
+                            }) { Icon(Icons.Outlined.Create, null); Spacer(Modifier.width(4.dp)); Text("Copy") }
+                            TextButton(onClick = {
+                                val added = repository.togglePin(contact.chatId, selected)
+                                error = if (added) "Message pinned." else "Message unpinned."
+                                selectedMessage = null
+                            }) { Icon(Icons.Outlined.PushPin, null); Spacer(Modifier.width(4.dp)); Text("Pin") }
+                            TextButton(
+                                enabled = selected.mine && selected.kind == MessageKind.TEXT && selected.deletedBy == null,
+                                onClick = { editText = selected.text; showEditDialog = true },
+                            ) { Icon(Icons.Outlined.Edit, null); Spacer(Modifier.width(4.dp)); Text("Edit") }
+                            TextButton(onClick = { showDeleteDialog = true }) { Icon(Icons.Outlined.Delete, null); Spacer(Modifier.width(4.dp)); Text("Delete") }
+                        }
+                    }
+                }
+            }
+        }
+    },
+        containerColor = if (MaterialTheme.colorScheme.background.luminance() < 0.5f) TabutColors.ChatBackgroundDark else TabutColors.ChatBackgroundLight,
+    ) { padding ->
+        Column(Modifier.fillMaxSize().padding(padding)) {
+            if (contact.kind == "outgoing") {
+                Box(
+                    Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.7f)).padding(vertical = 7.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("Request sent — waiting for a reply", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            if (disappearingSeconds > 0) {
+                Box(
+                    Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.7f)).padding(vertical = 7.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("Messages disappear after ${disappearingSeconds}s", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        LazyColumn(
+            state = listState,
+            reverseLayout = true,
+            modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            items(messages.asReversed(), key = { it.id }, contentType = { it.kind }) { message ->
+                Box(
+                    Modifier.animateItem(
+                        fadeInSpec = androidx.compose.animation.core.tween(220),
+                        placementSpec = androidx.compose.animation.core.spring(
+                            dampingRatio = androidx.compose.animation.core.Spring.DampingRatioMediumBouncy,
+                            stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow,
+                        ),
+                        fadeOutSpec = androidx.compose.animation.core.tween(120),
+                    ),
+                ) {
+                MessageBubble(
+                    message = message.copy(status = repository.statusFor(message.id, message.status)),
+                    contact = contact,
+                    token = session.token,
+                    onReply = { reply = it },
+                    selected = selectedMessage?.id == message.id,
+                    onSelect = { selectedMessage = it },
+                )
+                }
+            }
+            item {
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = typing.contains(contact.username),
+                    enter = androidx.compose.animation.fadeIn() + androidx.compose.animation.slideInVertically { it / 2 },
+                    exit = androidx.compose.animation.fadeOut() + androidx.compose.animation.slideOutVertically { it / 2 },
+                ) {
+                    Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surfaceContainerHighest) {
+                            Text("typing…", Modifier.padding(horizontal = 14.dp, vertical = 8.dp), style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                }
+            }
+        }
+        }
+    }
+    if (attachOpen) AttachmentMenu(onDismiss = { attachOpen = false }, onChoice = { choice ->
+        attachOpen = false
+        when (choice) {
+            AttachmentChoice.PHOTO -> photoManagerOpen = true
+            AttachmentChoice.VIDEO -> videoManagerOpen = true
+            AttachmentChoice.DOCUMENT -> onOpenDocuments()
+            AttachmentChoice.DRAWING -> drawingOpen = true
+            AttachmentChoice.STICKER -> stickerOpen = true
+        }
+    })
+    if (stickerOpen) StickerPicker(onDismiss = { stickerOpen = false }, onPick = { pack, name ->
+        stickerOpen = false
+        scope.launch { runCatching { repository.sendSticker(contact.username, contact.chatId, com.example.app.ui.components.StickerCatalog.reference(pack, name)) }.onFailure { error = it.message } }
+    })
+    if (groupInfoOpen) {
+        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+            GroupInfoScreen(
+                contact = contact,
+                session = session,
+                repository = repository,
+                onBack = { groupInfoOpen = false },
+                onLeft = { groupInfoOpen = false; onBack() },
+            )
+        }
+    }
+    if (photoManagerOpen) {
+        PhotoManagerScreen(
+            onBack = { photoManagerOpen = false },
+            onPick = { uri -> photoManagerOpen = false; editorUri = uri },
+        )
+    }
+    if (videoManagerOpen) {
+        VideoManagerScreen(
+            onBack = { videoManagerOpen = false },
+            onSend = { uri -> videoManagerOpen = false; sendUri(uri) },
+        )
+    }
+    editorUri?.let { uri ->
+        PhotoEditorScreen(
+            uri = uri,
+            onBack = { editorUri = null },
+            onSend = { bytes, name -> editorUri = null; sendBytes(bytes, "image/jpeg", name, MessageKind.IMAGE) },
+        )
+    }
+    if (drawingOpen) DrawingScreen(onBack = { drawingOpen = false }, onSend = { bytes ->
+        drawingOpen = false
+        sendBytes(bytes, "image/png", "drawing_${System.currentTimeMillis()}.png", MessageKind.DRAWING)
+    })
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun MessageBubble(
+    message: ChatMessage,
+    contact: Contact,
+    token: String,
+    selected: Boolean,
+    onReply: (ChatMessage) -> Unit,
+    onSelect: (ChatMessage) -> Unit,
+) {
+    if (message.kind == MessageKind.SYSTEM) {
+        SystemPill(message.text.ifBlank { message.preview })
+        return
+    }
+    val mine = message.mine
+    val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val bubbleColor = if (mine) TabutColors.Blue else if (dark) MaterialTheme.colorScheme.surfaceContainerHigh else Color.White
+    val textColor = if (mine) Color.White else MaterialTheme.colorScheme.onSurface
+    val shape = if (mine) RoundedCornerShape(20.dp, 20.dp, 6.dp, 20.dp) else RoundedCornerShape(20.dp, 20.dp, 20.dp, 6.dp)
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start,
+    ) {
+        if (mine) {
+            Icon(
+                Icons.AutoMirrored.Filled.Reply,
+                null,
+                Modifier.size(16.dp).graphicsLayer(scaleX = -1f),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+            )
+            Spacer(Modifier.width(4.dp))
+        }
+        Column(
+            modifier = Modifier
+                .widthIn(max = 310.dp)
+                .clip(shape)
+                .background(bubbleColor)
+                .then(if (selected) Modifier.border(2.dp, TabutColors.Blue, shape) else Modifier)
+                .combinedClickable(onClick = { onReply(message) }, onLongClick = { onSelect(message) })
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+        ) {
+            if (!mine && contact.kind == "group") {
+                Text(message.senderUsername ?: contact.username, color = TabutColors.Blue, fontSize = 12.sp, fontWeight = FontWeight.W700)
+            }
+            message.replyTo?.let { quote ->
+                Column(
+                    Modifier.fillMaxWidth().padding(bottom = 6.dp)
+                        .background(if (mine) Color.White.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(8.dp))
+                        .padding(7.dp),
+                ) {
+                    Text(if (message.replyMine) "You" else message.replySender ?: contact.username, color = if (mine) Color.White else TabutColors.Blue, fontSize = 12.sp, fontWeight = FontWeight.W700)
+                    Text(quote, color = textColor.copy(alpha = 0.85f), fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            val sticker = com.example.app.ui.components.StickerCatalog.parse(message.text)
+            when {
+                message.decryptFailed -> Text("This message could not be decrypted.", color = textColor, fontSize = 14.sp)
+                message.kind == MessageKind.STICKER && sticker != null -> AsyncImage(
+                    model = com.example.app.ui.components.StickerCatalog.asset(sticker.first, sticker.second),
+                    contentDescription = "Sticker",
+                    modifier = Modifier.size(150.dp),
+                    contentScale = ContentScale.Fit,
+                )
+                message.kind == MessageKind.VOICE -> VoiceBubble(message, token, mine, textColor)
+                message.kind in setOf(MessageKind.IMAGE, MessageKind.VIDEO, MessageKind.DRAWING) -> MediaBubble(message, token, mine, textColor)
+                message.kind == MessageKind.DOCUMENT -> {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Outlined.Description, null, Modifier.size(20.dp), tint = textColor)
+                        Text(
+                            message.fileName ?: "Document",
+                            color = textColor,
+                            fontSize = 15.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(start = 8.dp),
+                        )
+                    }
+                }
+                else -> if (message.text.isNotBlank()) Text(message.text, color = textColor, fontSize = 16.sp, lineHeight = 21.sp)
+            }
+            if (message.reactions.isNotEmpty()) {
+                Text(
+                    message.reactions.values.joinToString(" "),
+                    color = textColor,
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(top = 3.dp),
+                )
+            }
+            BubbleMeta(message, mine, textColor)
+        }
+    }
+}
+
+@Composable
+private fun BubbleMeta(message: ChatMessage, mine: Boolean, textColor: Color) {
+    Row(
+        Modifier.fillMaxWidth().padding(top = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.End,
+    ) {
+        if (message.edited) Text("edited ", color = textColor.copy(alpha = 0.65f), fontSize = 10.sp)
+        Text(formatTime(message.timestamp), color = textColor.copy(alpha = 0.75f), fontSize = 11.sp)
+        if (mine) {
+            Icon(
+                when (message.status) {
+                    DeliveryStatus.PENDING -> Icons.Rounded.Schedule
+                    DeliveryStatus.SENT -> Icons.Rounded.Check
+                    DeliveryStatus.DELIVERED, DeliveryStatus.READ -> Icons.Rounded.DoneAll
+                },
+                "Delivery status",
+                Modifier.size(15.dp).padding(start = 2.dp),
+                tint = textColor.copy(alpha = 0.9f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun MediaBubble(message: ChatMessage, token: String, mine: Boolean, textColor: Color) {
+    val model = when {
+        message.mediaUnavailable -> null
+        message.encrypted && message.mediaPath == null -> null
+        else -> message.mediaPath ?: message.mediaId?.let { "${ApiConfig.BASE_URL}/media/$it?token=${Uri.encode(token)}" }
+    }
+    if (model == null) {
+        Text(
+            when {
+                message.mediaUnavailable -> "Encrypted media unavailable"
+                else -> "Decrypting media…"
+            },
+            color = textColor,
+            fontSize = 14.sp,
+        )
+        return
+    }
+    Box {
+        AsyncImage(
+            model = model,
+            contentDescription = message.fileName ?: "Media",
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.widthIn(max = 270.dp).height(190.dp).clip(RoundedCornerShape(12.dp)),
+        )
+        if (message.kind == MessageKind.VIDEO) {
+            Box(Modifier.align(Alignment.Center).size(48.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.45f)), contentAlignment = Alignment.Center) {
+                Icon(Icons.Rounded.PlayArrow, "Play video", tint = Color.White, modifier = Modifier.size(26.dp))
+            }
+        }
+        val file = message.mediaPath?.let { java.io.File(it) }
+        val size = file?.takeIf { it.exists() }?.length() ?: 0L
+        if (size > 0) {
+            Surface(
+                Modifier.align(Alignment.BottomStart).padding(6.dp),
+                shape = RoundedCornerShape(6.dp),
+                color = Color.Black.copy(alpha = 0.55f),
+            ) {
+                Text(
+                    if (size >= 1024 * 1024) "%.1f MB".format(size / 1024.0 / 1024.0) else "%.1f KB".format(size / 1024.0),
+                    color = Color.White,
+                    fontSize = 11.sp,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+            }
+        }
+    }
+    if (message.text.isNotBlank()) {
+        Text(message.text, color = textColor, fontSize = 15.sp, modifier = Modifier.padding(top = 6.dp))
+    }
+}
+
+@Composable
+private fun VoiceBubble(message: ChatMessage, token: String, mine: Boolean, textColor: Color) {
+    var player by remember(message.id) { mutableStateOf<MediaPlayer?>(null) }
+    var playing by remember(message.id) { mutableStateOf(false) }
+    var progress by remember(message.id) { mutableStateOf(0f) }
+    var error by remember(message.id) { mutableStateOf<String?>(null) }
+    DisposableEffect(message.id) {
+        onDispose {
+            runCatching { player?.release() }
+            player = null
+        }
+    }
+    LaunchedEffect(playing) {
+        while (playing) {
+            val p = player
+            if (p != null) {
+                val duration = runCatching { p.duration }.getOrDefault(0)
+                val position = runCatching { p.currentPosition }.getOrDefault(0)
+                progress = if (duration > 0) position.toFloat() / duration else 0f
+            }
+            delay(120)
+        }
+    }
+    fun toggle() {
+        val current = player
+        if (current != null && playing) {
+            runCatching { current.pause() }
+            playing = false
+            return
+        }
+        if (current != null) {
+            runCatching { current.start() }
+            playing = true
+            return
+        }
+        val source = message.mediaPath?.takeIf { java.io.File(it).exists() }
+            ?: message.mediaId?.let { "${ApiConfig.BASE_URL}/media/$it?token=${Uri.encode(token)}" }
+        if (source == null) {
+            error = "Voice message unavailable"
+            return
+        }
+        runCatching {
+            val created = MediaPlayer().apply {
+                setDataSource(source)
+                setOnPreparedListener { it.start(); playing = true }
+                setOnCompletionListener { playing = false; progress = 0f }
+                setOnErrorListener { _, _, _ -> error = "Could not play voice message"; playing = false; true }
+                prepareAsync()
+            }
+            player = created
+        }.onFailure { error = "Could not play voice message" }
+    }
+    Column(Modifier.width(240.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier.size(38.dp).clip(CircleShape)
+                    .background(if (mine) Color.White else TabutColors.Blue)
+                    .clickable { toggle() },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                    if (playing) "Pause voice message" else "Play voice message",
+                    tint = if (mine) TabutColors.Blue else Color.White,
+                    modifier = Modifier.size(21.dp),
+                )
+            }
+            val levels = if (message.waveform.isNotEmpty()) message.waveform.map { it.toFloat().coerceIn(0.08f, 1f) }
+            else List(28) { i -> 0.25f + ((message.id.hashCode() + i * 37) % 60) / 100f }
+            Row(
+                Modifier.weight(1f).padding(start = 10.dp).height(30.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                levels.take(30).forEachIndexed { index, level ->
+                    val played = index.toFloat() / levels.size.coerceAtLeast(1) <= progress
+                    Box(
+                        Modifier.width(3.dp).height((5 + level * 22).dp).clip(RoundedCornerShape(2.dp))
+                            .background(textColor.copy(alpha = if (played) 1f else 0.55f)),
+                    )
+                }
+            }
+        }
+        val file = message.mediaPath?.let { java.io.File(it) }
+        val size = file?.takeIf { it.exists() }?.length() ?: 0L
+        val duration = if (message.durationSec > 0) "%d:%02d".format(message.durationSec / 60, message.durationSec % 60) else ""
+        val sizeLabel = when {
+            size >= 1024 * 1024 -> "%.1f MB".format(size / 1024.0 / 1024.0)
+            size > 0 -> "%.1f KB".format(size / 1024.0)
+            else -> ""
+        }
+        val label = listOf(sizeLabel, duration).filter { it.isNotBlank() }.joinToString(" • ")
+        if (label.isNotBlank()) {
+            Text(label, color = textColor.copy(alpha = 0.8f), fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp, start = 48.dp))
+        }
+        error?.let { Text(it, color = textColor, fontSize = 11.sp, modifier = Modifier.padding(top = 2.dp)) }
+    }
+}
+
+private fun queryFileName(context: android.content.Context, uri: Uri): String? {
+    return runCatching {
+        context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+            val index = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+            if (index >= 0 && cursor.moveToFirst()) cursor.getString(index) else null
+        }
+    }.getOrNull()
+}
+
+private fun Color.luminance(): Float = 0.299f * red + 0.587f * green + 0.114f * blue

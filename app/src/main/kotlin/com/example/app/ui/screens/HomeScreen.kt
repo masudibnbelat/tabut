@@ -1,0 +1,615 @@
+package com.example.app.ui.screens
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.ChatBubble
+import androidx.compose.material.icons.rounded.ChatBubble as ChatBubbleFilled
+import androidx.compose.material.icons.rounded.MenuBook as MenuBookFilled
+import androidx.compose.material.icons.rounded.Settings as SettingsFilled
+import androidx.compose.material.icons.outlined.Create
+import androidx.compose.material.icons.outlined.GroupAdd
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.MenuBook
+import androidx.compose.material.icons.outlined.Mic
+import androidx.compose.material.icons.outlined.NotificationsOff
+import androidx.compose.material.icons.outlined.PersonAdd
+import androidx.compose.material.icons.outlined.Phone
+import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material.icons.outlined.QrCodeScanner
+import androidx.compose.material.icons.outlined.ScreenShare
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Videocam
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.app.data.local.AppLockStore
+import com.example.app.data.local.ThemeStore
+import com.example.app.data.model.Contact
+import com.example.app.data.model.Session
+import com.example.app.data.remote.ApiClient
+import com.example.app.data.repository.ChatRepository
+import com.example.app.ui.components.AvatarImage
+import com.example.app.ui.components.BlueSectionLabel
+import com.example.app.ui.components.BuiltInAvatar
+import com.example.app.ui.components.FilterPill
+import com.example.app.ui.components.IconTile
+import com.example.app.ui.components.SearchPill
+import com.example.app.ui.components.builtInAvatarIndex
+import com.example.app.ui.components.formatChatTime
+import com.example.app.ui.components.SheetTitle
+import com.example.app.ui.components.TabutBottomSheet
+import com.example.app.ui.components.TabutToast
+import com.example.app.ui.components.clickableScale
+import com.example.app.ui.theme.scaled
+import com.example.app.ui.components.pressScale
+import com.example.app.ui.theme.AppDimens
+import com.example.app.ui.theme.TabutColors
+import kotlinx.coroutines.launch
+
+private enum class ChatFilter(val label: String) {
+    ALL("All"), PEOPLE("People"), GROUP("Group"), REQUEST("Request")
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun HomeScreen(
+    session: Session,
+    repository: ChatRepository,
+    themeStore: ThemeStore,
+    callPrefsStore: com.example.app.data.local.CallPrefsStore,
+    api: ApiClient,
+    appLockStore: AppLockStore,
+    authRepository: com.example.app.data.repository.AuthRepository,
+    onLogout: () -> Unit,
+    onOpenChat: (Contact) -> Unit,
+    onNewChat: () -> Unit,
+    onOpenProfile: (Contact) -> Unit = onOpenChat,
+    homeTab: Int = 0,
+    onHomeTabChange: (Int) -> Unit = {},
+    onNewGroup: () -> Unit,
+    onScanQr: () -> Unit,
+    onScanDeviceCode: () -> Unit,
+    onAccountDeleted: () -> Unit,
+    onOpenBlackHole: () -> Unit,
+    onOpenSettings: () -> Unit,
+    /** "screen" or "camera" — opens Share preselected to that kind. */
+    onOpenShare: () -> Unit = {},
+) {
+    var tabState by remember { mutableStateOf(homeTab) }
+    val tab = tabState
+    fun setTab(value: Int) { tabState = value; onHomeTabChange(value) }
+    LaunchedEffect(homeTab) { if (homeTab != tabState) tabState = homeTab }
+    // Back from Story/Settings returns to Chats instead of leaving the app.
+    androidx.activity.compose.BackHandler(enabled = tab != 0) { setTab(0) }
+    var filter by remember { mutableStateOf(ChatFilter.ALL) }
+    var search by remember { mutableStateOf("") }
+    val eyeTaps = remember { mutableListOf<Long>() }
+    var eyeTapSignal by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    val scope = rememberCoroutineScope()
+
+    // A single tap opens the Share page, but only after a short wait
+    // so three quick taps can land first and open Black Hole instead.
+    LaunchedEffect(eyeTapSignal) {
+        if (eyeTapSignal == 0) return@LaunchedEffect
+        kotlinx.coroutines.delay(300)
+        if (eyeTaps.size in 1..2) onOpenShare()
+        eyeTaps.clear()
+    }
+    var newSheetOpen by remember { mutableStateOf(false) }
+    var newChatSheetOpen by remember { mutableStateOf(false) }
+    val owner by repository.owner.collectAsState()
+    val contacts by remember(owner) { repository.contacts() }.collectAsState(initial = emptyList())
+    val presence by repository.presence.collectAsState()
+
+    LaunchedEffect(owner) {
+        if (owner.isNotBlank()) repository.refreshGroups()
+    }
+
+    val note = Contact(
+        owner = session.username,
+        chatId = "note-self",
+        username = "",
+        name = "Note to self",
+        kind = "note",
+        lastMessage = "Your private notes, on this phone only",
+        pinned = true,
+    )
+    val all = listOf(note) + contacts
+    val query = search.trim().lowercase()
+    val filtered = all.filter { contact ->
+        val matchesFilter = when (filter) {
+            ChatFilter.ALL -> contact.kind != "request" && contact.kind != "outgoing" && !contact.hidden
+            ChatFilter.PEOPLE -> contact.kind == "chat" && !contact.hidden
+            ChatFilter.GROUP -> contact.kind == "group" && !contact.hidden
+            ChatFilter.REQUEST -> contact.kind == "request"
+        }
+        matchesFilter && (query.isEmpty() || contact.name.lowercase().contains(query) || contact.username.lowercase().contains(query) || contact.lastMessage.lowercase().contains(query))
+    }.sortedWith(compareByDescending<Contact> { it.pinned }.thenByDescending { it.lastTime })
+
+    Scaffold(
+        floatingActionButton = {
+            if (tab == 0) {
+                FloatingActionButton(
+                    onClick = { newSheetOpen = true },
+                    containerColor = TabutColors.Blue,
+                    contentColor = Color.White,
+                    shape = CircleShape,
+                    modifier = Modifier.size(AppDimens.FabSize.scaled()).pressScale(remember { MutableInteractionSource() }, 0.92f),
+                ) { Icon(Icons.Outlined.Add, "New chat or group", Modifier.size(32.dp)) }
+            }
+        },
+        bottomBar = {
+            Surface(color = MaterialTheme.colorScheme.surface) {
+                Column {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 20.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        BottomTab("Chats", Icons.Outlined.ChatBubble, Icons.Rounded.ChatBubbleFilled, tab == 0) { setTab(0) }
+                        BottomTab("Story", Icons.Outlined.MenuBook, Icons.Rounded.MenuBookFilled, tab == 1) { setTab(1) }
+                        BottomTab("Settings", Icons.Outlined.Settings, Icons.Rounded.SettingsFilled, tab == 2) { setTab(2) }
+                    }
+                }
+            }
+        },
+    ) { padding ->
+        when (tab) {
+            0 -> Column(Modifier.fillMaxSize().padding(padding)) {
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 18.dp, end = 8.dp, top = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "Tabut",
+                        fontSize = AppDimens.TextDisplay.scaled(),
+                        lineHeight = AppDimens.TextDisplay.scaled(),
+                        fontWeight = FontWeight.W800,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Box {
+                        IconButton(
+                            onClick = {
+                                val now = android.os.SystemClock.elapsedRealtime()
+                                eyeTaps.removeAll { now - it > 900 }
+                                eyeTaps += now
+                                if (eyeTaps.size >= 3) {
+                                    eyeTaps.clear()
+                                    onOpenBlackHole()
+                                } else {
+                                    eyeTapSignal++
+                                }
+                            },
+                            modifier = Modifier.size(44.dp).pressScale(remember { MutableInteractionSource() }, 0.9f),
+                        ) {
+                            Icon(Icons.Outlined.Visibility, "Share", Modifier.size(27.dp))
+                        }
+                    }
+                }
+                SearchPill(
+                    value = search,
+                    onValueChange = { search = it },
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                )
+                ChatList(
+                    contacts = filtered,
+                    filter = filter,
+                    onFilter = { filter = it },
+                    search = search,
+                    presence = presence,
+                    repository = repository,
+                    onOpen = onOpenChat,
+                    onSuggest = { name ->
+                        scope.launch {
+                            runCatching { repository.searchUser(name) }
+                                .onSuccess { onOpenProfile(it) }
+                                .onFailure { TabutToast.show("Could not load @$name") }
+                        }
+                    },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            // Keep the top inset too: dropping it slid Story/Settings
+            // up under the status bar. The inner screens' own
+            // Scaffolds see the insets already consumed, so the top
+            // space is applied exactly once.
+            1 -> Box(Modifier.fillMaxSize().padding(top = padding.calculateTopPadding(), bottom = padding.calculateBottomPadding())) { StoriesScreen(session, api, repository, onOpenChat) }
+            2 -> SettingsScreen(
+                session = session,
+                themeStore = themeStore,
+                callPrefsStore = callPrefsStore,
+                api = api,
+                appLockStore = appLockStore,
+                authRepository = authRepository,
+                onScanDeviceCode = onScanDeviceCode,
+                onAccountDeleted = onAccountDeleted,
+                onLogout = onLogout,
+                modifier = Modifier.padding(top = padding.calculateTopPadding(), bottom = padding.calculateBottomPadding()),
+            )
+        }
+    }
+
+    if (newChatSheetOpen) {
+        TabutBottomSheet(onDismiss = { newChatSheetOpen = false }) {
+            SearchContent(
+                repository = repository,
+                initialUsername = search.trim().removePrefix("@"),
+                onOpenChat = { contact -> newChatSheetOpen = false; onOpenProfile(contact) },
+                onJoinGroup = { newChatSheetOpen = false; onNewGroup() },
+                onScanQr = { newChatSheetOpen = false; onScanQr() },
+            )
+        }
+    }
+
+    if (newSheetOpen) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { newSheetOpen = false },
+            sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            contentWindowInsets = { androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0) },
+        ) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp).navigationBarsPadding().padding(bottom = 24.dp)) {
+                NewSheetTile("New chat", "Start a 1-1 chat with anyone", Icons.Outlined.ChatBubble) {
+                    newSheetOpen = false
+                    newChatSheetOpen = true
+                }
+                NewSheetTile("New group", "Create a group with your people", Icons.Outlined.GroupAdd) {
+                    newSheetOpen = false
+                    onNewGroup()
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NewSheetTile(title: String, subtitle: String, icon: ImageVector, onClick: () -> Unit) {
+    Surface(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 5.dp).clickableScale(0.98f, onClick),
+        shape = RoundedCornerShape(AppDimens.RadiusLg),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+    ) {
+        Row(Modifier.padding(horizontal = 16.dp, vertical = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconTile(icon)
+            Column(Modifier.weight(1f).padding(horizontal = 13.dp)) {
+                Text(title, fontSize = AppDimens.TextBodyLg, fontWeight = FontWeight.W600)
+                Text(subtitle, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = AppDimens.TextCaption)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatList(
+    contacts: List<Contact>,
+    filter: ChatFilter,
+    onFilter: (ChatFilter) -> Unit,
+    search: String,
+    presence: Map<String, Boolean>,
+    repository: ChatRepository,
+    onOpen: (Contact) -> Unit,
+    onSuggest: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val scope = rememberCoroutineScope()
+    var menuFor by remember { mutableStateOf<Contact?>(null) }
+    var confirmDelete by remember { mutableStateOf<Contact?>(null) }
+    val searching = search.isNotBlank()
+    val pinned = contacts.filter { it.pinned || it.kind == "note" }
+    val rest = contacts.filterNot { it.pinned || it.kind == "note" }
+    val showSections = filter == ChatFilter.ALL && !searching
+
+    Column(modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            ChatFilter.entries.forEach { item ->
+                FilterPill(item.label, item == filter) { onFilter(item) }
+            }
+        }
+        when {
+            contacts.isEmpty() && searching -> {
+                Column(Modifier.fillMaxWidth()) {
+                    Text(
+                        "No chats found for '@${search.trim()}'.",
+                        fontSize = 15.sp,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                    )
+                    val candidate = search.trim().removePrefix("@").lowercase()
+                    if (candidate.length >= 4 && candidate.all { it.isLetterOrDigit() || it == '.' || it == '_' }) {
+                        BlueSectionLabel("Suggestions")
+                        Row(
+                            Modifier.fillMaxWidth().clickable { onSuggest(candidate) }.padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            BuiltInAvatar(builtInAvatarIndex(candidate), size = 52.dp)
+                            Column(Modifier.weight(1f).padding(horizontal = 13.dp)) {
+                                Text(candidate, fontSize = 17.sp, fontWeight = FontWeight.W600)
+                                Text("@$candidate", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
+                            }
+                            IconButton(onClick = { onSuggest(candidate) }) {
+                                Icon(Icons.Outlined.PersonAdd, "Add buddy", tint = TabutColors.Blue)
+                            }
+                        }
+                    }
+                }
+            }
+            contacts.isEmpty() -> {
+                Text(
+                    when (filter) {
+                        ChatFilter.ALL -> "No chats yet. Tap + to start one."
+                        ChatFilter.PEOPLE -> "No people yet."
+                        ChatFilter.GROUP -> "No groups yet."
+                        ChatFilter.REQUEST -> "No requests."
+                    },
+                    fontSize = 15.sp,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                )
+            }
+            else -> LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                if (showSections) {
+                    if (pinned.isNotEmpty()) {
+                        item { BlueSectionLabel("Pinned") }
+                        items(pinned, key = { "pin-${it.chatId}" }) { contact ->
+                            Box(Modifier.animateItem()) { ChatRow(contact, presence[contact.username], onOpen = { onOpen(contact) }, onMenu = { menuFor = contact }) }
+                        }
+                    }
+                    if (rest.isNotEmpty()) {
+                        item { BlueSectionLabel("Chats") }
+                        items(rest, key = { it.chatId }) { contact ->
+                            Box(Modifier.animateItem()) { ChatRow(contact, presence[contact.username], onOpen = { onOpen(contact) }, onMenu = { menuFor = contact }) }
+                        }
+                    }
+                } else {
+                    items(contacts, key = { it.chatId }) { contact ->
+                        Box(Modifier.animateItem()) { ChatRow(contact, presence[contact.username], onOpen = { onOpen(contact) }, onMenu = { menuFor = contact }) }
+                    }
+                }
+                item { Spacer(Modifier.height(84.dp)) }
+            }
+        }
+    }
+
+    menuFor?.let { contact ->
+        DropdownMenu(expanded = true, onDismissRequest = { menuFor = null }) {
+            if (contact.kind == "request") {
+                DropdownMenuItem(
+                    text = { Text("Accept request") },
+                    onClick = { scope.launch { repository.acceptRequest(contact.username) }; menuFor = null },
+                )
+                DropdownMenuItem(
+                    text = { Text("Decline request") },
+                    onClick = { scope.launch { repository.declineRequest(contact.username) }; menuFor = null },
+                )
+            }
+            DropdownMenuItem(
+                text = { Text(if (contact.pinned) "Unpin chat" else "Pin chat") },
+                leadingIcon = { Icon(Icons.Outlined.PushPin, null) },
+                onClick = { scope.launch { repository.setPinned(contact.chatId, !contact.pinned) }; menuFor = null },
+            )
+            DropdownMenuItem(
+                text = { Text(if (contact.muted) "Unmute" else "Mute") },
+                leadingIcon = { Icon(Icons.Outlined.NotificationsOff, null) },
+                onClick = { scope.launch { repository.setMuted(contact.chatId, !contact.muted) }; menuFor = null },
+            )
+            if (contact.kind != "note") {
+                DropdownMenuItem(
+                    text = { Text(if (contact.hidden) "Unhide chat" else "Hide chat") },
+                    onClick = { scope.launch { repository.setHidden(contact.chatId, !contact.hidden) }; menuFor = null },
+                )
+                DropdownMenuItem(
+                    text = { Text("Delete chat", color = TabutColors.DeleteRed) },
+                    onClick = { confirmDelete = contact; menuFor = null },
+                )
+            }
+        }
+    }
+
+    confirmDelete?.let { contact ->
+        TabutBottomSheet(onDismiss = { confirmDelete = null }) {
+            SheetTitle("Delete chat?")
+            Text("This removes the chat and its messages from this phone.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.height(18.dp))
+            Surface(
+                color = TabutColors.DeleteRed,
+                shape = RoundedCornerShape(AppDimens.RadiusPill),
+                modifier = Modifier.fillMaxWidth().clickableScale(0.97f) {
+                    scope.launch { repository.deleteChat(contact.chatId) }
+                    confirmDelete = null
+                },
+            ) {
+                Text("Delete", color = Color.White, fontWeight = FontWeight.W700, modifier = Modifier.padding(vertical = 15.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+            }
+            TextButton(onClick = { confirmDelete = null }, modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 6.dp)) { Text("Cancel") }
+        }
+    }
+}
+
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+private fun ChatRow(contact: Contact, online: Boolean?, onOpen: () -> Unit, onMenu: () -> Unit) {
+    val rowInteraction = remember { MutableInteractionSource() }
+    Row(
+        modifier = Modifier.fillMaxWidth()
+            .pressScale(rowInteraction, 0.98f)
+            .combinedClickable(interactionSource = rowInteraction, indication = null, onClick = onOpen, onLongClick = onMenu)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        AvatarImage(
+            username = contact.username,
+            name = contact.name.ifBlank { contact.username },
+            size = if (contact.kind == "group") 50.dp else AppDimens.AvatarLg,
+            kind = contact.kind,
+            online = if (contact.kind == "chat") (online ?: false) else null,
+        )
+        Column(Modifier.weight(1f).padding(horizontal = 13.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    contact.name.ifBlank { contact.username },
+                    fontSize = AppDimens.TextRowTitle,
+                    fontWeight = FontWeight.W600,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (contact.muted) {
+                    Icon(Icons.Outlined.NotificationsOff, null, Modifier.padding(start = 4.dp).size(17.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (contact.lastTime > 0L) {
+                    Text(
+                        formatChatTime(contact.lastTime),
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 8.dp),
+                    )
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 3.dp)) {
+                val subtitle = cleanPreview(contact)
+                subtitleIcon(subtitle)?.let { (icon, tint) ->
+                    Icon(icon, null, Modifier.size(15.dp), tint = tint)
+                    Spacer(Modifier.width(5.dp))
+                }
+                Text(
+                    subtitle,
+                    fontSize = AppDimens.TextCaption,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (contact.unread > 0) {
+                    Badge(
+                        containerColor = TabutColors.Blue,
+                        contentColor = Color.White,
+                        modifier = Modifier.padding(start = 8.dp),
+                    ) { Text(if (contact.unread > 99) "99+" else contact.unread.toString(), fontSize = 11.sp) }
+                }
+            }
+        }
+    }
+}
+
+private fun cleanPreview(contact: Contact): String {
+    val raw = contact.lastMessage.trim()
+    // Older builds stored this placeholder as the last message; treat
+    // it as "no message yet" so the row shows @username / members.
+    if (raw.isEmpty() || raw == "Tap to open chat") {
+        return when (contact.kind) {
+            "group" -> "${contact.members.size.coerceAtLeast(1)} member${if (contact.members.size == 1) "" else "s"}"
+            "request" -> "Friend request"
+            "outgoing" -> "Request sent"
+            "note" -> "Your private notes, on this phone only"
+            else -> if (contact.username.isNotBlank()) "@${contact.username}" else "" 
+        }
+    }
+    return raw.removePrefix("📷 ").removePrefix("📥 ").removePrefix("🎤 ").removePrefix("📄 ").removePrefix("✏️ ").removePrefix("✏ ")
+}
+
+@Composable
+private fun subtitleIcon(text: String): Pair<ImageVector, Color>? {
+    val gray = MaterialTheme.colorScheme.onSurfaceVariant
+    return when {
+        text.contains("Voice message", ignoreCase = true) -> Icons.Outlined.Mic to gray
+        text.contains("Drawing", ignoreCase = true) -> Icons.Outlined.Create to Color(0xFFF5A623)
+        text.contains("video call", ignoreCase = true) -> Icons.Outlined.Videocam to gray
+        text.contains("voice call", ignoreCase = true) || text.contains("call", ignoreCase = true) -> Icons.Outlined.Phone to gray
+        text.contains("Photo", ignoreCase = true) -> Icons.Outlined.Image to gray
+        else -> null
+    }
+}
+
+@Composable
+private fun BottomTab(label: String, icon: ImageVector, selectedIcon: ImageVector, selected: Boolean, onClick: () -> Unit) {
+    val container by animateColorAsState(
+        targetValue = if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
+        label = "bottomTabColor",
+    )
+    Surface(
+        color = container,
+        shape = RoundedCornerShape(AppDimens.RadiusPill),
+        modifier = Modifier.clickableScale(0.94f, onClick),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = if (selected) 20.dp else 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                if (selected) selectedIcon else icon,
+                label,
+                Modifier.size(AppDimens.IconLg.scaled()),
+                tint = if (selected) TabutColors.Blue else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            AnimatedVisibility(
+                visible = selected,
+                enter = expandHorizontally() + fadeIn(),
+                exit = shrinkHorizontally() + fadeOut(),
+            ) {
+                Text(label, color = TabutColors.Blue, fontWeight = FontWeight.W700, fontSize = AppDimens.TextBody)
+            }
+        }
+    }
+}

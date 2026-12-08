@@ -1,0 +1,715 @@
+package com.example.app.ui.screens
+
+import android.Manifest
+import android.content.ContentUris
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.os.Build
+import android.provider.MediaStore
+import android.widget.VideoView
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.Send
+import androidx.compose.material.icons.outlined.Crop
+import androidx.compose.material.icons.outlined.Draw
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.Pause
+import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.RotateRight
+import androidx.compose.material.icons.outlined.Undo
+import androidx.compose.material.icons.outlined.Videocam
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
+import coil.compose.AsyncImage
+import com.example.app.ui.components.EmptyIllustration
+import com.example.app.ui.components.PillButton
+import com.example.app.ui.components.TabutToast
+import com.example.app.ui.components.clickableScale
+import com.example.app.ui.components.pressScale
+import com.example.app.ui.theme.AppColors
+import com.example.app.ui.theme.AppDimens
+import com.example.app.ui.theme.scaled
+import java.io.ByteArrayOutputStream
+import kotlin.math.max
+import kotlin.math.min
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+// ---------------------------------------------------------------------------
+// Shared permission helper
+// ---------------------------------------------------------------------------
+
+private fun mediaPermission(video: Boolean): String = when {
+    Build.VERSION.SDK_INT >= 33 && video -> Manifest.permission.READ_MEDIA_VIDEO
+    Build.VERSION.SDK_INT >= 33 -> Manifest.permission.READ_MEDIA_IMAGES
+    else -> Manifest.permission.READ_EXTERNAL_STORAGE
+}
+
+@Composable
+private fun rememberMediaPermission(video: Boolean): Pair<Boolean, () -> Unit> {
+    val context = LocalContext.current
+    val permission = mediaPermission(video)
+    var granted by remember {
+        mutableStateOf(ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED)
+    }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted = it }
+    return granted to { launcher.launch(permission) }
+}
+
+@Composable
+private fun ManagerHeader(title: String, onBack: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().statusBarsPadding().padding(start = 6.dp, end = 18.dp, top = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconButton(
+            onClick = onBack,
+            modifier = Modifier.size(46.dp).pressScale(remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, 0.9f),
+        ) {
+            Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back", Modifier.size(AppDimens.IconLg.scaled()))
+        }
+        Text(title, fontSize = AppDimens.TextTitle.scaled(), fontWeight = FontWeight.W700)
+    }
+}
+
+@Composable
+private fun PermissionGate(video: Boolean, onAllow: () -> Unit) {
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+            modifier = Modifier.padding(horizontal = 36.dp),
+        ) {
+            EmptyIllustration(
+                icon = if (video) Icons.Outlined.Videocam else Icons.Outlined.Image,
+                title = if (video) "Allow video access" else "Allow photo access",
+                subtitle = if (video) "Tabut needs access to your videos to show them here." else "Tabut needs access to your photos to show them here.",
+            )
+            PillButton("Allow access", { onAllow() }, Modifier.fillMaxWidth(0.7f))
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Photo manager: gallery grid -> editor
+// ---------------------------------------------------------------------------
+
+private data class GalleryPhoto(val uri: Uri, val name: String)
+
+@Composable
+fun PhotoManagerScreen(onBack: () -> Unit, onPick: (Uri) -> Unit) {
+    val context = LocalContext.current
+    val (granted, request) = rememberMediaPermission(video = false)
+    var photos by remember { mutableStateOf<List<GalleryPhoto>>(emptyList()) }
+    var loading by remember { mutableStateOf(true) }
+    LaunchedEffect(granted) {
+        if (granted) {
+            loading = true
+            photos = withContext(Dispatchers.IO) {
+                val out = mutableListOf<GalleryPhoto>()
+                val collection = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                runCatching {
+                    context.contentResolver.query(
+                        collection,
+                        arrayOf(MediaStore.Images.Media._ID, MediaStore.Images.Media.DISPLAY_NAME),
+                        null,
+                        null,
+                        "${MediaStore.Images.Media.DATE_ADDED} DESC",
+                    )?.use { cursor ->
+                        val idCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
+                        val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DISPLAY_NAME)
+                        while (cursor.moveToNext()) {
+                            out += GalleryPhoto(
+                                ContentUris.withAppendedId(collection, cursor.getLong(idCol)),
+                                cursor.getString(nameCol) ?: "photo.jpg",
+                            )
+                        }
+                    }
+                }
+                out
+            }
+            loading = false
+        }
+    }
+
+    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        Column(Modifier.fillMaxSize()) {
+            ManagerHeader("Photos", onBack)
+            when {
+                !granted -> PermissionGate(video = false, onAllow = request)
+                loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                photos.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    EmptyIllustration(Icons.Outlined.Image, "No photos found", "Photos on this phone will appear here.")
+                }
+                else -> LazyVerticalGrid(
+                    GridCells.Fixed(3),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    items(photos, key = { it.uri.toString() }) { photo ->
+                        AsyncImage(
+                            model = photo.uri,
+                            contentDescription = photo.name,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.aspectRatio(1f).clip(RoundedCornerShape(AppDimens.RadiusMd.scaled()))
+                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                                .clickableScale(0.96f) { onPick(photo.uri) },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Photo editor: crop + markup + rotate
+// ---------------------------------------------------------------------------
+
+private data class MarkupStroke(val points: List<Offset>, val color: Color, val widthFraction: Float)
+
+private enum class EditorMode { CROP, DRAW }
+
+private val MarkupColors = listOf(
+    Color(0xFFE53935), Color(0xFF0079FF), Color(0xFF2ECC71),
+    Color(0xFFF59114), Color(0xFF913CC0), Color.White, Color.Black,
+)
+
+@Composable
+fun PhotoEditorScreen(uri: Uri, onBack: () -> Unit, onSend: (ByteArray, String) -> Unit) {
+    val context = LocalContext.current
+    var bitmap by remember(uri) { mutableStateOf<Bitmap?>(null) }
+    var loadFailed by remember(uri) { mutableStateOf(false) }
+    var rotation by remember { mutableIntStateOf(0) }
+    var mode by remember { mutableStateOf(EditorMode.CROP) }
+    // Crop rectangle in fractions of the displayed (rotated) image.
+    var cropL by remember { mutableFloatStateOf(0.08f) }
+    var cropT by remember { mutableFloatStateOf(0.08f) }
+    var cropR by remember { mutableFloatStateOf(0.92f) }
+    var cropB by remember { mutableFloatStateOf(0.92f) }
+    var strokes by remember { mutableStateOf<List<MarkupStroke>>(emptyList()) }
+    var currentStroke by remember { mutableStateOf<MarkupStroke?>(null) }
+    var drawColor by remember { mutableStateOf(MarkupColors[0]) }
+    var sending by remember { mutableStateOf(false) }
+
+    LaunchedEffect(uri) {
+        bitmap = withContext(Dispatchers.IO) {
+            runCatching {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+                var sample = 1
+                while (max(bounds.outWidth, bounds.outHeight) / sample > 2048) sample *= 2
+                val options = BitmapFactory.Options().apply { inSampleSize = sample }
+                context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
+            }.getOrNull()
+        }
+        if (bitmap == null) loadFailed = true
+    }
+
+    val rotated = remember(bitmap, rotation) {
+        bitmap?.let { bmp ->
+            if (rotation == 0) bmp else {
+                val matrix = Matrix().apply { postRotate(rotation.toFloat()) }
+                Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, matrix, true)
+            }
+        }
+    }
+
+    Surface(Modifier.fillMaxSize(), color = Color.Black) {
+        Column(Modifier.fillMaxSize()) {
+            Row(
+                Modifier.fillMaxWidth().statusBarsPadding().padding(start = 6.dp, end = 10.dp, top = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier.size(46.dp).pressScale(remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, 0.9f),
+                ) {
+                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back", Modifier.size(AppDimens.IconLg.scaled()), tint = Color.White)
+                }
+                Text("Edit photo", fontSize = AppDimens.TextTitle.scaled(), fontWeight = FontWeight.W700, color = Color.White, modifier = Modifier.weight(1f))
+                IconButton(
+                    onClick = { rotation = (rotation + 90) % 360 },
+                    modifier = Modifier.size(46.dp).pressScale(remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, 0.9f),
+                ) {
+                    Icon(Icons.Outlined.RotateRight, "Rotate", Modifier.size(AppDimens.IconLg.scaled()), tint = Color.White)
+                }
+            }
+
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                when {
+                    loadFailed -> Text("Could not open this photo.", color = Color.White, fontSize = AppDimens.TextBody.scaled())
+                    rotated == null -> CircularProgressIndicator(color = Color.White)
+                    else -> {
+                        val bmp = rotated
+                        val aspect = bmp.width.toFloat() / bmp.height.toFloat()
+                        BoxWithConstraints(Modifier.fillMaxSize().padding(14.dp), contentAlignment = Alignment.Center) {
+                            val density = LocalDensity.current
+                            val maxW = constraints.maxWidth.toFloat()
+                            val maxH = constraints.maxHeight.toFloat()
+                            val boxW = min(maxW, maxH * aspect)
+                            val boxH = boxW / aspect
+                            Box(
+                                Modifier.size(with(density) { boxW.toDp() }, with(density) { boxH.toDp() })
+                                    .pointerInput(mode, rotation) {
+                                        var dragTarget = -1 // 0..3 corners, 4 move, 5 draw
+                                        var last = Offset.Zero
+                                        detectDragGestures(
+                                            onDragStart = { pos ->
+                                                last = pos
+                                                val fx = pos.x / size.width
+                                                val fy = pos.y / size.height
+                                                if (mode == EditorMode.DRAW) {
+                                                    dragTarget = 5
+                                                    currentStroke = MarkupStroke(listOf(Offset(fx, fy)), drawColor, 0.012f)
+                                                } else {
+                                                    val corners = listOf(
+                                                        Offset(cropL, cropT), Offset(cropR, cropT),
+                                                        Offset(cropL, cropB), Offset(cropR, cropB),
+                                                    )
+                                                    val hit = corners.indexOfFirst { c ->
+                                                        kotlin.math.abs(c.x - fx) < 0.09f && kotlin.math.abs(c.y - fy) < 0.09f
+                                                    }
+                                                    dragTarget = when {
+                                                        hit >= 0 -> hit
+                                                        fx in cropL..cropR && fy in cropT..cropB -> 4
+                                                        else -> -1
+                                                    }
+                                                }
+                                            },
+                                            onDrag = { change, _ ->
+                                                change.consume()
+                                                val pos = change.position
+                                                val dx = (pos.x - last.x) / size.width
+                                                val dy = (pos.y - last.y) / size.height
+                                                last = pos
+                                                when (dragTarget) {
+                                                    5 -> currentStroke = currentStroke?.let {
+                                                        it.copy(points = it.points + Offset(pos.x / size.width, pos.y / size.height))
+                                                    }
+                                                    0 -> { cropL = (cropL + dx).coerceIn(0f, cropR - 0.08f); cropT = (cropT + dy).coerceIn(0f, cropB - 0.08f) }
+                                                    1 -> { cropR = (cropR + dx).coerceIn(cropL + 0.08f, 1f); cropT = (cropT + dy).coerceIn(0f, cropB - 0.08f) }
+                                                    2 -> { cropL = (cropL + dx).coerceIn(0f, cropR - 0.08f); cropB = (cropB + dy).coerceIn(cropT + 0.08f, 1f) }
+                                                    3 -> { cropR = (cropR + dx).coerceIn(cropL + 0.08f, 1f); cropB = (cropB + dy).coerceIn(cropT + 0.08f, 1f) }
+                                                    4 -> {
+                                                        val w = cropR - cropL
+                                                        val h = cropB - cropT
+                                                        cropL = (cropL + dx).coerceIn(0f, 1f - w)
+                                                        cropT = (cropT + dy).coerceIn(0f, 1f - h)
+                                                        cropR = cropL + w
+                                                        cropB = cropT + h
+                                                    }
+                                                }
+                                            },
+                                            onDragEnd = {
+                                                if (dragTarget == 5) {
+                                                    currentStroke?.let { strokes = strokes + it }
+                                                    currentStroke = null
+                                                }
+                                                dragTarget = -1
+                                            },
+                                            onDragCancel = { currentStroke = null; dragTarget = -1 },
+                                        )
+                                    },
+                            ) {
+                                Image(
+                                    bitmap = bmp.asImageBitmap(),
+                                    contentDescription = "Photo being edited",
+                                    contentScale = ContentScale.FillBounds,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                                Canvas(Modifier.fillMaxSize()) {
+                                    val w = size.width
+                                    val h = size.height
+                                    if (mode == EditorMode.CROP) {
+                                        val dim = Color.Black.copy(alpha = 0.55f)
+                                        drawRect(dim, Offset(0f, 0f), Size(w, cropT * h))
+                                        drawRect(dim, Offset(0f, cropB * h), Size(w, h - cropB * h))
+                                        drawRect(dim, Offset(0f, cropT * h), Size(cropL * w, (cropB - cropT) * h))
+                                        drawRect(dim, Offset(cropR * w, cropT * h), Size(w - cropR * w, (cropB - cropT) * h))
+                                        drawRect(
+                                            Color.White,
+                                            Offset(cropL * w, cropT * h),
+                                            Size((cropR - cropL) * w, (cropB - cropT) * h),
+                                            style = Stroke(width = 2.5f),
+                                        )
+                                        val handle = 9f
+                                        listOf(
+                                            Offset(cropL * w, cropT * h), Offset(cropR * w, cropT * h),
+                                            Offset(cropL * w, cropB * h), Offset(cropR * w, cropB * h),
+                                        ).forEach { c -> drawCircle(Color.White, handle, c) }
+                                    }
+                                    (strokes + listOfNotNull(currentStroke)).forEach { stroke ->
+                                        if (stroke.points.size == 1) {
+                                            drawCircle(stroke.color, stroke.widthFraction * w / 2f, Offset(stroke.points[0].x * w, stroke.points[0].y * h))
+                                        } else {
+                                            val path = Path().apply {
+                                                moveTo(stroke.points.first().x * w, stroke.points.first().y * h)
+                                                stroke.points.drop(1).forEach { lineTo(it.x * w, it.y * h) }
+                                            }
+                                            drawPath(path, stroke.color, style = Stroke(width = stroke.widthFraction * w, cap = androidx.compose.ui.graphics.StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Bottom toolbar: mode toggle, colours (draw mode), undo, send.
+            Column(
+                Modifier.fillMaxWidth().background(Color(0xFF111113)).navigationBarsPadding().padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                if (mode == EditorMode.DRAW) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        MarkupColors.forEach { c ->
+                            Box(
+                                Modifier.size(30.dp).clip(CircleShape).background(c)
+                                    .border(if (drawColor == c) 2.5.dp else 1.dp, if (drawColor == c) AppColors.Primary else Color.White.copy(alpha = 0.4f), CircleShape)
+                                    .clickable { drawColor = c },
+                            )
+                        }
+                        Spacer(Modifier.weight(1f))
+                        IconButton(
+                            onClick = { if (strokes.isNotEmpty()) strokes = strokes.dropLast(1) },
+                            modifier = Modifier.size(42.dp),
+                        ) {
+                            Icon(Icons.Outlined.Undo, "Undo markup", Modifier.size(AppDimens.IconLg.scaled()), tint = Color.White)
+                        }
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    EditorModeButton("Crop", Icons.Outlined.Crop, mode == EditorMode.CROP) { mode = EditorMode.CROP }
+                    EditorModeButton("Draw", Icons.Outlined.Draw, mode == EditorMode.DRAW) { mode = EditorMode.DRAW }
+                    Spacer(Modifier.weight(1f))
+                    Box(
+                        Modifier.size(AppDimens.FabSize.scaled()).clip(CircleShape).background(AppColors.Primary)
+                            .clickableScale(0.92f) {
+                                val bmp = rotated ?: return@clickableScale
+                                if (sending) return@clickableScale
+                                sending = true
+                                Thread {
+                                    val bytes = renderEditedPhoto(bmp, cropL, cropT, cropR, cropB, strokes)
+                                    android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                        sending = false
+                                        if (bytes != null) onSend(bytes, "photo_${System.currentTimeMillis()}.jpg")
+                                        else TabutToast.show("Could not prepare this photo.")
+                                    }
+                                }.start()
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (sending) CircularProgressIndicator(color = Color.White, modifier = Modifier.size(24.dp))
+                        else Icon(Icons.AutoMirrored.Outlined.Send, "Send photo", Modifier.size(26.dp), tint = Color.White)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EditorModeButton(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, selected: Boolean, onClick: () -> Unit) {
+    Surface(
+        color = if (selected) AppColors.Primary else Color(0xFF2C2C2E),
+        shape = RoundedCornerShape(AppDimens.RadiusPill),
+        modifier = Modifier.clickableScale(0.94f, onClick),
+    ) {
+        Row(
+            Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            Icon(icon, label, Modifier.size(19.dp), tint = Color.White)
+            Text(label, color = Color.White, fontSize = AppDimens.TextBody.scaled(), fontWeight = FontWeight.W600)
+        }
+    }
+}
+
+/** Applies crop + markup strokes to the rotated bitmap; returns JPEG bytes. */
+private fun renderEditedPhoto(
+    bmp: Bitmap,
+    cropL: Float, cropT: Float, cropR: Float, cropB: Float,
+    strokes: List<MarkupStroke>,
+): ByteArray? = runCatching {
+    val x = (cropL * bmp.width).toInt().coerceIn(0, bmp.width - 1)
+    val y = (cropT * bmp.height).toInt().coerceIn(0, bmp.height - 1)
+    val w = ((cropR - cropL) * bmp.width).toInt().coerceIn(1, bmp.width - x)
+    val h = ((cropB - cropT) * bmp.height).toInt().coerceIn(1, bmp.height - y)
+    val out = Bitmap.createBitmap(bmp, x, y, w, h).copy(Bitmap.Config.ARGB_8888, true)
+    if (strokes.isNotEmpty()) {
+        val canvas = android.graphics.Canvas(out)
+        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            style = android.graphics.Paint.Style.STROKE
+            strokeCap = android.graphics.Paint.Cap.ROUND
+            strokeJoin = android.graphics.Paint.Join.ROUND
+        }
+        strokes.forEach { stroke ->
+            paint.color = android.graphics.Color.argb(
+                (stroke.color.alpha * 255).toInt(),
+                (stroke.color.red * 255).toInt(),
+                (stroke.color.green * 255).toInt(),
+                (stroke.color.blue * 255).toInt(),
+            )
+            paint.strokeWidth = stroke.widthFraction * bmp.width
+            // Stroke points are fractions of the full image; shift into crop space.
+            val pts = stroke.points.map { Offset((it.x * bmp.width) - x, (it.y * bmp.height) - y) }
+            if (pts.size == 1) {
+                canvas.drawCircle(pts[0].x, pts[0].y, paint.strokeWidth / 2f, paint.apply { style = android.graphics.Paint.Style.FILL })
+                paint.style = android.graphics.Paint.Style.STROKE
+            } else {
+                val path = android.graphics.Path().apply {
+                    moveTo(pts.first().x, pts.first().y)
+                    pts.drop(1).forEach { lineTo(it.x, it.y) }
+                }
+                canvas.drawPath(path, paint)
+            }
+        }
+    }
+    ByteArrayOutputStream().also { out.compress(Bitmap.CompressFormat.JPEG, 88, it) }.toByteArray()
+}.getOrNull()
+
+// ---------------------------------------------------------------------------
+// Video manager: gallery grid -> preview -> send
+// ---------------------------------------------------------------------------
+
+private data class GalleryVideo(val uri: Uri, val name: String, val durationMs: Long)
+
+@Composable
+fun VideoManagerScreen(onBack: () -> Unit, onSend: (Uri) -> Unit) {
+    val context = LocalContext.current
+    val (granted, request) = rememberMediaPermission(video = true)
+    var videos by remember { mutableStateOf<List<GalleryVideo>>(emptyList()) }
+    var loading by remember { mutableStateOf(true) }
+    var preview by remember { mutableStateOf<GalleryVideo?>(null) }
+
+    LaunchedEffect(granted) {
+        if (granted) {
+            loading = true
+            videos = withContext(Dispatchers.IO) {
+                val out = mutableListOf<GalleryVideo>()
+                val collection = MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                runCatching {
+                    context.contentResolver.query(
+                        collection,
+                        arrayOf(MediaStore.Video.Media._ID, MediaStore.Video.Media.DISPLAY_NAME, MediaStore.Video.Media.DURATION),
+                        null,
+                        null,
+                        "${MediaStore.Video.Media.DATE_ADDED} DESC",
+                    )?.use { cursor ->
+                        val idCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media._ID)
+                        val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DISPLAY_NAME)
+                        val durCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DURATION)
+                        while (cursor.moveToNext()) {
+                            out += GalleryVideo(
+                                ContentUris.withAppendedId(collection, cursor.getLong(idCol)),
+                                cursor.getString(nameCol) ?: "video.mp4",
+                                cursor.getLong(durCol),
+                            )
+                        }
+                    }
+                }
+                out
+            }
+            loading = false
+        }
+    }
+
+    preview?.let { video ->
+        VideoPreviewScreen(video, onBack = { preview = null }, onSend = { onSend(video.uri) })
+        return
+    }
+
+    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        Column(Modifier.fillMaxSize()) {
+            ManagerHeader("Videos", onBack)
+            when {
+                !granted -> PermissionGate(video = true, onAllow = request)
+                loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                videos.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    EmptyIllustration(Icons.Outlined.Videocam, "No videos found", "Videos on this phone will appear here.")
+                }
+                else -> LazyVerticalGrid(
+                    GridCells.Fixed(3),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    items(videos, key = { it.uri.toString() }) { video ->
+                        Box(
+                            Modifier.aspectRatio(1f).clip(RoundedCornerShape(AppDimens.RadiusMd.scaled()))
+                                .background(Color.Black)
+                                .clickableScale(0.96f) { preview = video },
+                        ) {
+                            VideoThumbnail(video.uri, Modifier.fillMaxSize())
+                            Box(
+                                Modifier.align(Alignment.BottomStart).padding(6.dp)
+                                    .clip(RoundedCornerShape(AppDimens.RadiusPill)).background(Color.Black.copy(alpha = 0.65f))
+                                    .padding(horizontal = 7.dp, vertical = 2.dp),
+                            ) {
+                                Text(formatDuration(video.durationMs), color = Color.White, fontSize = AppDimens.TextCaption.scaled(), fontWeight = FontWeight.W600)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VideoThumbnail(uri: Uri, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val thumb by produceState<Bitmap?>(null, uri) {
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                if (Build.VERSION.SDK_INT >= 29) {
+                    context.contentResolver.loadThumbnail(uri, android.util.Size(320, 320), null)
+                } else {
+                    val retriever = MediaMetadataRetriever()
+                    retriever.setDataSource(context, uri)
+                    val frame = retriever.getFrameAtTime(0)
+                    retriever.release()
+                    frame
+                }
+            }.getOrNull()
+        }
+    }
+    val bmp = thumb
+    if (bmp != null) {
+        Image(bmp.asImageBitmap(), "Video thumbnail", modifier, contentScale = ContentScale.Crop)
+    } else {
+        Box(modifier, contentAlignment = Alignment.Center) {
+            Icon(Icons.Outlined.Videocam, null, Modifier.size(30.dp), tint = Color.White.copy(alpha = 0.7f))
+        }
+    }
+}
+
+@Composable
+private fun VideoPreviewScreen(video: GalleryVideo, onBack: () -> Unit, onSend: () -> Unit) {
+    var playing by remember { mutableStateOf(true) }
+    var videoView by remember { mutableStateOf<VideoView?>(null) }
+    Surface(Modifier.fillMaxSize(), color = Color.Black) {
+        Column(Modifier.fillMaxSize()) {
+            Row(
+                Modifier.fillMaxWidth().statusBarsPadding().padding(start = 6.dp, end = 18.dp, top = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier.size(46.dp).pressScale(remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, 0.9f),
+                ) {
+                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back", Modifier.size(AppDimens.IconLg.scaled()), tint = Color.White)
+                }
+                Text(video.name, fontSize = AppDimens.TextBody.scaled(), fontWeight = FontWeight.W600, color = Color.White, maxLines = 1)
+            }
+            Box(
+                Modifier.weight(1f).fillMaxWidth().clickable {
+                    val vv = videoView ?: return@clickable
+                    if (vv.isPlaying) { vv.pause(); playing = false } else { vv.start(); playing = true }
+                },
+                contentAlignment = Alignment.Center,
+            ) {
+                AndroidView(
+                    factory = { ctx ->
+                        VideoView(ctx).apply {
+                            setVideoURI(video.uri)
+                            setOnPreparedListener { it.isLooping = true; start() }
+                            videoView = this
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                )
+                if (!playing) {
+                    Box(
+                        Modifier.size(72.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Outlined.PlayArrow, "Play", Modifier.size(38.dp), tint = Color.White)
+                    }
+                }
+            }
+            Row(
+                Modifier.fillMaxWidth().background(Color(0xFF111113)).navigationBarsPadding().padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(formatDuration(video.durationMs), color = Color.White, fontSize = AppDimens.TextBody.scaled(), fontWeight = FontWeight.W600)
+                Spacer(Modifier.weight(1f))
+                PillButton("Send video", { onSend() }, Modifier.fillMaxWidth(0.45f))
+            }
+        }
+    }
+}
+
+private fun formatDuration(ms: Long): String {
+    val totalSeconds = (ms / 1000).toInt()
+    return "%d:%02d".format(totalSeconds / 60, totalSeconds % 60)
+}

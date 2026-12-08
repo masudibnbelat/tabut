@@ -1,0 +1,987 @@
+package com.example.app.ui.components
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.slideInVertically
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.collectAsState
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
+import com.example.app.ui.theme.screenWidthPercent
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.material.icons.outlined.OpenInNew
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import coil.compose.SubcomposeAsyncImage
+import com.example.app.R
+import com.example.app.data.remote.ApiClient
+import com.example.app.ui.theme.AppDimens
+import com.example.app.ui.theme.scaled
+import com.example.app.ui.theme.TabutColors
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+import kotlin.math.abs
+
+/**
+ * Press feedback used across the app: the element gently scales down
+ * while pressed, then springs back. Pair with [clickableScale] for the
+ * common case, or drive it from your own interaction source.
+ */
+@Composable
+fun Modifier.pressScale(interactionSource: MutableInteractionSource, pressedScale: Float = 0.96f): Modifier {
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) pressedScale else 1f,
+        // Fast, snappy press feedback (90ms) — response speed first.
+        animationSpec = androidx.compose.animation.core.tween(90),
+        label = "pressScale",
+    )
+    return this.graphicsLayer { scaleX = scale; scaleY = scale }
+}
+
+/** Clickable with the app-wide press-scale animation built in. */
+@Composable
+fun Modifier.clickableScale(
+    pressedScale: Float = 0.96f,
+    onClick: () -> Unit,
+): Modifier {
+    val interactionSource = remember { MutableInteractionSource() }
+    return this
+        .pressScale(interactionSource, pressedScale)
+        .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
+}
+
+/**
+ * The one reusable card. Every list row, setting row and panel in the
+ * app is built on this so radius, colour and press feedback stay
+ * consistent — restyle here and every card follows.
+ */
+@Composable
+fun AppCard(
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null,
+    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLow,
+    contentPadding: Dp = AppDimens.SpaceLg,
+    content: @Composable () -> Unit,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .then(
+                if (onClick != null) {
+                    Modifier.pressScale(interactionSource)
+                        .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
+                } else Modifier,
+            ),
+        shape = RoundedCornerShape(AppDimens.RadiusLg),
+        color = containerColor,
+    ) {
+        Box(Modifier.padding(contentPadding)) { content() }
+    }
+}
+
+/** Reusable list row: leading slot, title + optional subtitle, trailing slot. */
+@Composable
+fun ListRowCard(
+    title: String,
+    modifier: Modifier = Modifier,
+    subtitle: String? = null,
+    onClick: (() -> Unit)? = null,
+    leading: @Composable (() -> Unit)? = null,
+    trailing: @Composable (() -> Unit)? = null,
+) {
+    AppCard(modifier = modifier, onClick = onClick, contentPadding = AppDimens.SpaceLg) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (leading != null) {
+                leading()
+                Spacer(Modifier.width(AppDimens.SpaceMd))
+            }
+            Column(Modifier.weight(1f)) {
+                Text(title, fontSize = AppDimens.TextRowTitle, fontWeight = FontWeight.W600, color = MaterialTheme.colorScheme.onSurface)
+                if (!subtitle.isNullOrBlank()) {
+                    Text(subtitle, fontSize = AppDimens.TextCaption, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            if (trailing != null) trailing()
+        }
+    }
+}
+
+/** Round icon action with a label under it (profile/call actions). */
+@Composable
+fun ActionCircleButton(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    containerColor: Color = MaterialTheme.colorScheme.primaryContainer,
+    contentColor: Color = TabutColors.Blue,
+    size: Dp = 60.dp,
+) {
+    Column(modifier = modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(
+            Modifier.size(size).clip(CircleShape).background(containerColor).clickableScale(0.92f, onClick),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, label, Modifier.size(AppDimens.IconLg), tint = contentColor)
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(label, fontSize = AppDimens.TextMicro, fontWeight = FontWeight.W600, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+/**
+ * The app's one modal: a bottom sheet that slides up with a small
+ * rise, 28dp top corners and a drag handle. Every edit/confirm popup
+ * uses this instead of a centre dialog.
+ */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+fun TabutBottomSheet(
+    onDismiss: () -> Unit,
+    containerColor: Color = Color.Unspecified,
+    padded: Boolean = true,
+    content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
+) {
+    androidx.compose.material3.ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        // Fully expanded from the start: the half-expanded anchor left
+        // tall sheets (e.g. recovery words) with their bottom button
+        // clipped under the gesture bar.
+        sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = if (containerColor == Color.Unspecified) MaterialTheme.colorScheme.surface else containerColor,
+        shape = RoundedCornerShape(topStart = AppDimens.Radius2xl, topEnd = AppDimens.Radius2xl),
+        // Insets are handled by the content below, so the sheet itself
+        // must not consume them first.
+        contentWindowInsets = { androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0) },
+    ) {
+        Column(
+            Modifier.fillMaxWidth()
+                // Scrollable so a tall sheet (or one shrunk by the
+                // keyboard) can always reach its bottom button.
+                .verticalScroll(rememberScrollState())
+                .then(if (padded) Modifier.padding(horizontal = 20.dp) else Modifier)
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(bottom = if (padded) 24.dp else 0.dp)
+        ) {
+            content()
+        }
+    }
+}
+
+/** Title row inside a [TabutBottomSheet]. */
+@Composable
+fun SheetTitle(text: String) {
+    Text(
+        text,
+        fontSize = AppDimens.TextHeadline.scaled(),
+        fontWeight = FontWeight.W700,
+        color = MaterialTheme.colorScheme.onSurface,
+        modifier = Modifier.padding(bottom = 6.dp),
+    )
+}
+
+/**
+ * Small top toast: a rounded pill that slides down from the top of
+ * the screen and disappears by itself. Call [TabutToast.show] from
+ * anywhere; TabutRoot renders [TopToastHost] once.
+ */
+object TabutToast {
+    private val _message = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+    val message: kotlinx.coroutines.flow.StateFlow<String?> = _message
+    fun show(text: String) { _message.value = text }
+    fun clear() { _message.value = null }
+}
+
+@Composable
+fun TopToastHost() {
+    val text by TabutToast.message.collectAsState()
+    LaunchedEffect(text) {
+        if (text != null) {
+            kotlinx.coroutines.delay(2600)
+            TabutToast.clear()
+        }
+    }
+    Box(Modifier.fillMaxSize().statusBarsPadding().padding(top = 10.dp), contentAlignment = Alignment.TopCenter) {
+        AnimatedVisibility(
+            visible = text != null,
+            enter = slideInVertically { -it } + fadeIn(),
+            exit = slideOutVertically { -it } + fadeOut(),
+        ) {
+            Surface(
+                color = MaterialTheme.colorScheme.inverseSurface,
+                contentColor = MaterialTheme.colorScheme.inverseOnSurface,
+                shape = RoundedCornerShape(AppDimens.RadiusPill),
+                shadowElevation = 8.dp,
+                modifier = Modifier.padding(horizontal = 24.dp),
+            ) {
+                Text(
+                    text.orEmpty(),
+                    fontSize = AppDimens.TextBody.scaled(),
+                    fontWeight = FontWeight.W600,
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 11.dp),
+                    maxLines = 2,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * QR display modal: a bottom sheet that slides up from the bottom,
+ * with the QR, a label and Copy/Share actions.
+ */
+@Composable
+fun QrModal(
+    title: String,
+    qrContent: String,
+    label: String,
+    copyText: String,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val bitmap = remember(qrContent) { QrCodes.encode(qrContent) }
+    // Bottom sheet like every other modal — it slides up from the
+    // bottom instead of popping into the centre of the screen.
+    TabutBottomSheet(onDismiss = onDismiss) {
+        Text(title, fontSize = AppDimens.TextHeadline.scaled(), fontWeight = FontWeight.W700, modifier = Modifier.align(Alignment.CenterHorizontally))
+        Spacer(Modifier.height(16.dp))
+        if (bitmap != null) {
+            Image(bitmap.asImageBitmap(), "QR code", Modifier.align(Alignment.CenterHorizontally).size(screenWidthPercent(56f).coerceAtMost(240.dp)))
+        } else {
+            Text("Could not make the QR code.", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.align(Alignment.CenterHorizontally))
+        }
+        Spacer(Modifier.height(12.dp))
+        Text(label, fontWeight = FontWeight.W600, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.align(Alignment.CenterHorizontally))
+        Spacer(Modifier.height(18.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                shape = RoundedCornerShape(AppDimens.RadiusPill),
+                modifier = Modifier.weight(1f).clickableScale(0.97f) {
+                    val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                    clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Tabut", copyText))
+                    TabutToast.show("Copied")
+                },
+            ) {
+                Text("Copy link", fontWeight = FontWeight.W700, modifier = Modifier.padding(vertical = 13.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+            }
+            Surface(
+                color = TabutColors.Blue,
+                shape = RoundedCornerShape(AppDimens.RadiusPill),
+                modifier = Modifier.weight(1f).clickableScale(0.97f) {
+                    val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(android.content.Intent.EXTRA_TEXT, copyText)
+                    }
+                    context.startActivity(android.content.Intent.createChooser(intent, "Share"))
+                },
+            ) {
+                Text("Share…", color = Color.White, fontWeight = FontWeight.W700, modifier = Modifier.padding(vertical = 13.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+            }
+        }
+        TextButton(onClick = onDismiss, modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 8.dp)) { Text("Close") }
+    }
+}
+
+@Composable
+fun TabutLogo(
+    modifier: Modifier = Modifier,
+    size: Dp = 108.dp,
+    forceWhite: Boolean? = null,
+) {
+    val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val white = forceWhite ?: dark
+    Image(
+        painter = painterResource(if (white) R.drawable.app_logo_white else R.drawable.app_logo),
+        contentDescription = "Tabut",
+        modifier = modifier.size(size),
+        contentScale = ContentScale.Fit,
+    )
+}
+
+@Composable
+fun PillButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    loading: Boolean = false,
+) {
+    Button(
+        onClick = onClick,
+        enabled = enabled && !loading,
+        modifier = modifier.height(AppDimens.ButtonHeight.scaled()).pressScale(remember { MutableInteractionSource() }),
+        shape = RoundedCornerShape(AppDimens.RadiusPill),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = TabutColors.Blue,
+            contentColor = Color.White,
+            disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+            disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        ),
+        elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp, pressedElevation = 0.dp),
+    ) {
+        if (loading) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(22.dp),
+                color = Color.White,
+                strokeWidth = 2.dp,
+            )
+        } else {
+            Text(text, fontWeight = FontWeight.W700, fontSize = AppDimens.TextBodyLg)
+        }
+    }
+}
+
+/** Built-in illustration avatars (assets/avatars_png), picked
+ * deterministically so a person keeps the same picture everywhere —
+ * the pastel circles from the reference video. */
+fun builtInAvatarIndex(key: String, kind: String? = null): Int = when (kind) {
+    "note" -> 2 // house
+    "group" -> (abs((key.lowercase() + "#group").hashCode()) % 12) + 1
+    else -> (abs(key.lowercase().hashCode()) % 12) + 1
+}
+
+fun builtInAvatarAsset(index: Int): String =
+    "file:///android_asset/avatars_png/avatar_${index.toString().padStart(2, '0')}.png"
+
+@Composable
+fun BuiltInAvatar(index: Int, modifier: Modifier = Modifier, size: Dp = 52.dp) {
+    AsyncImage(
+        model = builtInAvatarAsset(index),
+        contentDescription = null,
+        modifier = modifier.size(size.scaled()).clip(CircleShape),
+        contentScale = ContentScale.Crop,
+    )
+}
+
+/** Avatar with the server photo when one exists, otherwise the
+ * built-in illustration. [online] adds the presence dot. */
+@Composable
+fun AvatarImage(
+    username: String,
+    name: String,
+    modifier: Modifier = Modifier,
+    size: Dp = 52.dp,
+    kind: String? = null,
+    online: Boolean? = null,
+) {
+    val api = remember { ApiClient() }
+    val scaledSize = size.scaled()
+    Box(modifier = modifier.size(scaledSize)) {
+        if (username.isBlank()) {
+            BuiltInAvatar(builtInAvatarIndex(name, kind), size = scaledSize)
+        } else {
+            SubcomposeAsyncImage(
+                model = api.avatarUrl(username),
+                contentDescription = name,
+                modifier = Modifier.size(scaledSize).clip(CircleShape),
+                contentScale = ContentScale.Crop,
+                loading = { BuiltInAvatar(builtInAvatarIndex(username, kind), size = scaledSize) },
+                error = { BuiltInAvatar(builtInAvatarIndex(username, kind), size = scaledSize) },
+            )
+        }
+        if (online != null) {
+            val dot = (scaledSize.value * 0.26f).dp.coerceIn(10.dp, 18.dp)
+            Box(
+                Modifier
+                    .align(Alignment.BottomEnd)
+                    .offset(x = (-1).dp, y = (-1).dp)
+                    .size(dot)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.surface)
+                    .padding(2.dp)
+                    .clip(CircleShape)
+                    .background(if (online) TabutColors.Online else TabutColors.PresenceGray),
+            )
+        }
+    }
+}
+
+@Composable
+fun TabutAvatar(
+    name: String,
+    modifier: Modifier = Modifier,
+    size: Dp = 52.dp,
+) {
+    BuiltInAvatar(builtInAvatarIndex(name), modifier = modifier, size = size)
+}
+
+/** Filled search pill from the video: light grey, no border. */
+@Composable
+fun SearchPill(
+    value: String,
+    onValueChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    placeholder: String = "Search chats and usernames",
+) {
+    Surface(
+        modifier = modifier.fillMaxWidth().height(AppDimens.SearchHeight.scaled()),
+        shape = RoundedCornerShape(AppDimens.RadiusPill),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+    ) {
+        Row(
+            Modifier.fillMaxSize().padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Outlined.Search, null, Modifier.size(AppDimens.IconMd), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
+                singleLine = true,
+                textStyle = TextStyle(color = MaterialTheme.colorScheme.onSurface, fontSize = AppDimens.TextBody),
+                decorationBox = { inner ->
+                    if (value.isEmpty()) {
+                        Text(placeholder, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = AppDimens.TextBody)
+                    }
+                    inner()
+                },
+            )
+            if (value.isNotEmpty()) {
+                IconButton(onClick = { onValueChange("") }, modifier = Modifier.size(32.dp)) {
+                    Icon(Icons.Outlined.Close, "Clear search", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+    }
+}
+
+/** Filter chip: selected = blue filled, unselected = white with hairline border. */
+@Composable
+fun FilterPill(label: String, selected: Boolean, onClick: () -> Unit) {
+    val container by animateColorAsState(
+        targetValue = if (selected) TabutColors.Blue else MaterialTheme.colorScheme.surface,
+        label = "filterPillColor",
+    )
+    Surface(
+        color = container,
+        shape = RoundedCornerShape(AppDimens.RadiusPill),
+        modifier = Modifier
+            .then(if (selected) Modifier else Modifier.border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(AppDimens.RadiusPill)))
+            .clickableScale(0.94f, onClick),
+    ) {
+        Text(
+            label,
+            color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface,
+            fontSize = AppDimens.TextBody,
+            fontWeight = if (selected) FontWeight.W700 else FontWeight.W500,
+            modifier = Modifier.padding(horizontal = 20.dp, vertical = 11.dp),
+        )
+    }
+}
+
+/** Grey all-caps section label (APPEARANCE / CHAT / DEVICES …). */
+@Composable
+fun SectionLabelCaps(text: String, modifier: Modifier = Modifier) {
+    Text(
+        text.uppercase(),
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        fontSize = 13.sp,
+        fontWeight = FontWeight.W700,
+        letterSpacing = 1.2.sp,
+        modifier = modifier.padding(start = 20.dp, top = 22.dp, bottom = 10.dp),
+    )
+}
+
+/** Blue section label (Pinned / Chats / Chat). */
+@Composable
+fun BlueSectionLabel(text: String, modifier: Modifier = Modifier) {
+    Text(
+        text,
+        color = TabutColors.Blue,
+        fontSize = AppDimens.TextBody,
+        fontWeight = FontWeight.W700,
+        modifier = modifier.padding(start = 16.dp, top = 14.dp, bottom = 4.dp),
+    )
+}
+
+@Composable
+fun IconTile(
+    icon: ImageVector,
+    modifier: Modifier = Modifier,
+    destructive: Boolean = false,
+    size: Dp = AppDimens.IconTileSize,
+) {
+    Box(
+        modifier = modifier
+            .size(size.scaled())
+            .clip(RoundedCornerShape(AppDimens.RadiusMd))
+            .background(if (destructive) TabutColors.DeleteTileLight else MaterialTheme.colorScheme.primaryContainer),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            icon,
+            null,
+            Modifier.size(AppDimens.IconMd.scaled()),
+            tint = if (destructive) TabutColors.DeleteRed else TabutColors.Blue,
+        )
+    }
+}
+
+@Composable
+fun TabutSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    Switch(
+        checked = checked,
+        onCheckedChange = onCheckedChange,
+        colors = SwitchDefaults.colors(
+            checkedThumbColor = Color.White,
+            checkedTrackColor = TabutColors.Blue,
+            checkedBorderColor = TabutColors.Blue,
+            uncheckedThumbColor = Color.White,
+            uncheckedTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+            uncheckedBorderColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+        ),
+    )
+}
+
+/** One settings/sheet row as its own light card, exactly like the video. */
+@Composable
+fun SettingRowCard(
+    icon: ImageVector,
+    title: String,
+    subtitle: String? = null,
+    destructive: Boolean = false,
+    external: Boolean = false,
+    showChevron: Boolean = true,
+    leading: (@Composable () -> Unit)? = null,
+    trailing: (@Composable () -> Unit)? = null,
+    onClick: () -> Unit,
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 5.dp).clickableScale(0.98f, onClick),
+        shape = RoundedCornerShape(AppDimens.RadiusLg),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+    ) {
+        Row(Modifier.padding(horizontal = 16.dp, vertical = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (leading != null) leading() else IconTile(icon, destructive = destructive)
+            Column(Modifier.weight(1f).padding(horizontal = 13.dp)) {
+                Text(
+                    title,
+                    color = if (destructive) TabutColors.DeleteRed else MaterialTheme.colorScheme.onSurface,
+                    fontSize = AppDimens.TextBodyLg,
+                    fontWeight = FontWeight.W600,
+                )
+                subtitle?.let {
+                    Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = AppDimens.TextCaption, modifier = Modifier.padding(top = 2.dp))
+                }
+            }
+            when {
+                trailing != null -> trailing()
+                showChevron -> Icon(
+                    if (external) Icons.Outlined.OpenInNew else Icons.Outlined.ChevronRight,
+                    null,
+                    Modifier.size(AppDimens.IconMd),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun EmptyIllustration(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    modifier: Modifier = Modifier,
+    buttonText: String? = null,
+    onButton: () -> Unit = {},
+) {
+    Column(
+        modifier = modifier.fillMaxWidth().padding(horizontal = 32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Icon(icon, null, Modifier.size(64.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f))
+        Text(title, fontSize = 18.sp, fontWeight = FontWeight.W700, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 14.dp))
+        Text(
+            subtitle,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontSize = 14.sp,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(top = 6.dp),
+        )
+        if (buttonText != null) {
+            Button(
+                onClick = onButton,
+                modifier = Modifier.padding(top = 18.dp).height(46.dp),
+                shape = RoundedCornerShape(23.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = TabutColors.Blue, contentColor = Color.White),
+                elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp, pressedElevation = 0.dp),
+            ) {
+                Text(buttonText, fontWeight = FontWeight.W700, fontSize = AppDimens.TextBody)
+            }
+        }
+    }
+}
+
+@Composable
+fun EmptyState(title: String, subtitle: String, modifier: Modifier = Modifier) {
+    Column(
+        modifier = modifier.fillMaxWidth().padding(32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Text(title, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
+        Text(
+            subtitle,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(top = 8.dp),
+        )
+    }
+}
+
+/** Centred system pill inside a chat ("Outgoing voice call • No answer"). */
+@Composable
+fun SystemPill(text: String) {
+    Box(Modifier.fillMaxWidth().padding(vertical = 3.dp), contentAlignment = Alignment.Center) {
+        Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f)) {
+            Text(
+                text,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 13.sp,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+            )
+        }
+    }
+}
+
+/** Four PIN boxes from the video (App lock / Black Hole set screens). */
+@Composable
+fun PinBoxes(pin: String, showPin: Boolean, modifier: Modifier = Modifier, length: Int = 4) {
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        repeat(length) { index ->
+            val filled = index < pin.length
+            val active = index == pin.length
+            Box(
+                Modifier
+                    .size(width = if (length > 4) 46.dp else 62.dp, height = 70.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainer)
+                    .border(
+                        width = if (active) 2.dp else 1.dp,
+                        color = animateColorAsState(
+                            targetValue = if (active) TabutColors.Blue else MaterialTheme.colorScheme.outlineVariant,
+                            label = "pinBoxBorder",
+                        ).value,
+                        shape = RoundedCornerShape(14.dp),
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                when {
+                    filled && showPin -> Text(pin[index].toString(), fontSize = 24.sp, fontWeight = FontWeight.W700)
+                    filled -> {
+                        val pop = remember(index) { androidx.compose.animation.core.Animatable(0f) }
+                        LaunchedEffect(index) {
+                            pop.animateTo(1f, spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium))
+                        }
+                        Box(
+                            Modifier.size(12.dp)
+                                .graphicsLayer { scaleX = pop.value; scaleY = pop.value }
+                                .clip(CircleShape).background(MaterialTheme.colorScheme.onSurface),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Full-screen PIN setup matching the video: pale-blue gradient,
+ * icon in a soft circle, NEW PIN + CONFIRM PIN boxes, Show PIN.
+ * Saves as soon as the confirmation matches.
+ */
+@Composable
+fun PinSetupContent(
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    onComplete: (String) -> Unit,
+    onCancel: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var pin by remember { mutableStateOf(TextFieldValue("")) }
+    var confirm by remember { mutableStateOf(TextFieldValue("")) }
+    var confirming by remember { mutableStateOf(false) }
+    var showPin by remember { mutableStateOf(false) }
+    var mismatch by remember { mutableStateOf(false) }
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+
+    val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val gradient = if (dark) {
+        Brush.verticalGradient(listOf(Color(0xFF12233A), MaterialTheme.colorScheme.background))
+    } else {
+        Brush.verticalGradient(listOf(Color(0xFFEAF4FF), Color.White))
+    }
+    Column(
+        modifier.fillMaxSize().background(gradient).padding(horizontal = 28.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Spacer(Modifier.height(56.dp))
+        Box(
+            Modifier.size(76.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primaryContainer),
+            contentAlignment = Alignment.Center,
+        ) { Icon(icon, null, Modifier.size(34.dp), tint = TabutColors.Blue) }
+        Text(title, fontSize = 22.sp, fontWeight = FontWeight.W800, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 20.dp))
+        Text(
+            subtitle,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontSize = 14.sp,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(top = 8.dp),
+        )
+        Spacer(Modifier.height(30.dp))
+        Text("NEW PIN", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, fontWeight = FontWeight.W700, letterSpacing = 1.sp, modifier = Modifier.fillMaxWidth())
+        Spacer(Modifier.height(10.dp))
+        Box(Modifier.clickable { runCatching { focus.requestFocus() } }) { PinBoxes(pin.text, showPin) }
+        Spacer(Modifier.height(22.dp))
+        Text("CONFIRM PIN", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, fontWeight = FontWeight.W700, letterSpacing = 1.sp, modifier = Modifier.fillMaxWidth())
+        Spacer(Modifier.height(10.dp))
+        Box(Modifier.clickable { runCatching { focus.requestFocus() } }) { PinBoxes(confirm.text, showPin) }
+        if (mismatch) {
+            Text("PINs do not match. Try again.", color = MaterialTheme.colorScheme.error, fontSize = 13.sp, modifier = Modifier.padding(top = 12.dp))
+        }
+        Row(
+            Modifier.padding(top = 18.dp).clip(RoundedCornerShape(16.dp)).clickable { showPin = !showPin }.padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(if (showPin) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Show PIN", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp, modifier = Modifier.padding(start = 6.dp))
+        }
+        // Hidden field that owns the keyboard.
+        BasicTextField(
+            value = if (confirming) confirm else pin,
+            onValueChange = { value ->
+                val digits = value.text.filter { it.isDigit() }.take(4)
+                val next = TextFieldValue(digits, selection = androidx.compose.ui.text.TextRange(digits.length))
+                if (!confirming) {
+                    pin = next
+                    mismatch = false
+                    if (digits.length == 4) confirming = true
+                } else {
+                    confirm = next
+                    if (digits.length == 4) {
+                        if (digits == pin.text) onComplete(digits)
+                        else {
+                            mismatch = true
+                            confirm = TextFieldValue("")
+                        }
+                    }
+                }
+            },
+            modifier = Modifier.size(1.dp).focusRequester(focus),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+            textStyle = TextStyle(color = Color.Transparent),
+            cursorBrush = Brush.verticalGradient(listOf(Color.Transparent, Color.Transparent)),
+        )
+        Spacer(Modifier.weight(1f))
+        Text(
+            "Type your PIN, then confirm it — it saves as soon as the confirmation matches.",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontSize = 13.sp,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(10.dp))
+        Button(
+            onClick = onCancel,
+            shape = RoundedCornerShape(23.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh, contentColor = MaterialTheme.colorScheme.onSurface),
+            elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp, pressedElevation = 0.dp),
+        ) { Text("Cancel", fontWeight = FontWeight.W700) }
+        Spacer(Modifier.height(28.dp))
+    }
+}
+
+/** Single-entry PIN unlock in the same visual language. */
+@Composable
+fun PinUnlockContent(
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    error: String?,
+    lockoutSeconds: Int,
+    onSubmit: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    length: Int = 4,
+    footer: (@Composable () -> Unit)? = null,
+) {
+    var pin by remember { mutableStateOf(TextFieldValue("")) }
+    var showPin by remember { mutableStateOf(false) }
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+    LaunchedEffect(error) { if (error != null) pin = TextFieldValue("") }
+
+    val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val gradient = if (dark) {
+        Brush.verticalGradient(listOf(Color(0xFF12233A), MaterialTheme.colorScheme.background))
+    } else {
+        Brush.verticalGradient(listOf(Color(0xFFEAF4FF), Color.White))
+    }
+    Column(
+        modifier.fillMaxSize().background(gradient).padding(horizontal = 28.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Spacer(Modifier.height(72.dp))
+        Box(
+            Modifier.size(76.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primaryContainer),
+            contentAlignment = Alignment.Center,
+        ) { Icon(icon, null, Modifier.size(34.dp), tint = TabutColors.Blue) }
+        Text(title, fontSize = 22.sp, fontWeight = FontWeight.W800, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 20.dp))
+        Text(subtitle, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 8.dp))
+        Spacer(Modifier.height(32.dp))
+        Box(Modifier.clickable { runCatching { focus.requestFocus() } }) { PinBoxes(pin.text, showPin, length = length) }
+        when {
+            lockoutSeconds > 0 -> Text("Try again in ${lockoutSeconds}s", color = MaterialTheme.colorScheme.error, fontSize = 14.sp, fontWeight = FontWeight.W600, modifier = Modifier.padding(top = 16.dp))
+            error != null -> Text(error, color = MaterialTheme.colorScheme.error, fontSize = 13.sp, modifier = Modifier.padding(top = 16.dp))
+        }
+        Row(
+            Modifier.padding(top = 18.dp).clip(RoundedCornerShape(16.dp)).clickable { showPin = !showPin }.padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(if (showPin) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Show PIN", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp, modifier = Modifier.padding(start = 6.dp))
+        }
+        BasicTextField(
+            value = pin,
+            onValueChange = { value ->
+                val digits = value.text.filter { it.isDigit() }.take(length)
+                pin = TextFieldValue(digits, selection = androidx.compose.ui.text.TextRange(digits.length))
+                if (digits.length == length && lockoutSeconds == 0) onSubmit(digits)
+            },
+            modifier = Modifier.size(1.dp).focusRequester(focus),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+            textStyle = TextStyle(color = Color.Transparent),
+            cursorBrush = Brush.verticalGradient(listOf(Color.Transparent, Color.Transparent)),
+            enabled = lockoutSeconds == 0,
+        )
+        Spacer(Modifier.weight(1f))
+        footer?.invoke()
+        Spacer(Modifier.height(28.dp))
+    }
+}
+
+fun normalizeMillis(timestamp: Long): Long =
+    if (timestamp in 1 until 10_000_000_000L) timestamp * 1000 else timestamp
+
+fun formatTime(timestamp: Long): String =
+    TIME_24H_FORMAT.format(Date(normalizeMillis(timestamp)))
+
+/** Chat-list time from the video: 0m, 4m, 6m, 1d, 5d. */
+// Cached formatters: creating SimpleDateFormat per row per
+// recomposition was measurable jank in long lists.
+private val TIME_24H_FORMAT = SimpleDateFormat("HH:mm", Locale.getDefault())
+private val TIME_12H_FORMAT = SimpleDateFormat("h:mm a", Locale.getDefault())
+private val DATE_FORMAT = SimpleDateFormat("dd/MM/yyyy", Locale.getDefault())
+
+fun formatChatTime(timestamp: Long): String {
+    if (timestamp <= 0L) return ""
+    val diff = System.currentTimeMillis() - normalizeMillis(timestamp)
+    val minutes = diff / 60_000
+    return when {
+        minutes < 1 -> "0m"
+        minutes < 60 -> "${minutes}m"
+        minutes < 60 * 24 -> "${minutes / 60}h"
+        minutes < 60 * 24 * 7 -> "${minutes / (60 * 24)}d"
+        else -> DATE_FORMAT.format(Date(normalizeMillis(timestamp)))
+    }
+}
+
+fun formatLastSeen(timestamp: Long?): String {
+    if (timestamp == null || timestamp <= 0L) return "Last seen recently"
+    val value = if (timestamp < 10_000_000_000L) timestamp * 1000 else timestamp
+    val time = TIME_12H_FORMAT.format(Date(value))
+    val cal = Calendar.getInstance()
+    val day = Calendar.getInstance().apply { timeInMillis = value }
+    val sameDay = cal.get(Calendar.YEAR) == day.get(Calendar.YEAR) && cal.get(Calendar.DAY_OF_YEAR) == day.get(Calendar.DAY_OF_YEAR)
+    cal.add(Calendar.DAY_OF_YEAR, -1)
+    val yesterday = cal.get(Calendar.YEAR) == day.get(Calendar.YEAR) && cal.get(Calendar.DAY_OF_YEAR) == day.get(Calendar.DAY_OF_YEAR)
+    return when {
+        sameDay -> "Last seen today, $time"
+        yesterday -> "Last seen yesterday, $time"
+        else -> "Last seen ${DATE_FORMAT.format(Date(value))}, $time"
+    }
+}
+
+private fun Color.luminance(): Float = (0.299f * red + 0.587f * green + 0.114f * blue)

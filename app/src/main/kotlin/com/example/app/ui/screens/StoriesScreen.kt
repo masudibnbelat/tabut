@@ -1,0 +1,625 @@
+package com.example.app.ui.screens
+
+import android.graphics.BitmapFactory
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.MenuBook
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.People
+import androidx.compose.material.icons.outlined.PlayCircle
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.TextFields
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.app.data.model.Contact
+import com.example.app.data.model.Session
+import com.example.app.data.remote.ApiClient
+import com.example.app.data.repository.ChatRepository
+import com.example.app.ui.components.AvatarImage
+import com.example.app.ui.components.EmptyIllustration
+import com.example.app.ui.components.SettingRowCard
+import com.example.app.ui.components.clickableScale
+import com.example.app.ui.theme.AppDimens
+import com.example.app.ui.theme.TabutColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+private data class Story(
+    val id: String, val author: String, val authorName: String, val hasAvatar: Boolean,
+    val kind: String, val text: String, val mediaUrl: String, val createdAt: Long,
+    val expiresAt: Long, val visibility: String, val viewCount: Int, val viewed: Boolean,
+) {
+    fun toJson() = JSONObject().put("id", id).put("author_username", author).put("author_display_name", authorName)
+        .put("author_has_avatar", hasAvatar).put("kind", kind).put("text", text).put("media_url", mediaUrl)
+        .put("created_at", createdAt / 1000).put("expires_at", expiresAt / 1000).put("visibility", visibility)
+        .put("view_count", viewCount).put("viewed_by_me", viewed)
+    companion object {
+        fun from(j: JSONObject) = Story(j.optString("id"), j.optString("author_username"), j.optString("author_display_name").ifBlank { j.optString("author_username") },
+            j.optBoolean("author_has_avatar"), j.optString("kind", "text"), j.optString("text"), j.optString("media_url"),
+            j.optLong("created_at") * 1000, j.optLong("expires_at") * 1000, j.optString("visibility", "friends"), j.optInt("view_count"), j.optBoolean("viewed_by_me"))
+    }
+}
+
+private fun audienceLabel(visibility: String) = if (visibility == "specific") "Specific contacts" else "Friends"
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun StoriesScreen(session: Session, api: ApiClient, repository: ChatRepository, onOpenChat: (Contact) -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var tab by remember { mutableIntStateOf(0) }
+    var stories by remember { mutableStateOf(listOf<Story>()) }
+    var loading by remember { mutableStateOf(true) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var createOpen by remember { mutableStateOf(false) }
+    var textEditorOpen by remember { mutableStateOf(false) }
+    var settingsOpen by remember { mutableStateOf(false) }
+    var viewing by remember { mutableStateOf<List<Story>?>(null) }
+    var viewIndex by remember { mutableIntStateOf(0) }
+    val prefs = remember { context.getSharedPreferences("tabut_stories", 0) }
+    val audiencePrefs = remember { context.getSharedPreferences("tabut_story_audience", 0) }
+    val contacts by repository.contacts().collectAsState(initial = emptyList())
+    val friends = contacts.filter { it.kind == "chat" && !it.hidden && it.username.isNotBlank() && !it.username.equals(session.username, true) }
+    val ownStories = stories.filter { it.author.equals(session.username, true) }
+    val otherStories = stories.filterNot { it.author.equals(session.username, true) }
+
+    fun visibilityFor(kind: String) = audiencePrefs.getString("vis_$kind", "friends") ?: "friends"
+    fun specificFor(kind: String) = audiencePrefs.getStringSet("spec_$kind", emptySet()) ?: emptySet()
+
+    suspend fun load() {
+        loading = true; error = null
+        runCatching { api.storyFeed(session.token) }.onSuccess { array ->
+            stories = (0 until array.length()).map { Story.from(array.getJSONObject(it)) }
+                .filter { it.id.isNotBlank() && it.expiresAt > System.currentTimeMillis() }
+            prefs.edit().putString("feed_cache", JSONArray(stories.map { it.toJson() }).toString()).apply()
+        }.onFailure {
+            error = it.message
+            val cached = runCatching { JSONArray(prefs.getString("feed_cache", "[]")) }.getOrNull()
+            if (cached != null) stories = (0 until cached.length()).map { Story.from(cached.getJSONObject(it)) }.filter { it.expiresAt > System.currentTimeMillis() }
+        }
+        loading = false
+    }
+    LaunchedEffect(Unit) { load() }
+
+    fun post(kind: String, text: String, mediaId: String?) {
+        scope.launch {
+            val visibility = visibilityFor(kind)
+            val visibleTo = if (visibility == "specific") specificFor(kind).toList() else friends.map { it.username }
+            runCatching { api.createStory(session.token, kind, text, visibility, visibleTo, mediaId) }
+                .onSuccess { load() }
+                .onFailure { error = it.message }
+        }
+    }
+
+    var pendingMediaKind by remember { mutableStateOf("photo") }
+    var mediaBusy by remember { mutableStateOf(false) }
+    val pickMedia = rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) scope.launch {
+            mediaBusy = true
+            runCatching {
+                val bytes = withContext(Dispatchers.IO) { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("Could not read media") }
+                api.uploadMedia(session.token, if (pendingMediaKind == "photo") "image" else "video", bytes)
+            }.onSuccess { mediaId -> post(pendingMediaKind, "", mediaId) }
+                .onFailure { error = it.message }
+            mediaBusy = false
+        }
+    }
+
+    Scaffold { padding ->
+        Column(Modifier.fillMaxSize().padding(padding)) {
+            Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 8.dp, top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Story", fontSize = 24.sp, fontWeight = FontWeight.W800, modifier = Modifier.weight(1f))
+                // Three-dot opens the settings sheet directly — no
+                // intermediate dropdown menu.
+                IconButton({ settingsOpen = true }) { Icon(Icons.Outlined.MoreVert, "Story settings", Modifier.size(24.dp)) }
+            }
+            StoryTabs(tab) { tab = it }
+            if (mediaBusy) LinearProgressIndicator(Modifier.fillMaxWidth(), color = TabutColors.Blue)
+            if (tab == 0) Box(Modifier.fillMaxSize()) {
+                when {
+                    loading && stories.isEmpty() -> CircularProgressIndicator(Modifier.align(Alignment.Center))
+                    stories.isEmpty() -> EmptyIllustration(
+                        icon = Icons.Outlined.MenuBook,
+                        title = "No stories yet",
+                        subtitle = "Tap Add to story to post the first one.",
+                        buttonText = "+  Add to story",
+                        onButton = { createOpen = true },
+                        modifier = Modifier.align(Alignment.Center),
+                    )
+                    else -> LazyVerticalGrid(
+                        GridCells.Fixed(3),
+                        contentPadding = PaddingValues(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        item { AddStoryTile { createOpen = true } }
+                        items(ownStories, key = { "own-${it.id}" }) { story ->
+                            Box(Modifier.animateItem()) { StoryTile(story, api, session.token, context, true) { viewing = ownStories; viewIndex = ownStories.indexOf(story) } }
+                        }
+                        items(otherStories, key = { it.id }) { story ->
+                            Box(Modifier.animateItem()) { StoryTile(story, api, session.token, context, false) { viewing = otherStories; viewIndex = otherStories.indexOf(story) } }
+                        }
+                    }
+                }
+                error?.let { msg ->
+                    Surface(Modifier.align(Alignment.BottomCenter).padding(12.dp), color = MaterialTheme.colorScheme.errorContainer, shape = RoundedCornerShape(12.dp)) {
+                        Text(msg, Modifier.padding(12.dp), color = MaterialTheme.colorScheme.onErrorContainer)
+                    }
+                }
+            } else BuddiesTab(friends, onOpenChat)
+        }
+    }
+
+    if (createOpen) {
+        com.example.app.ui.components.TabutBottomSheet(onDismiss = { createOpen = false }, padded = false) {
+            Column(Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
+                Text("Add to story", fontSize = 20.sp, fontWeight = FontWeight.W700, modifier = Modifier.padding(horizontal = 20.dp))
+                Text("Choose what to post.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp, modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp))
+                Spacer(Modifier.height(8.dp))
+                SettingRowCard(Icons.Outlined.TextFields, "Text story", "Who can see it: ${audienceLabel(visibilityFor("text"))}") {
+                    createOpen = false
+                    textEditorOpen = true
+                }
+                SettingRowCard(Icons.Outlined.Image, "Photo story", "Who can see it: ${audienceLabel(visibilityFor("photo"))}") {
+                    createOpen = false
+                    pendingMediaKind = "photo"
+                    pickMedia.launch("image/*")
+                }
+                SettingRowCard(Icons.Outlined.PlayCircle, "Video story", "Who can see it: ${audienceLabel(visibilityFor("video"))}") {
+                    createOpen = false
+                    pendingMediaKind = "video"
+                    pickMedia.launch("video/*")
+                }
+            }
+        }
+    }
+
+    if (textEditorOpen) {
+        TextStorySheet(
+            onDismiss = { textEditorOpen = false },
+            onPost = { text -> textEditorOpen = false; post("text", text, null) },
+        )
+    }
+
+    if (settingsOpen) {
+        StorySettingsSheet(friends, audiencePrefs, onDismiss = { settingsOpen = false })
+    }
+
+    viewing?.let { list ->
+        if (list.isNotEmpty()) StoryViewer(list, viewIndex, session, api, context, onIndex = { viewIndex = it }, onClose = { viewing = null; scope.launch { load() } })
+    }
+}
+
+@Composable
+private fun StoryTabs(selected: Int, onSelect: (Int) -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(top = 6.dp)) {
+        Row(Modifier.fillMaxWidth()) {
+            listOf("Story", "Buddies").forEachIndexed { index, label ->
+                Column(
+                    Modifier.weight(1f).clickable { onSelect(index) }.padding(top = 8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        label,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.W600,
+                        color = if (selected == index) TabutColors.Blue else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Box(
+                        Modifier
+                            .width(56.dp)
+                            .height(3.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(if (selected == index) TabutColors.Blue else Color.Transparent),
+                    )
+                }
+            }
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
+    }
+}
+
+@Composable private fun AddStoryTile(onClick: () -> Unit) {
+    Column {
+        Box(
+            Modifier.fillMaxWidth().aspectRatio(0.78f).clip(RoundedCornerShape(18.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh).clickable(onClick = onClick),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(Modifier.size(44.dp).clip(CircleShape).background(TabutColors.Blue), contentAlignment = Alignment.Center) {
+                Icon(Icons.Outlined.Add, null, Modifier.size(24.dp), tint = Color.White)
+            }
+        }
+        Text("Add to story", maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 12.sp, fontWeight = FontWeight.W600, modifier = Modifier.padding(top = 5.dp))
+    }
+}
+
+@Composable private fun StoryTile(story: Story, api: ApiClient, token: String, context: android.content.Context, mine: Boolean, onClick: () -> Unit) {
+    var image by remember(story.id) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    LaunchedEffect(story.id, story.kind) {
+        if (story.kind != "text") {
+            val file = File(context.cacheDir, "story_${story.id}.jpg")
+            if (file.exists()) image = BitmapFactory.decodeFile(file.absolutePath)
+            else runCatching {
+                val path = if (story.kind == "video") "/stories/${story.id}/thumb" else story.mediaUrl
+                val bytes = api.authenticatedBytes(token, path)
+                file.writeBytes(bytes); image = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            }
+        }
+    }
+    Column {
+        Box(
+            Modifier.fillMaxWidth().aspectRatio(0.78f).clip(RoundedCornerShape(18.dp)).background(
+                if (story.kind == "text") Brush.linearGradient(listOf(Color(0xFF315C9B), Color(0xFF18335E))) else Brush.linearGradient(listOf(Color.DarkGray, Color(0xFF182230)))
+            ).clickable(onClick = onClick),
+            contentAlignment = Alignment.Center,
+        ) {
+            image?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+            if (story.kind == "text") Text(story.text, color = Color.White, fontSize = 13.sp, maxLines = 6, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(8.dp), lineHeight = 17.sp)
+            if (story.kind == "video") Icon(Icons.Outlined.PlayCircle, null, Modifier.size(30.dp), tint = Color.White)
+            if (mine || story.viewed) Box(Modifier.align(Alignment.BottomEnd).padding(5.dp).size(19.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f)), contentAlignment = Alignment.Center) {
+                Icon(if (mine) Icons.Outlined.Visibility else Icons.Outlined.Check, null, Modifier.size(12.dp), tint = Color.White)
+            }
+        }
+        Text(if (mine) "Your story" else story.authorName.ifBlank { story.author }, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 12.sp, fontWeight = FontWeight.W600, modifier = Modifier.padding(top = 5.dp))
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun TextStorySheet(onDismiss: () -> Unit, onPost: (String) -> Unit) {
+    var text by remember { mutableStateOf("") }
+    com.example.app.ui.components.TabutBottomSheet(onDismiss = onDismiss, containerColor = TabutColors.Blue, padded = false) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(top = 18.dp, bottom = 26.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Text story", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.W700, modifier = Modifier.weight(1f))
+                Text("${text.length} / 200", color = Color.White.copy(alpha = 0.85f), fontSize = 13.sp)
+            }
+            Surface(
+                Modifier.fillMaxWidth().padding(top = 14.dp).heightIn(min = 130.dp),
+                shape = RoundedCornerShape(16.dp),
+                color = Color.White,
+            ) {
+                BasicTextField(
+                    value = text,
+                    onValueChange = { text = it.take(200) },
+                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                    textStyle = TextStyle(color = TabutColors.TextDark, fontSize = 16.sp),
+                    decorationBox = { inner ->
+                        if (text.isEmpty()) Text("Write your story…", color = TabutColors.SecondaryLight, fontSize = 16.sp)
+                        inner()
+                    },
+                )
+            }
+            Row(Modifier.fillMaxWidth().padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Button(
+                    onClick = onDismiss,
+                    modifier = Modifier.weight(1f).height(50.dp),
+                    shape = RoundedCornerShape(25.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color.Transparent, contentColor = Color.White),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.7f)),
+                    elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp, pressedElevation = 0.dp),
+                ) { Text("Cancel", fontWeight = FontWeight.W700) }
+                Button(
+                    onClick = { if (text.isNotBlank()) onPost(text.trim()) },
+                    enabled = text.isNotBlank(),
+                    modifier = Modifier.weight(1f).height(50.dp),
+                    shape = RoundedCornerShape(25.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = TabutColors.Blue, disabledContainerColor = Color.White.copy(alpha = 0.5f), disabledContentColor = TabutColors.Blue),
+                    elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp, pressedElevation = 0.dp),
+                ) { Text("Post story", fontWeight = FontWeight.W700) }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun StorySettingsSheet(friends: List<Contact>, prefs: android.content.SharedPreferences, onDismiss: () -> Unit) {
+    var audienceFor by remember { mutableStateOf<String?>(null) }
+    var refresh by remember { mutableIntStateOf(0) }
+    fun vis(kind: String): String {
+        @Suppress("UNUSED_EXPRESSION") refresh
+        return prefs.getString("vis_$kind", "friends") ?: "friends"
+    }
+    com.example.app.ui.components.TabutBottomSheet(onDismiss = onDismiss, padded = false) {
+        Column(Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
+            Text("Story settings", fontSize = 20.sp, fontWeight = FontWeight.W700, modifier = Modifier.padding(horizontal = 20.dp))
+            Text(
+                "Set who can see each kind of story once — Add to story will use this and stop asking every time.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 14.sp,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+            )
+            Spacer(Modifier.height(8.dp))
+            SettingRowCard(Icons.Outlined.TextFields, "Text story", "Who can see it: ${audienceLabel(vis("text"))}") { audienceFor = "text" }
+            SettingRowCard(Icons.Outlined.Image, "Photo story", "Who can see it: ${audienceLabel(vis("photo"))}") { audienceFor = "photo" }
+            SettingRowCard(Icons.Outlined.PlayCircle, "Video story", "Who can see it: ${audienceLabel(vis("video"))}") { audienceFor = "video" }
+        }
+    }
+    audienceFor?.let { kind ->
+        AudienceSheet(
+            kind = kind,
+            friends = friends,
+            prefs = prefs,
+            onDismiss = { audienceFor = null; refresh++ },
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AudienceSheet(kind: String, friends: List<Contact>, prefs: android.content.SharedPreferences, onDismiss: () -> Unit) {
+    var visibility by remember { mutableStateOf(prefs.getString("vis_$kind", "friends") ?: "friends") }
+    var selected by remember { mutableStateOf(prefs.getStringSet("spec_$kind", emptySet()) ?: emptySet()) }
+    var pickContacts by remember { mutableStateOf(false) }
+    com.example.app.ui.components.TabutBottomSheet(onDismiss = onDismiss, padded = false) {
+        Column(Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
+            Text("Who can see it?", fontSize = 20.sp, fontWeight = FontWeight.W700, modifier = Modifier.padding(horizontal = 20.dp))
+            Text("Choose the audience for ${kind} stories.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp, modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp))
+            Spacer(Modifier.height(8.dp))
+            AudienceOption("Friends", "Only your friends can see it", visibility == "friends") {
+                visibility = "friends"
+                prefs.edit().putString("vis_$kind", "friends").apply()
+            }
+            AudienceOption("Specific contacts", "Only the contacts you choose", visibility == "specific") {
+                visibility = "specific"
+                prefs.edit().putString("vis_$kind", "specific").apply()
+                pickContacts = true
+            }
+            if (visibility == "specific") {
+                TextButton({ pickContacts = true }, modifier = Modifier.padding(horizontal = 12.dp)) {
+                    Text("Choose contacts (${selected.size})", color = TabutColors.Blue, fontWeight = FontWeight.W700)
+                }
+            }
+        }
+    }
+    if (pickContacts) {
+        com.example.app.ui.components.TabutBottomSheet(onDismiss = { pickContacts = false }) {
+            com.example.app.ui.components.SheetTitle("Specific contacts")
+            LazyColumn(Modifier.heightIn(max = 350.dp)) {
+                items(friends) { friend ->
+                    Row(
+                        Modifier.fillMaxWidth().clickable {
+                            selected = if (friend.username in selected) selected - friend.username else selected + friend.username
+                            prefs.edit().putStringSet("spec_$kind", selected).apply()
+                        }.padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(friend.username in selected, { checked ->
+                            selected = if (checked) selected + friend.username else selected - friend.username
+                            prefs.edit().putStringSet("spec_$kind", selected).apply()
+                        })
+                        AvatarImage(friend.username, friend.name.ifBlank { friend.username }, size = 36.dp)
+                        Text(friend.name.ifBlank { friend.username }, modifier = Modifier.padding(start = 10.dp))
+                    }
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+            com.example.app.ui.components.PillButton("Done", { pickContacts = false }, Modifier.fillMaxWidth())
+        }
+    }
+}
+
+@Composable
+private fun AudienceOption(title: String, subtitle: String, selected: Boolean, onClick: () -> Unit) {
+    Surface(
+        color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp).clickableScale(0.98f, onClick = onClick),
+    ) {
+        Row(Modifier.padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(title, fontWeight = FontWeight.W600, fontSize = 16.sp)
+                Text(subtitle, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+            }
+            if (selected) Icon(Icons.Outlined.CheckCircle, null, tint = TabutColors.Blue, modifier = Modifier.size(24.dp))
+        }
+    }
+}
+
+@Composable
+private fun StoryViewer(stories: List<Story>, index: Int, session: Session, api: ApiClient, context: android.content.Context, onIndex: (Int) -> Unit, onClose: () -> Unit) {
+    val story = stories[index.coerceIn(0, stories.lastIndex)]
+    var bitmap by remember(story.id) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var videoFile by remember(story.id) { mutableStateOf<File?>(null) }
+    var mediaError by remember(story.id) { mutableStateOf<String?>(null) }
+    var viewersOpen by remember { mutableStateOf(false) }
+    var viewers by remember { mutableStateOf<JSONArray?>(null) }
+    var deleteConfirm by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(story.id) {
+        if (story.kind == "video") {
+            val file = File(context.cacheDir, "story_${story.id}.mp4")
+            if (!file.exists()) runCatching { file.writeBytes(api.authenticatedBytes(session.token, story.mediaUrl)) }.onFailure { mediaError = it.message }
+            if (file.exists()) videoFile = file
+        } else if (story.kind != "text") {
+            val file = File(context.cacheDir, "story_${story.id}.jpg")
+            if (file.exists()) bitmap = BitmapFactory.decodeFile(file.absolutePath)
+            else runCatching { api.authenticatedBytes(session.token, story.mediaUrl) }.onSuccess { file.writeBytes(it); bitmap = BitmapFactory.decodeByteArray(it, 0, it.size) }.onFailure { mediaError = it.message }
+        }
+        if (!story.author.equals(session.username, true) && !story.viewed) runCatching { api.viewStory(session.token, story.id) }
+    }
+    Surface(Modifier.fillMaxSize(), color = Color(0xFF10151F)) {
+        Box(Modifier.fillMaxSize().clickable { if (index < stories.lastIndex) onIndex(index + 1) }) {
+            bitmap?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
+            videoFile?.let { file ->
+                androidx.compose.ui.viewinterop.AndroidView(
+                    factory = { ctx -> android.widget.VideoView(ctx).apply { setVideoPath(file.absolutePath); setOnPreparedListener { it.isLooping = true; it.start() } } },
+                    modifier = Modifier.fillMaxSize(),
+                    onRelease = { it.stopPlayback() },
+                )
+            }
+            if (story.kind == "text") Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(TabutColors.Blue, Color(0xFF0059B8)))), contentAlignment = Alignment.Center) {
+                Text(story.text, color = Color.White, fontSize = 24.sp, modifier = Modifier.padding(28.dp), lineHeight = 32.sp)
+            }
+            Column(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.65f), Color.Transparent, Color.Black.copy(alpha = 0.5f)))).statusBarsPadding().padding(top = 10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClose) { Icon(Icons.Outlined.Close, "Close", tint = Color.White) }
+                    AvatarImage(story.author, story.authorName, size = 38.dp)
+                    Column(Modifier.weight(1f).padding(start = 10.dp)) {
+                        Text(story.authorName, color = Color.White, fontWeight = FontWeight.Bold)
+                        Text(SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(story.createdAt)), color = Color.White.copy(alpha = 0.75f), style = MaterialTheme.typography.labelSmall)
+                    }
+                    if (story.author.equals(session.username, true)) {
+                        IconButton({ viewersOpen = true; scope.launch { viewers = runCatching { api.storyViewers(session.token, story.id) }.getOrNull() } }) { Icon(Icons.Outlined.Visibility, "Viewers", tint = Color.White) }
+                        IconButton({ deleteConfirm = true }) { Icon(Icons.Outlined.Delete, "Delete story", tint = Color.White) }
+                    }
+                }
+                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    stories.forEachIndexed { i, _ ->
+                        Box(
+                            Modifier.weight(1f).height(3.dp).clip(RoundedCornerShape(2.dp))
+                                .background(if (i <= index) Color.White else Color.White.copy(alpha = 0.35f))
+                        )
+                    }
+                }
+                Spacer(Modifier.weight(1f))
+                if (mediaError != null) Text(mediaError!!, color = Color.White, modifier = Modifier.padding(20.dp))
+                Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.Center) {
+                    if (index > 0) TextButton({ onIndex(index - 1) }) { Text("Previous", color = Color.White) }
+                    if (index < stories.lastIndex) TextButton({ onIndex(index + 1) }) { Text("Next", color = Color.White) }
+                }
+            }
+        }
+    }
+    if (viewersOpen) {
+        com.example.app.ui.components.TabutBottomSheet(onDismiss = { viewersOpen = false }) {
+            com.example.app.ui.components.SheetTitle("${story.viewCount} views")
+            LazyColumn(Modifier.heightIn(max = 350.dp)) {
+                val list = viewers
+                if (list == null || list.length() == 0) item { Text("No views yet.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                else items(list.length()) { i ->
+                    val j = list.getJSONObject(i)
+                    Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        AvatarImage(j.optString("username"), j.optString("display_name").ifBlank { j.optString("username") }, size = 36.dp)
+                        Column(Modifier.padding(start = 10.dp)) { Text(j.optString("display_name").ifBlank { j.optString("username") }); Text("@${j.optString("username")}", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    }
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+            com.example.app.ui.components.PillButton("Close", { viewersOpen = false }, Modifier.fillMaxWidth())
+        }
+    }
+    if (deleteConfirm) {
+        com.example.app.ui.components.TabutBottomSheet(onDismiss = { deleteConfirm = false }) {
+            com.example.app.ui.components.SheetTitle("Delete story?")
+            Text("This story will be removed for everyone.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.height(18.dp))
+            Surface(
+                color = MaterialTheme.colorScheme.error,
+                shape = RoundedCornerShape(com.example.app.ui.theme.AppDimens.RadiusPill),
+                modifier = Modifier.fillMaxWidth().clickableScale(0.97f) {
+                    scope.launch { runCatching { api.deleteStory(session.token, story.id) }; deleteConfirm = false; onClose() }
+                },
+            ) {
+                Text("Delete", color = Color.White, fontWeight = FontWeight.W700, modifier = Modifier.padding(vertical = 15.dp), textAlign = TextAlign.Center)
+            }
+            TextButton(onClick = { deleteConfirm = false }, modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 6.dp)) { Text("Cancel") }
+        }
+    }
+}
+
+@Composable private fun BuddiesTab(friends: List<Contact>, onOpenChat: (Contact) -> Unit) {
+    if (friends.isEmpty()) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            EmptyIllustration(
+                icon = Icons.Outlined.People,
+                title = "No buddies yet",
+                subtitle = "Friends you accept appear here. Accept a friend request, or send one and wait for them to accept.",
+            )
+        }
+    } else LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 6.dp)) {
+        items(friends.sortedBy { it.name.lowercase() }, key = { it.chatId }) { friend ->
+            Row(
+                Modifier.fillMaxWidth().clickable { onOpenChat(friend) }.padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                AvatarImage(friend.username, friend.name.ifBlank { friend.username }, size = 52.dp)
+                Column(Modifier.weight(1f).padding(start = 13.dp)) {
+                    Text(friend.name.ifBlank { friend.username }, fontSize = 17.sp, fontWeight = FontWeight.W600)
+                    Text("@${friend.username}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
+                }
+            }
+        }
+    }
+}

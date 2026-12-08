@@ -1,0 +1,444 @@
+package com.example.app.ui.screens
+
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.rounded.Bluetooth
+import androidx.compose.material.icons.rounded.CallEnd
+import androidx.compose.material.icons.rounded.Cameraswitch
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Headset
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.MicOff
+import androidx.compose.material.icons.rounded.Phone
+import androidx.compose.material.icons.rounded.PhoneInTalk
+import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material.icons.rounded.VideocamOff
+import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
+import com.example.app.call.AudioRoute
+import com.example.app.call.CallPhase
+import com.example.app.call.CallState
+import com.example.app.call.LiveKitCallManager
+import com.example.app.ui.components.AvatarImage
+import com.example.app.ui.components.clickableScale
+import com.example.app.ui.theme.TabutColors
+import io.livekit.android.renderer.SurfaceViewRenderer
+import io.livekit.android.room.track.VideoTrack
+import livekit.org.webrtc.EglBase
+import livekit.org.webrtc.RendererCommon
+import livekit.org.webrtc.VideoSink
+
+private val CallControlBg = Color(0xFF2C2C2E)
+private val CallControlBgVideo = Color(0xFF2C2C2E)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun CallScreen(state: CallState, manager: LiveKitCallManager, onMinimize: () -> Unit = {}, pipMode: Boolean = false, showTimer: Boolean = true) {
+    val context = LocalContext.current
+    val incoming = state.phase == CallPhase.INCOMING
+    var audioSheetOpen by remember { mutableStateOf(false) }
+    val requestPermissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted ->
+        if (granted.values.all { it }) {
+            if (incoming) manager.accept() else manager.hangUp()
+        }
+    }
+    fun withPermissions(action: () -> Unit) {
+        val needed = mutableListOf(Manifest.permission.RECORD_AUDIO)
+        if (state.video) needed += Manifest.permission.CAMERA
+        val missing = needed.filter { ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED }
+        if (missing.isEmpty()) action() else requestPermissions.launch(missing.toTypedArray())
+    }
+
+    // Back leaves the call screen but keeps the call running in
+    // the background (mini bar + foreground service). Only the
+    // End button or the notification ends the call.
+    androidx.activity.compose.BackHandler { if (incoming) manager.decline() else onMinimize() }
+    // The call screen is black; keep the status-bar clock and icons
+    // white so they stay visible, and restore the app theme after.
+    DisposableEffect(Unit) {
+        val window = (context as? android.app.Activity)?.window
+        val controller = window?.let { androidx.core.view.WindowCompat.getInsetsController(it, it.decorView) }
+        val previousLightStatus = controller?.isAppearanceLightStatusBars
+        val previousLightNav = controller?.isAppearanceLightNavigationBars
+        controller?.isAppearanceLightStatusBars = false
+        controller?.isAppearanceLightNavigationBars = false
+        onDispose {
+            if (previousLightStatus != null) controller?.isAppearanceLightStatusBars = previousLightStatus
+            if (previousLightNav != null) controller?.isAppearanceLightNavigationBars = previousLightNav
+        }
+    }
+    Box(Modifier.fillMaxSize().background(Color.Black)) {
+        if (pipMode) {
+            // Picture-in-picture window: video only, no controls.
+            when {
+                state.remoteVideo != null -> LiveKitVideo(state.remoteVideo!!, manager, Modifier.fillMaxSize(), mirror = false)
+                state.localVideo != null && state.cameraOn -> LiveKitVideo(state.localVideo!!, manager, Modifier.fillMaxSize(), mirror = true)
+                else -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    AvatarImage(state.peer, state.peerName, size = 72.dp)
+                }
+            }
+            return@Box
+        }
+        if (state.phase == CallPhase.ENDED) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text(state.error.ifBlank { "Call ended" }, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.W600)
+            }
+            return@Box
+        }
+        val showVideo = state.video && !incoming
+        if (showVideo) {
+            // Video call: the peer fills the screen once they join; until
+            // then our own camera fills it, so a video call always looks
+            // like one. Avatar only while the camera is still starting.
+            when {
+                state.remoteVideo != null -> LiveKitVideo(state.remoteVideo!!, manager, Modifier.fillMaxSize(), mirror = false)
+                state.localVideo != null && state.cameraOn -> LiveKitVideo(state.localVideo!!, manager, Modifier.fillMaxSize(), mirror = true)
+                else -> Box(
+                    Modifier.fillMaxSize().statusBarsPadding().padding(top = 120.dp),
+                    contentAlignment = Alignment.TopCenter,
+                ) {
+                    Box(
+                        Modifier.size(148.dp).clip(CircleShape).background(Color.White),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        AvatarImage(state.peer, state.peerName, size = 148.dp)
+                    }
+                }
+            }
+            if (state.remoteVideo != null && state.localVideo != null && state.cameraOn) {
+                Box(
+                    Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(top = 64.dp, end = 14.dp).size(104.dp, 150.dp)
+                        .clip(RoundedCornerShape(14.dp)).background(Color.DarkGray),
+                ) {
+                    LiveKitVideo(state.localVideo!!, manager, Modifier.fillMaxSize(), mirror = true)
+                }
+            }
+            Column(
+                Modifier.align(Alignment.TopCenter).fillMaxWidth().statusBarsPadding().padding(top = 18.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(state.peerName, color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.W700)
+                CallStatusText(state, showTimer)
+                if (state.e2ee) E2eeBadge()
+            }
+        } else {
+            Column(
+                Modifier.fillMaxSize().statusBarsPadding().padding(top = 72.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    if (state.phase in listOf(CallPhase.DIALING, CallPhase.CONNECTING, CallPhase.INCOMING)) {
+                        val pulse = rememberInfiniteTransition(label = "ringPulse")
+                        val ringScale by pulse.animateFloat(
+                            initialValue = 1f, targetValue = 1.45f,
+                            animationSpec = infiniteRepeatable(tween(1400), RepeatMode.Restart),
+                            label = "ringScale",
+                        )
+                        val ringAlpha by pulse.animateFloat(
+                            initialValue = 0.45f, targetValue = 0f,
+                            animationSpec = infiniteRepeatable(tween(1400), RepeatMode.Restart),
+                            label = "ringAlpha",
+                        )
+                        Box(
+                            Modifier.size(148.dp)
+                                .graphicsLayer { scaleX = ringScale; scaleY = ringScale }
+                                .clip(CircleShape)
+                                .border(2.dp, TabutColors.Blue.copy(alpha = ringAlpha), CircleShape),
+                        )
+                    }
+                    Box(
+                        Modifier.size(148.dp).clip(CircleShape).background(Color.White),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        AvatarImage(state.peer, state.peerName, size = 148.dp)
+                    }
+                }
+                Text(state.peerName, color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.W700, modifier = Modifier.padding(top = 22.dp))
+                if (incoming) StatusPill("Incoming ${if (state.video) "video" else "voice"} call") else CallStatusText(state, showTimer)
+                if (state.e2ee && !incoming) E2eeBadge()
+            }
+        }
+
+        if (!incoming) {
+            Box(
+                Modifier.align(Alignment.TopStart).statusBarsPadding().padding(top = 10.dp, start = 14.dp)
+                    .size(40.dp).clip(CircleShape).background(CallControlBg)
+                    .clickableScale(0.9f) { onMinimize() },
+                contentAlignment = Alignment.Center,
+            ) { Icon(Icons.Rounded.KeyboardArrowDown, "Minimize call", Modifier.size(24.dp), tint = Color.White) }
+        }
+
+        // Controls always sit at the bottom of the screen. (They were
+        // wrapped in AnimatedVisibility before, which swallowed the
+        // Box alignment and left them stuck at the top.)
+        when {
+            incoming -> Row(
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(bottom = 36.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+            ) {
+                CallRoundButton(Icons.Rounded.CallEnd, "Decline", TabutColors.CallRed, 68.dp) { manager.decline() }
+                CallRoundButton(Icons.Rounded.Phone, "Answer", TabutColors.RecordGreen, 68.dp) { withPermissions { manager.accept() } }
+            }
+            showVideo -> Row(
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(bottom = 30.dp, start = 10.dp, end = 10.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.Bottom,
+            ) {
+                CallRoundButton(if (state.muted) Icons.Rounded.MicOff else Icons.Rounded.Mic, "Mute", CallControlBgVideo, 56.dp) { manager.toggleMute() }
+                CallRoundButton(if (state.cameraOn) Icons.Rounded.Videocam else Icons.Rounded.VideocamOff, "Video", CallControlBgVideo, 56.dp) { manager.toggleCamera() }
+                CallRoundButton(Icons.Rounded.CallEnd, "End", TabutColors.CallRed, 64.dp) { manager.hangUp() }
+                CallRoundButton(Icons.Rounded.Cameraswitch, "Switch", CallControlBgVideo, 56.dp) { manager.switchCamera() }
+                CallRoundButton(routeIcon(state.audioRoute), routeLabel(state.audioRoute), CallControlBgVideo, 56.dp) { audioSheetOpen = true }
+            }
+            else -> Row(
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(bottom = 36.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.Bottom,
+            ) {
+                CallRoundButton(if (state.muted) Icons.Rounded.MicOff else Icons.Rounded.Mic, "Mute", CallControlBg, 64.dp) { manager.toggleMute() }
+                CallRoundButton(Icons.Rounded.CallEnd, "End", TabutColors.CallRed, 72.dp) { manager.hangUp() }
+                CallRoundButton(routeIcon(state.audioRoute), routeLabel(state.audioRoute), CallControlBg, 64.dp) { audioSheetOpen = true }
+            }
+        }
+    }
+
+    if (audioSheetOpen && !pipMode) {
+        ModalBottomSheet(
+            onDismissRequest = { audioSheetOpen = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = Color(0xFF1C1C1E),
+            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+            dragHandle = null,
+            contentWindowInsets = { androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0) },
+        ) {
+            Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 24.dp)) {
+                Box(
+                    Modifier.padding(top = 10.dp).align(Alignment.CenterHorizontally).size(width = 36.dp, height = 4.dp)
+                        .clip(RoundedCornerShape(2.dp)).background(Color(0xFF48484C)),
+                )
+                Text(
+                    "Audio output",
+                    color = Color.White,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.W700,
+                    modifier = Modifier.padding(top = 14.dp, bottom = 10.dp).align(Alignment.CenterHorizontally),
+                )
+                AudioRouteRow(Icons.Rounded.PhoneInTalk, "Earpiece", "Phone earpiece", state.audioRoute == AudioRoute.EARPIECE) {
+                    manager.selectAudioRoute(AudioRoute.EARPIECE)
+                    audioSheetOpen = false
+                }
+                AudioRouteRow(Icons.Rounded.VolumeUp, "Speaker", "Loudspeaker", state.audioRoute == AudioRoute.SPEAKER) {
+                    manager.selectAudioRoute(AudioRoute.SPEAKER)
+                    audioSheetOpen = false
+                }
+                AudioRouteRow(
+                    Icons.Rounded.Bluetooth,
+                    "Bluetooth",
+                    if (state.bluetoothAvailable) state.bluetoothName.ifBlank { "Bluetooth headset connected" } else "No Bluetooth headset connected",
+                    state.audioRoute == AudioRoute.BLUETOOTH,
+                    enabled = state.bluetoothAvailable,
+                ) {
+                    manager.selectAudioRoute(AudioRoute.BLUETOOTH)
+                    audioSheetOpen = false
+                }
+                if (state.wiredAvailable) {
+                    AudioRouteRow(Icons.Rounded.Headset, "Headset", "Wired headset", state.audioRoute == AudioRoute.WIRED) {
+                        manager.selectAudioRoute(AudioRoute.WIRED)
+                        audioSheetOpen = false
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** While connected, the elapsed time is plain small text with no
+ * background (and can be hidden from Settings); ringing states
+ * keep the pill. */
+@Composable
+private fun CallStatusText(state: CallState, showTimer: Boolean) {
+    if (state.phase == CallPhase.CONNECTED) {
+        if (showTimer) {
+            Text(
+                com.example.app.call.formatCallDuration(state.elapsedSeconds),
+                color = Color.White.copy(alpha = 0.9f),
+                fontSize = 14.sp,
+                fontWeight = FontWeight.W600,
+                modifier = Modifier.padding(top = 10.dp),
+            )
+        }
+    } else {
+        StatusPill(callSubtitle(state))
+    }
+}
+
+@Composable
+private fun E2eeBadge() {
+    Row(
+        modifier = Modifier.padding(top = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Outlined.Lock, null, Modifier.size(13.dp), tint = Color.White.copy(alpha = 0.85f))
+        Text(
+            " End-to-end encrypted",
+            color = Color.White.copy(alpha = 0.85f),
+            fontSize = 12.sp,
+            fontWeight = FontWeight.W600,
+        )
+    }
+}
+
+@Composable
+private fun StatusPill(text: String) {
+    if (text.isBlank()) return
+    Surface(
+        Modifier.padding(top = 12.dp),
+        shape = RoundedCornerShape(18.dp),
+        color = CallControlBg,
+    ) {
+        AnimatedContent(
+            targetState = text,
+            transitionSpec = { (slideInVertically { it / 2 } + fadeIn()) togetherWith fadeOut() },
+            label = "callStatus",
+        ) { current ->
+            Text(current, color = Color.White, fontSize = 14.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 7.dp))
+        }
+    }
+}
+
+@Composable
+private fun CallRoundButton(icon: ImageVector, label: String, bg: Color, size: androidx.compose.ui.unit.Dp, onClick: () -> Unit) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(
+            Modifier.size(size).clip(CircleShape).background(bg).clickableScale(0.9f, onClick),
+            contentAlignment = Alignment.Center,
+        ) { Icon(icon, label, Modifier.size(26.dp), tint = Color.White) }
+        Text(label, color = Color.White, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
+    }
+}
+
+@Composable
+private fun AudioRouteRow(icon: ImageVector, title: String, subtitle: String, selected: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth()
+            .clickableScale(0.98f) { if (enabled) onClick() }
+            .padding(horizontal = 20.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier.size(44.dp).clip(CircleShape).background(Color(0xFF2C2C2E)),
+            contentAlignment = Alignment.Center,
+        ) { Icon(icon, null, Modifier.size(21.dp), tint = if (selected) TabutColors.Blue else Color.White.copy(alpha = if (enabled) 1f else 0.4f)) }
+        Column(Modifier.weight(1f).padding(start = 14.dp)) {
+            Text(title, color = Color.White.copy(alpha = if (enabled) 1f else 0.4f), fontSize = 16.sp, fontWeight = FontWeight.W600)
+            Text(subtitle, color = Color(0xFF9A9AA0), fontSize = 13.sp)
+        }
+        if (selected) Icon(Icons.Rounded.Check, null, Modifier.size(22.dp), tint = TabutColors.Blue)
+    }
+}
+
+private fun routeIcon(route: AudioRoute): ImageVector = when (route) {
+    AudioRoute.SPEAKER -> Icons.Rounded.VolumeUp
+    AudioRoute.BLUETOOTH -> Icons.Rounded.Bluetooth
+    AudioRoute.WIRED -> Icons.Rounded.Headset
+    AudioRoute.EARPIECE -> Icons.Rounded.PhoneInTalk
+}
+
+private fun routeLabel(route: AudioRoute): String = when (route) {
+    AudioRoute.SPEAKER -> "Speaker"
+    AudioRoute.BLUETOOTH -> "Bluetooth"
+    AudioRoute.WIRED -> "Headset"
+    AudioRoute.EARPIECE -> "Earpiece"
+}
+
+private fun callSubtitle(state: CallState): String = when (state.phase) {
+    CallPhase.DIALING -> "Ringing..."
+    CallPhase.INCOMING -> "Ringing..."
+    CallPhase.CONNECTING -> "Connecting..."
+    CallPhase.CONNECTED -> com.example.app.call.formatCallDuration(state.elapsedSeconds)
+    CallPhase.ENDED -> state.error
+    CallPhase.IDLE -> ""
+}
+
+@Composable
+private fun LiveKitVideo(track: VideoTrack, manager: LiveKitCallManager, modifier: Modifier, mirror: Boolean) {
+    val context = LocalContext.current
+    val sink = remember(track) { SurfaceViewRenderer(context) }
+    DisposableEffect(track, sink) {
+        // Camera frames live in the room's EGL context. A renderer
+        // initialised with its own EglBase receives them as black,
+        // which is why the preview was a black screen.
+        var fallbackEgl: EglBase? = null
+        if (!manager.initVideoRenderer(sink)) {
+            val egl = EglBase.create()
+            fallbackEgl = egl
+            sink.init(egl.eglBaseContext, null)
+        }
+        sink.setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
+        sink.setMirror(mirror)
+        track.addRenderer(sink)
+        onDispose {
+            runCatching { track.removeRenderer(sink) }
+            runCatching { sink.release() }
+            runCatching { fallbackEgl?.release() }
+        }
+    }
+    AndroidView(factory = { sink }, modifier = modifier)
+}

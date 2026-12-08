@@ -1,0 +1,542 @@
+package com.example.app.ui.screens
+
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CameraAlt
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Code
+import androidx.compose.material.icons.outlined.DarkMode
+import androidx.compose.material.icons.outlined.DeleteForever
+import androidx.compose.material.icons.outlined.Devices
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.ExitToApp
+import androidx.compose.material.icons.outlined.Face
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Password
+import androidx.compose.material.icons.outlined.PhotoCamera
+import androidx.compose.material.icons.outlined.QrCode
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Timer
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.FileProvider
+import coil.compose.AsyncImage
+import coil.compose.SubcomposeAsyncImage
+import com.example.app.BuildConfig
+import com.example.app.data.local.AppLockStore
+import com.example.app.data.local.AppThemeMode
+import com.example.app.data.local.ThemeStore
+import com.example.app.data.model.Session
+import com.example.app.data.remote.ApiClient
+import com.example.app.data.repository.AuthRepository
+import com.example.app.ui.components.BuiltInAvatar
+import com.example.app.ui.components.clickableScale
+import com.example.app.ui.components.PillButton
+import com.example.app.ui.components.QrCodes
+import com.example.app.ui.components.SectionLabelCaps
+import com.example.app.ui.components.SettingRowCard
+import com.example.app.ui.components.SheetTitle
+import com.example.app.ui.components.TabutBottomSheet
+import com.example.app.ui.components.TabutLogo
+import com.example.app.ui.components.TabutSwitch
+import com.example.app.ui.components.builtInAvatarAsset
+import com.example.app.ui.components.builtInAvatarIndex
+import com.example.app.ui.theme.AppDimens
+import com.example.app.ui.theme.TabutColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.io.File
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SettingsScreen(
+    session: Session,
+    themeStore: ThemeStore,
+    callPrefsStore: com.example.app.data.local.CallPrefsStore,
+    api: ApiClient,
+    appLockStore: AppLockStore,
+    authRepository: AuthRepository,
+    onLogout: () -> Unit,
+    onScanDeviceCode: () -> Unit,
+    onAccountDeleted: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val mode by themeStore.mode.collectAsState(initial = AppThemeMode.LIGHT)
+    val showCallTimer by callPrefsStore.showCallTimer.collectAsState(initial = true)
+    val lockState by appLockStore.state.collectAsState()
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    val scope = rememberCoroutineScope()
+    val prefs = remember(session.username) { context.getSharedPreferences("tabut_profiles", android.content.Context.MODE_PRIVATE) }
+    var displayName by rememberSaveable(session.username) { mutableStateOf(session.username) }
+    var editName by remember { mutableStateOf(false) }
+    var editUsername by remember { mutableStateOf(false) }
+    var logoutDialog by remember { mutableStateOf(false) }
+    var deleteDialog by remember { mutableStateOf(false) }
+    var recoveryOpen by remember { mutableStateOf(false) }
+    var devicesOpen by remember { mutableStateOf(false) }
+    var showMyQr by remember { mutableStateOf(false) }
+    var showLockSetup by remember { mutableStateOf(false) }
+    var showLockVerify by remember { mutableStateOf(false) }
+    var showLockDelay by remember { mutableStateOf(false) }
+    var changeLock by remember { mutableStateOf(false) }
+    var photoSheetOpen by remember { mutableStateOf(false) }
+    var avatarPickerOpen by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf<String?>(null) }
+    var wordsSet by remember { mutableStateOf<Boolean?>(null) }
+    var localAvatar by remember { mutableStateOf<File?>(null) }
+    val hasAvatar = localAvatar != null
+    val darkOn = mode == AppThemeMode.DARK || mode == AppThemeMode.AMOLED
+
+    fun avatarFile() = File(context.filesDir, "avatar_${session.username.lowercase()}.jpg")
+
+    suspend fun refreshAvatar() {
+        val file = avatarFile()
+        if (file.exists() && BitmapFactory.decodeFile(file.absolutePath) != null) localAvatar = file
+        else if (file.exists()) file.delete()
+        runCatching {
+            val bytes = withContext(Dispatchers.IO) {
+                okhttp3.OkHttpClient().newCall(okhttp3.Request.Builder().url(api.avatarUrl(session.username)).build()).execute().use {
+                    if (!it.isSuccessful) error("No photo")
+                    it.body?.bytes()
+                }
+            }
+            if (bytes != null && BitmapFactory.decodeByteArray(bytes, 0, bytes.size) != null) {
+                file.writeBytes(bytes)
+                localAvatar = file
+            }
+        }
+    }
+
+    fun uploadPhoto(bitmap: Bitmap) {
+        scope.launch {
+            busy = true
+            runCatching {
+                val scale = minOf(1f, 512f / maxOf(bitmap.width, bitmap.height))
+                val bmp = Bitmap.createScaledBitmap(bitmap, (bitmap.width * scale).toInt().coerceAtLeast(1), (bitmap.height * scale).toInt().coerceAtLeast(1), true)
+                val bytes = ByteArrayOutputStream().also { bmp.compress(Bitmap.CompressFormat.JPEG, 88, it) }.toByteArray()
+                api.uploadAvatar(session.token, bytes, "image/jpeg")
+                avatarFile().writeBytes(bytes)
+                localAvatar = avatarFile()
+            }.onSuccess {
+                Toast.makeText(context, "Profile photo updated", Toast.LENGTH_SHORT).show()
+            }.onFailure { message = it.message }
+            busy = false
+        }
+    }
+
+    LaunchedEffect(session.username) {
+        prefs.getString("display_name_${session.username.lowercase()}", null)?.takeIf { it.isNotBlank() }?.let { displayName = it }
+        val profile = runCatching { api.profile(session.username) }.getOrNull()
+        profile?.displayName?.takeIf { it.isNotBlank() }?.let {
+            displayName = it
+            prefs.edit().putString("display_name_${session.username.lowercase()}", it).apply()
+        }
+        if (profile != null && !profile.hasAvatar) {
+            avatarFile().delete()
+            localAvatar = null
+        } else refreshAvatar()
+        runCatching { api.recoveryWordsStatus(session.token) }.onSuccess { wordsSet = it }
+    }
+
+    val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) scope.launch {
+            val bmp = withContext(Dispatchers.IO) {
+                runCatching { context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) } }.getOrNull()
+            }
+            if (bmp != null) uploadPhoto(bmp) else message = "Could not read photo"
+        }
+    }
+    var cameraFile by remember { mutableStateOf<File?>(null) }
+    val takePhoto = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        val file = cameraFile
+        if (ok && file != null && file.exists()) {
+            BitmapFactory.decodeFile(file.absolutePath)?.let { uploadPhoto(it) }
+        }
+        file?.delete()
+        cameraFile = null
+    }
+    fun launchCamera() {
+        val file = File(context.cacheDir, "avatar_camera_${System.currentTimeMillis()}.jpg")
+        cameraFile = file
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        runCatching { takePhoto.launch(uri) }.onFailure { message = it.message; cameraFile = null }
+    }
+
+    LazyColumn(modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 28.dp)) {
+        item {
+            Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 8.dp, top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Settings", fontSize = 24.sp, fontWeight = FontWeight.W800, modifier = Modifier.weight(1f))
+                IconButton({ showMyQr = true }) { Icon(Icons.Outlined.QrCode, "My QR code", Modifier.size(25.dp)) }
+            }
+        }
+        item {
+            Column(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Box {
+                    when {
+                        busy -> Box(Modifier.size(com.example.app.ui.theme.AppDimens.AvatarProfile), contentAlignment = Alignment.Center) { CircularProgressIndicator(Modifier.size(40.dp), strokeWidth = 3.dp) }
+                        localAvatar != null -> SubcomposeAsyncImage(
+                            model = localAvatar,
+                            contentDescription = "Profile photo",
+                            modifier = Modifier.size(com.example.app.ui.theme.AppDimens.AvatarProfile).clip(CircleShape),
+                            contentScale = ContentScale.Crop,
+                            error = { BuiltInAvatar(builtInAvatarIndex(session.username), size = com.example.app.ui.theme.AppDimens.AvatarProfile) },
+                        )
+                        else -> BuiltInAvatar(builtInAvatarIndex(session.username), size = com.example.app.ui.theme.AppDimens.AvatarProfile)
+                    }
+                    Box(
+                        Modifier
+                            .align(Alignment.BottomEnd)
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.surface)
+                            .padding(3.dp)
+                            .clip(CircleShape)
+                            .background(TabutColors.Blue)
+                            .clickable { photoSheetOpen = true },
+                        contentAlignment = Alignment.Center,
+                    ) { Icon(Icons.Outlined.PhotoCamera, "Change photo", Modifier.size(21.dp), tint = Color.White) }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 14.dp).clickableScale(0.98f) { editName = true }) {
+                    Text(displayName.ifBlank { session.username }, fontSize = 22.sp, fontWeight = FontWeight.W800)
+                    IconButton({ editName = true }, Modifier.size(30.dp)) { Icon(Icons.Outlined.Edit, "Change display name", Modifier.size(17.dp)) }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickableScale(0.98f) { editUsername = true }) {
+                    Text("@${session.username}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 15.sp)
+                    IconButton({ editUsername = true }, Modifier.size(30.dp)) { Icon(Icons.Outlined.Edit, "Change username", Modifier.size(16.dp)) }
+                }
+                if (hasAvatar) TextButton({
+                    scope.launch {
+                        runCatching { api.deleteAvatar(session.token) }.onSuccess {
+                            localAvatar = null
+                            avatarFile().delete()
+                            Toast.makeText(context, "Profile photo removed", Toast.LENGTH_SHORT).show()
+                        }.onFailure { message = it.message }
+                    }
+                }) { Text("Remove photo", color = TabutColors.Blue, fontWeight = FontWeight.W600) }
+            }
+        }
+        item { SectionLabelCaps("Appearance") }
+        item {
+            SettingRowCard(
+                Icons.Outlined.DarkMode, "Dark mode", "Light or dark theme",
+                trailing = {
+                    TabutSwitch(darkOn) { scope.launch { themeStore.setMode(if (it) AppThemeMode.DARK else AppThemeMode.LIGHT) } }
+                },
+            ) { scope.launch { themeStore.setMode(if (darkOn) AppThemeMode.LIGHT else AppThemeMode.DARK) } }
+        }
+        item { SectionLabelCaps("Chat") }
+        item {
+            SettingRowCard(
+                Icons.Outlined.Lock, "App lock", "Lock Tabut with a password",
+                trailing = {
+                    TabutSwitch(lockState.enabled) { if (it) showLockSetup = true else showLockVerify = true }
+                },
+            ) { if (lockState.enabled) showLockVerify = true else showLockSetup = true }
+        }
+        if (lockState.enabled) {
+            item {
+                SettingRowCard(
+                    Icons.Outlined.Timer, "Lock after",
+                    trailing = { Text(AppLockStore.delayLabel(lockState.delaySeconds), color = MaterialTheme.colorScheme.onSurfaceVariant) },
+                ) { showLockDelay = true }
+            }
+            item {
+                SettingRowCard(Icons.Outlined.Password, "Change app-lock password") { changeLock = true }
+            }
+        }
+        item { SectionLabelCaps("Calls") }
+        item {
+            SettingRowCard(
+                Icons.Outlined.Timer, "Call timer", "Show call time at the top during a call",
+                trailing = {
+                    TabutSwitch(showCallTimer) { scope.launch { callPrefsStore.setShowCallTimer(it) } }
+                },
+            ) { scope.launch { callPrefsStore.setShowCallTimer(!showCallTimer) } }
+        }
+        item { SectionLabelCaps("Devices") }
+        item {
+            SettingRowCard(Icons.Outlined.Devices, "Link a device", "See where you're logged in") { devicesOpen = true }
+        }
+        item { SectionLabelCaps("About") }
+        item {
+            SettingRowCard(
+                Icons.Outlined.QrCode, "Tabut", "v${BuildConfig.VERSION_NAME}",
+                leading = {
+                    Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) { TabutLogo(size = 30.dp) }
+                },
+                trailing = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Outlined.CheckCircle, null, Modifier.size(16.dp), tint = TabutColors.Success)
+                        Text(" Latest version", color = TabutColors.Success, fontSize = 13.sp, fontWeight = FontWeight.W600)
+                    }
+                },
+            ) { message = "Tabut v${BuildConfig.VERSION_NAME} · Native Kotlin · End-to-end encrypted" }
+        }
+        item {
+            SettingRowCard(Icons.Outlined.Code, "Developer Contact", "masudibnbelat.vercel.app", external = true) {
+                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://masudibnbelat.vercel.app"))) }
+            }
+        }
+        item { SectionLabelCaps("Account") }
+        item {
+            SettingRowCard(Icons.Outlined.Key, "Recovery words", when (wordsSet) { true -> "Set"; false -> "Not set"; null -> "1-3 words to reset your password" }) { recoveryOpen = true }
+        }
+        item {
+            SettingRowCard(Icons.Outlined.ExitToApp, "Log out", "Sign out of Tabut on this phone", destructive = true, showChevron = false) { logoutDialog = true }
+        }
+        item {
+            SettingRowCard(Icons.Outlined.DeleteForever, "Delete account", "Permanently delete your account", destructive = true, showChevron = false) { deleteDialog = true }
+        }
+    }
+
+    if (photoSheetOpen) {
+        ModalBottomSheet(
+            onDismissRequest = { photoSheetOpen = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            contentWindowInsets = { androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0) },
+        ) {
+            Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 24.dp)) {
+                Text("Change photo", fontSize = 20.sp, fontWeight = FontWeight.W700, modifier = Modifier.padding(horizontal = 20.dp))
+                Text("Pick a new profile photo.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp, modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp))
+                Spacer(Modifier.height(8.dp))
+                SettingRowCard(Icons.Outlined.Image, "Choose from gallery", "Pick from your photos") {
+                    photoSheetOpen = false
+                    pickImage.launch("image/*")
+                }
+                SettingRowCard(Icons.Outlined.CameraAlt, "Take a photo", "Use the camera") {
+                    photoSheetOpen = false
+                    launchCamera()
+                }
+                SettingRowCard(Icons.Outlined.Face, "Choose an avatar", "Built-in illustrations") {
+                    photoSheetOpen = false
+                    avatarPickerOpen = true
+                }
+            }
+        }
+    }
+
+    if (avatarPickerOpen) {
+        var selected by remember { mutableIntStateOf(builtInAvatarIndex(session.username)) }
+        ModalBottomSheet(
+            onDismissRequest = { avatarPickerOpen = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            contentWindowInsets = { androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0) },
+        ) {
+            Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 24.dp)) {
+                Text("Choose an avatar", fontSize = 20.sp, fontWeight = FontWeight.W700, modifier = Modifier.padding(horizontal = 20.dp))
+                Text("Built-in illustrations — pick one, no photo needed.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp, modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp))
+                LazyVerticalGrid(
+                    GridCells.Fixed(3),
+                    contentPadding = PaddingValues(16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    modifier = Modifier.height(340.dp),
+                ) {
+                    items((1..12).toList()) { index ->
+                        Box(
+                            Modifier
+                                .aspectRatio(1f)
+                                .clip(CircleShape)
+                                .then(if (selected == index) Modifier.border(3.dp, TabutColors.Blue, CircleShape) else Modifier)
+                                .clickable { selected = index },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            AsyncImage(builtInAvatarAsset(index), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                        }
+                    }
+                }
+                PillButton(
+                    "Save",
+                    onClick = {
+                        avatarPickerOpen = false
+                        scope.launch {
+                            val bmp = withContext(Dispatchers.IO) {
+                                runCatching {
+                                    context.assets.open("avatars_png/avatar_${selected.toString().padStart(2, '0')}.png").use { BitmapFactory.decodeStream(it) }
+                                }.getOrNull()
+                            }
+                            if (bmp != null) uploadPhoto(bmp) else message = "Could not load avatar"
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+                )
+            }
+        }
+    }
+
+    if (editName) EditNameDialog(displayName, onDismiss = { editName = false }, onSave = { name ->
+        scope.launch {
+            busy = true
+            runCatching { api.setDisplayName(session.token, name) }.onSuccess {
+                displayName = name
+                prefs.edit().putString("display_name_${session.username.lowercase()}", name).apply()
+                editName = false
+            }.onFailure { message = it.message }
+            busy = false
+        }
+    })
+    if (editUsername) EditTextDialog("Change username", "@${session.username}", session.username, onDismiss = { editUsername = false }) { name ->
+        scope.launch {
+            busy = true
+            runCatching { authRepository.changeUsername(name) }.onFailure { message = it.message }
+            busy = false
+            editUsername = false
+        }
+    }
+    if (showMyQr) {
+        com.example.app.ui.components.QrModal(
+            title = "My QR code",
+            qrContent = QrCodes.inviteLink(session.username),
+            label = "@${session.username}",
+            copyText = QrCodes.inviteLink(session.username),
+            onDismiss = { showMyQr = false },
+        )
+    }
+
+    if (devicesOpen) LinkedDevicesSheet(onDismiss = { devicesOpen = false }, onAdd = { devicesOpen = false; onScanDeviceCode() })
+    if (recoveryOpen) RecoveryWordsSheet(wordsSet == true, api, session.token, onDismiss = { recoveryOpen = false }, onSaved = {
+        recoveryOpen = false; wordsSet = true; message = "Recovery words saved."
+    })
+    if (deleteDialog) DeleteAccountSheet(wordsSet, session.username, api, onSetWords = { deleteDialog = false; recoveryOpen = true }, onDismiss = { deleteDialog = false }, onDeleted = onAccountDeleted)
+    if (showLockSetup) AppLockSetupDialog(onDismiss = { showLockSetup = false }, onSetPin = { appLockStore.setPin(it) })
+    if (showLockVerify) AppLockVerifyDialog(appLockStore, onDismiss = { showLockVerify = false }, onVerified = { appLockStore.disable(); showLockVerify = false })
+    if (changeLock) AppLockSetupDialog(onDismiss = { changeLock = false }, onSetPin = { appLockStore.setPin(it) })
+    if (showLockDelay) TabutBottomSheet(onDismiss = { showLockDelay = false }) {
+        SheetTitle("Lock Tabut after leaving")
+        AppLockStore.DELAYS.forEach { seconds ->
+            TextButton({ appLockStore.setDelay(seconds); showLockDelay = false }, modifier = Modifier.fillMaxWidth()) {
+                Text(AppLockStore.delayLabel(seconds), modifier = Modifier.fillMaxWidth())
+            }
+        }
+        TextButton({ showLockDelay = false }, modifier = Modifier.align(Alignment.CenterHorizontally)) { Text("Cancel") }
+    }
+    if (logoutDialog) TabutBottomSheet(onDismiss = { logoutDialog = false }) {
+        SheetTitle("Log out?")
+        Text("Your chats stay on this phone. You can log back in anytime.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(18.dp))
+        Surface(
+            color = TabutColors.DeleteRed,
+            shape = RoundedCornerShape(AppDimens.RadiusPill),
+            modifier = Modifier.fillMaxWidth().clickableScale(0.97f) { logoutDialog = false; onLogout() },
+        ) {
+            Text("Log out", color = Color.White, fontWeight = FontWeight.W700, modifier = Modifier.padding(vertical = 15.dp), textAlign = TextAlign.Center)
+        }
+        TextButton({ logoutDialog = false }, modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 6.dp)) { Text("Cancel") }
+    }
+    message?.let { text ->
+        TabutBottomSheet(onDismiss = { message = null }) {
+            SheetTitle("Tabut")
+            Text(text, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.height(18.dp))
+            PillButton("OK", { message = null }, Modifier.fillMaxWidth())
+        }
+    }
+}
+
+@Composable fun EditNameDialog(initial: String, onDismiss: () -> Unit, onSave: (String) -> Unit) = EditTextDialog("Display name", "Your name", initial, max = 32, onDismiss = onDismiss, onSave = onSave)
+
+@Composable fun EditTextDialog(title: String, label: String, initial: String, max: Int = 32, onDismiss: () -> Unit, onSave: (String) -> Unit) {
+    var text by remember { mutableStateOf(initial) }
+    var error by remember { mutableStateOf<String?>(null) }
+    TabutBottomSheet(onDismiss = onDismiss) {
+        SheetTitle(title)
+        OutlinedTextField(
+            text, { text = it },
+            singleLine = true,
+            label = { Text(label) },
+            supportingText = error?.let { { Text(it) } },
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+        )
+        if (title == "Change username") {
+            Text("4-32 lowercase letters, digits, dots or underscores.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Spacer(Modifier.height(16.dp))
+        PillButton("Save", {
+            val clean = text.trim()
+            when {
+                clean.isEmpty() -> error = "Enter a name."
+                title == "Change username" && !Regex("[a-z][a-z0-9._]{3,31}").matches(clean) -> error = "Use 4-32 lowercase letters, digits, dots or underscores, starting with a letter."
+                else -> onSave(clean)
+            }
+        }, Modifier.fillMaxWidth())
+        TextButton(onDismiss, modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 6.dp)) { Text("Cancel") }
+    }
+}

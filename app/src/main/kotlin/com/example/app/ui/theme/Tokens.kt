@@ -1,0 +1,148 @@
+package com.example.app.ui.theme
+
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+
+/**
+ * Tabut design tokens — the single place that controls the whole app's look.
+ *
+ * Change a colour here and every screen follows, because Theme.kt builds the
+ * Material colour schemes from [AppColors] and the shared components in
+ * Common.kt read sizes from [AppDimens]. Screens should use these tokens
+ * (or MaterialTheme.colorScheme / typography, which are built from them)
+ * instead of hard-coded values.
+ */
+object AppColors {
+    // Brand
+    val Primary = Color(0xFF0079FF)
+    val PrimaryDark = Color(0xFF4DA3FF)
+    val OnPrimary = Color.White
+    val PrimaryContainerLight = Color(0xFFE3EDFF)
+    val PrimaryContainerDark = Color(0xFF1D3557)
+    val IconTileLight = Color(0xFFEAF2FF)
+    val IconTileDark = Color(0xFF24344D)
+
+    // Surfaces
+    val BackgroundLight = Color(0xFFFFFFFF)
+    val BackgroundDark = Color(0xFF101012)
+    val BackgroundAmoled = Color(0xFF000000)
+    val SurfaceLight = Color(0xFFFFFFFF)
+    val SurfaceDark = Color(0xFF17171A)
+    val CardLight = Color(0xFFF6F6F7)
+    val CardDark = Color(0xFF1E1E20)
+    val CardAmoled = Color(0xFF101010)
+    val ChatBackgroundLight = Color(0xFFEDE9F7)
+    val ChatBackgroundDark = Color(0xFF16131F)
+
+    // Text and lines
+    val TextPrimaryLight = Color(0xFF111111)
+    val TextPrimaryDark = Color(0xFFFFFFFF)
+    val TextSecondaryLight = Color(0xFF8A8A8E)
+    val TextSecondaryDark = Color(0xFF9B9BA1)
+    val OutlineLight = Color(0xFFE9E9EB)
+    val OutlineDark = Color(0xFF2A2A2E)
+
+    // Status
+    val Success = Color(0xFF2ECC71)
+    val Danger = Color(0xFFFF3B30)
+    val DangerContainerLight = Color(0xFFFFE9E8)
+    val DangerContainerDark = Color(0xFF3A1D1B)
+    val PresenceOnline = Color(0xFF34C759)
+    val PresenceOffline = Color(0xFFC7C7CC)
+    val RecordRed = Color(0xFFFF3B30)
+    val RecordGreen = Color(0xFF2ECC71)
+    val CallControlDark = Color(0xFF2C2C2E)
+}
+
+/**
+ * Size tokens. Spacing, radii, icon and avatar sizes, button heights and
+ * text sizes all live here so one edit rescales the whole app.
+ */
+object AppDimens {
+    // Spacing scale
+    val SpaceXs = 4.dp
+    val SpaceSm = 8.dp
+    val SpaceMd = 12.dp
+    val SpaceLg = 16.dp
+    val SpaceXl = 20.dp
+    val Space2xl = 24.dp
+    val Space3xl = 32.dp
+    val ScreenPadding = 20.dp
+
+    // Corner radii
+    val RadiusSm = 12.dp
+    val RadiusMd = 16.dp
+    val RadiusLg = 20.dp
+    val RadiusXl = 24.dp
+    val Radius2xl = 28.dp
+    val RadiusPill = 999.dp
+
+    // Icons
+    val IconSm = 20.dp
+    val IconMd = 24.dp
+    val IconLg = 26.dp
+    val IconXl = 32.dp
+
+    // Avatars
+    val AvatarSm = 44.dp
+    val AvatarMd = 56.dp
+    val AvatarLg = 56.dp
+    val AvatarHeader = 44.dp
+    val AvatarProfile = 148.dp
+
+    // Buttons and rows
+    val ButtonHeight = 52.dp
+    val ButtonHeightSm = 48.dp
+    val FabSize = 60.dp
+    val RowMinHeight = 72.dp
+    val IconTileSize = 46.dp
+    val SearchHeight = 50.dp
+    val ComposerHeight = 54.dp
+    val BottomNavHeight = 66.dp
+
+    // Text sizes
+    val TextDisplay = 30.sp
+    val TextTitle = 26.sp
+    val TextHeadline = 22.sp
+    val TextRowTitle = 16.sp
+    val TextBody = 16.sp
+    val TextBodyLg = 17.sp
+    val TextCaption = 14.sp
+    val TextMicro = 12.5.sp
+}
+
+/**
+ * Responsive scale: 1.0 on a 400dp-wide phone, smaller on narrow
+ * phones, slightly larger on wide ones. TabutTheme provides it from
+ * the real screen width, so every size marked `.scaled()` follows the
+ * device instead of being one fixed size for all screens.
+ */
+val LocalAppScale = compositionLocalOf { 1f }
+
+/** This size scaled to the current screen width. */
+@Composable
+fun Dp.scaled(): Dp = this * LocalAppScale.current
+
+/** This text size scaled to the current screen width. */
+@Composable
+fun TextUnit.scaled(): TextUnit = this * LocalAppScale.current
+
+/** Width as a percentage of the screen, e.g. screenWidthPercent(50) = half the screen. */
+@Composable
+fun screenWidthPercent(percent: Float): Dp {
+    val width = LocalConfiguration.current.screenWidthDp
+    return (width * percent / 100f).dp
+}
+
+/** Height as a percentage of the screen, e.g. screenHeightPercent(25) = a quarter of the screen. */
+@Composable
+fun screenHeightPercent(percent: Float): Dp {
+    val height = LocalConfiguration.current.screenHeightDp
+    return (height * percent / 100f).dp
+}

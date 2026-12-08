@@ -1,0 +1,204 @@
+package com.example.app.data.model
+
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import java.util.UUID
+
+enum class MessageKind(val wire: String) {
+    TEXT("message"), IMAGE("image"), VIDEO("video"), VOICE("voice"),
+    DRAWING("drawing"), DOCUMENT("document"), SYSTEM("system"), STICKER("sticker"), REQUEST("request"), GROUP("group"),
+    EDIT("edit"), DELETE("delete"), REACT("react"), DISAPPEARING("disappearing"), ACCEPT("accept"), DECLINE("decline");
+
+    companion object {
+        fun fromWire(value: String?): MessageKind = entries.firstOrNull {
+            it.wire == value || it.name.equals(value, ignoreCase = true)
+        } ?: TEXT
+    }
+}
+
+enum class DeliveryStatus(val wire: String) {
+    PENDING("pending"), SENT("sent"), DELIVERED("delivered"), READ("read");
+
+    companion object {
+        fun fromWire(value: String?): DeliveryStatus =
+            entries.firstOrNull { it.wire == value } ?: SENT
+    }
+}
+
+data class LiveKitToken(val url: String, val token: String)
+
+@Serializable
+data class AuthResult(
+    @SerialName("created") val created: Boolean = false,
+    @SerialName("user_id") val userId: String,
+    @SerialName("username") val username: String,
+    @SerialName("token") val token: String,
+    @SerialName("expires_at") val expiresAt: Long,
+    @SerialName("recovery_pending") val recoveryPending: Boolean = false,
+)
+
+data class PrekeyBundle(
+    val signedPrekeyId: Int,
+    val signedPrekey: String,
+    val oneTimePrekeyId: Int?,
+    val oneTimePrekey: String?,
+    val onetimeRemaining: Int,
+)
+
+@Serializable
+data class Session(
+    val token: String,
+    val userId: String,
+    val username: String,
+    val expiresAt: Long,
+) {
+    val isLoggedIn: Boolean
+        get() = token.isNotBlank() && (expiresAt <= 0L || expiresAt > System.currentTimeMillis() / 1000)
+}
+
+@Serializable
+@androidx.compose.runtime.Immutable
+data class ChatMessage(
+    val id: String = UUID.randomUUID().toString(),
+    val chatId: String,
+    val text: String,
+    val mine: Boolean,
+    val timestamp: Long = System.currentTimeMillis(),
+    val kind: MessageKind = MessageKind.TEXT,
+    val status: DeliveryStatus = if (mine) DeliveryStatus.PENDING else DeliveryStatus.READ,
+    val mediaId: String? = null,
+    val mediaKind: String? = null,
+    val mediaPath: String? = null,
+    val mediaKey: String? = null,
+    val fileName: String? = null,
+    val durationSec: Int = 0,
+    val waveform: List<Double> = emptyList(),
+    val replyTo: String? = null,
+    val replySender: String? = null,
+    val replyMine: Boolean = false,
+    val replyKind: String? = null,
+    val replyId: String? = null,
+    val encrypted: Boolean = false,
+    val decryptFailed: Boolean = false,
+    val edited: Boolean = false,
+    val deletedBy: String? = null,
+    val viewOnce: Boolean = false,
+    val viewOnceOpened: Boolean = false,
+    val uploadProgress: Int = -1,
+    val downloadProgress: Int = -1,
+    val localOnly: Boolean = false,
+    val mediaUnavailable: Boolean = false,
+    val reactions: Map<String, String> = emptyMap(),
+    val senderUsername: String? = null,
+) {
+    val preview: String
+        get() = when {
+            deletedBy != null -> text.ifBlank { "Message deleted" }
+            kind == MessageKind.IMAGE && text.isBlank() -> "📷 Photo"
+            kind == MessageKind.VIDEO && text.isBlank() -> "📥 Video"
+            kind == MessageKind.VOICE && text.isBlank() -> "🎤 Voice message"
+            kind == MessageKind.DOCUMENT && text.isBlank() -> "📄 Document"
+            kind == MessageKind.DRAWING && text.isBlank() -> "✏️ Drawing"
+            kind == MessageKind.STICKER -> "Sticker"
+            else -> text
+        }
+}
+
+@Serializable
+@androidx.compose.runtime.Immutable
+data class Contact(
+    val owner: String,
+    val chatId: String,
+    val username: String = "",
+    val name: String = "",
+    val kind: String = "chat", // chat | request | outgoing | group | note
+    val lastMessage: String = "",
+    val lastTime: Long = 0L,
+    val unread: Int = 0,
+    val hidden: Boolean = false,
+    val pinned: Boolean = false,
+    val muted: Boolean = false,
+    val members: List<String> = emptyList(),
+)
+
+data class PublicProfile(
+    val username: String,
+    val displayName: String?,
+    val hasAvatar: Boolean,
+)
+
+data class Presence(
+    val username: String,
+    val online: Boolean,
+    val lastSeenAt: Long?,
+)
+
+data class IncomingMessage(
+    val id: String,
+    val fromUserId: String,
+    val fromUsername: String,
+    val kind: MessageKind,
+    val text: String,
+    val mediaId: String?,
+    val mediaKind: String?,
+    val fileName: String?,
+    val groupId: String?,
+    val durationSec: Int,
+    val replyTo: String?,
+    val replySender: String?,
+    val replyMine: Boolean,
+    val replyKind: String?,
+    val replyId: String?,
+    val encrypted: Boolean,
+    val decryptFailed: Boolean,
+    val rawText: String,
+    val mediaKeyWire: String? = null,
+    val viewOnce: Boolean = false,
+    val waveform: List<Double> = emptyList(),
+)
+
+data class OutgoingMessage(
+    val id: String,
+    val to: String,
+    val text: String,
+    val kind: MessageKind = MessageKind.TEXT,
+    val mediaId: String? = null,
+    val mediaKind: String? = null,
+    val fileName: String? = null,
+    val durationSec: Int = 0,
+    val replyTo: String? = null,
+    val replySender: String? = null,
+    val replyMine: Boolean = false,
+    val replyKind: String? = null,
+    val replyId: String? = null,
+    val mediaKeyWire: String? = null,
+    val viewOnce: Boolean = false,
+    val waveform: List<Double> = emptyList(),
+)
+
+fun usernameError(value: String): String? {
+    val name = value.trim()
+    return when {
+        name.length !in 4..32 -> "Username must be 4-32 characters."
+        !Regex("^[a-z][a-z0-9._]*$").matches(name) ->
+            "Lowercase letters, digits, dot and underscore only. Must not start with a digit."
+        else -> null
+    }
+}
+
+fun passwordError(value: String): String? =
+    if (value.length < 4) "Password must be at least 4 characters." else null
+
+fun normalizeRecoveryWords(value: String): String =
+    value.trim().lowercase().replace(Regex("\\s+"), " ")
+
+fun recoveryWordsError(value: String): String? {
+    val words = normalizeRecoveryWords(value)
+    return when {
+        words.isEmpty() -> "Enter 1 to 3 recovery words."
+        words.split(' ').size > 3 -> "At most 3 recovery words."
+        words.length < 3 -> "Recovery words must be at least 3 characters."
+        words.length > 64 -> "Recovery words must be at most 64 characters."
+        else -> null
+    }
+}
