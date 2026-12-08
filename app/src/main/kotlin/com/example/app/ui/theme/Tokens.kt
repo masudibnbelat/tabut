@@ -28,17 +28,24 @@ object AppColors {
     val IconTileLight = Color(0xFFEAF2FF)
     val IconTileDark = Color(0xFF24344D)
 
+    // Dark-mode palette (the user's two colours): every dark
+    // background uses DarkBackground, and every raised surface —
+    // card, input, navbar, border, hover/pressed — uses DarkSurface.
+    val DarkBackground = Color(0xFF181819)
+    val DarkSurface = Color(0xFF323232)
+    val DarkHover = DarkSurface
+
     // Surfaces
     val BackgroundLight = Color(0xFFFFFFFF)
-    val BackgroundDark = Color(0xFF101012)
+    val BackgroundDark = DarkBackground
     val BackgroundAmoled = Color(0xFF000000)
     val SurfaceLight = Color(0xFFFFFFFF)
-    val SurfaceDark = Color(0xFF17171A)
+    val SurfaceDark = DarkBackground
     val CardLight = Color(0xFFF6F6F7)
-    val CardDark = Color(0xFF1E1E20)
-    val CardAmoled = Color(0xFF101010)
+    val CardDark = DarkSurface
+    val CardAmoled = DarkSurface
     val ChatBackgroundLight = Color(0xFFEDE9F7)
-    val ChatBackgroundDark = Color(0xFF16131F)
+    val ChatBackgroundDark = DarkBackground
 
     // Text and lines
     val TextPrimaryLight = Color(0xFF111111)
@@ -46,7 +53,7 @@ object AppColors {
     val TextSecondaryLight = Color(0xFF8A8A8E)
     val TextSecondaryDark = Color(0xFF9B9BA1)
     val OutlineLight = Color(0xFFE9E9EB)
-    val OutlineDark = Color(0xFF2A2A2E)
+    val OutlineDark = DarkSurface
 
     // Status
     val Success = Color(0xFF2ECC71)
@@ -57,7 +64,7 @@ object AppColors {
     val PresenceOffline = Color(0xFFC7C7CC)
     val RecordRed = Color(0xFFFF3B30)
     val RecordGreen = Color(0xFF2ECC71)
-    val CallControlDark = Color(0xFF2C2C2E)
+    val CallControlDark = DarkSurface
 }
 
 /**

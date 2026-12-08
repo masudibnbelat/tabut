@@ -57,6 +57,7 @@ import com.example.app.data.model.Contact
 import com.example.app.ui.components.AvatarImage
 import com.example.app.ui.components.TabutLogo
 import com.example.app.ui.components.clickableScale
+import com.example.app.ui.theme.AppColors
 import com.example.app.ui.theme.TabutColors
 import com.example.app.ui.components.TabutToast
 import com.example.app.ui.components.TopToastHost
@@ -108,6 +109,7 @@ fun TabutRoot(app: TabutApplication, inPip: Boolean = false) {
     // while the user is back in the app; the mini bar brings the
     // call screen back.
     var callMinimized by remember { mutableStateOf(false) }
+    var callAutoAnswer by remember { mutableStateOf(false) }
     LaunchedEffect(callState.phase) {
         when (callState.phase) {
             com.example.app.call.CallPhase.INCOMING,
@@ -115,6 +117,7 @@ fun TabutRoot(app: TabutApplication, inPip: Boolean = false) {
             com.example.app.call.CallPhase.IDLE -> callMinimized = false
             else -> app.callManager.ensureCallService()
         }
+        if (callState.phase != com.example.app.call.CallPhase.INCOMING) callAutoAnswer = false
     }
     var pendingCall by remember { mutableStateOf<PendingCall?>(null) }
     fun dispatchCall(call: PendingCall) {
@@ -227,6 +230,13 @@ fun TabutRoot(app: TabutApplication, inPip: Boolean = false) {
         // Notification tap: tabut://chat/<chatId> opens that chat.
         if (link == "tabut://call") {
             callMinimized = false
+            app.consumeDeepLink()
+            return@LaunchedEffect
+        }
+        // Incoming-call notification's Answer button.
+        if (link == "tabut://call/answer") {
+            callMinimized = false
+            callAutoAnswer = true
             app.consumeDeepLink()
             return@LaunchedEffect
         }
@@ -499,7 +509,7 @@ fun TabutRoot(app: TabutApplication, inPip: Boolean = false) {
                                 .padding(bottom = 96.dp, start = 14.dp, end = 14.dp).fillMaxWidth()
                                 .clickableScale(0.99f) { callMinimized = false },
                             shape = RoundedCornerShape(18.dp),
-                            color = Color(0xFF1C1C1E),
+                            color = AppColors.DarkSurface,
                             shadowElevation = 8.dp,
                         ) {
                             Row(
@@ -527,7 +537,7 @@ fun TabutRoot(app: TabutApplication, inPip: Boolean = false) {
                                     )
                                 }
                                 Box(
-                                    Modifier.size(38.dp).clip(CircleShape).background(Color(0xFF2C2C2E))
+                                    Modifier.size(38.dp).clip(CircleShape).background(AppColors.DarkSurface)
                                         .clickableScale(0.9f) { app.callManager.toggleMute() },
                                     contentAlignment = Alignment.Center,
                                 ) {
@@ -554,6 +564,7 @@ fun TabutRoot(app: TabutApplication, inPip: Boolean = false) {
                                 onMinimize = { callMinimized = true },
                                 pipMode = inPip,
                                 showTimer = showCallTimer,
+                                autoAnswer = callAutoAnswer,
                             )
                         }
                     }

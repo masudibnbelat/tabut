@@ -1,14 +1,20 @@
 package com.example.app.ui.screens
 
 import android.graphics.BitmapFactory
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -26,6 +32,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -35,7 +42,6 @@ import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Image
-import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.People
 import androidx.compose.material.icons.outlined.PlayCircle
@@ -73,6 +79,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -91,6 +98,7 @@ import com.example.app.ui.components.EmptyIllustration
 import com.example.app.ui.components.SettingRowCard
 import com.example.app.ui.components.clickableScale
 import com.example.app.ui.theme.AppDimens
+import com.example.app.ui.theme.AppColors
 import com.example.app.ui.theme.TabutColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -101,6 +109,7 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import com.example.app.ui.components.AlbumIcon
 
 private data class Story(
     val id: String, val author: String, val authorName: String, val hasAvatar: Boolean,
@@ -125,7 +134,10 @@ private fun audienceLabel(visibility: String) = if (visibility == "specific") "S
 fun StoriesScreen(session: Session, api: ApiClient, repository: ChatRepository, onOpenChat: (Contact) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var tab by remember { mutableIntStateOf(0) }
+    // Story and Buddies are swipeable pages: swiping sideways
+    // moves between them with the pager animation, and the tab
+    // indicator slides along with the swipe.
+    val pagerState = androidx.compose.foundation.pager.rememberPagerState(pageCount = { 2 })
     var stories by remember { mutableStateOf(listOf<Story>()) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -139,7 +151,13 @@ fun StoriesScreen(session: Session, api: ApiClient, repository: ChatRepository, 
     val contacts by repository.contacts().collectAsState(initial = emptyList())
     val friends = contacts.filter { it.kind == "chat" && !it.hidden && it.username.isNotBlank() && !it.username.equals(session.username, true) }
     val ownStories = stories.filter { it.author.equals(session.username, true) }
-    val otherStories = stories.filterNot { it.author.equals(session.username, true) }
+    // A hidden (Black Hole) chat's owner is hidden everywhere
+    // normal: no Buddies row (friends already excludes them) and
+    // no stories in the grid either.
+    val hiddenAuthors = contacts.filter { it.hidden }.map { it.username.lowercase() }.toSet()
+    val otherStories = stories.filterNot {
+        it.author.equals(session.username, true) || it.author.lowercase() in hiddenAuthors
+    }
 
     fun visibilityFor(kind: String) = audiencePrefs.getString("vis_$kind", "friends") ?: "friends"
     fun specificFor(kind: String) = audiencePrefs.getStringSet("spec_$kind", emptySet()) ?: emptySet()
@@ -215,13 +233,28 @@ fun StoriesScreen(session: Session, api: ApiClient, repository: ChatRepository, 
                 // intermediate dropdown menu.
                 IconButton({ settingsOpen = true }) { Icon(Icons.Outlined.MoreVert, "Story settings", Modifier.size(24.dp)) }
             }
-            StoryTabs(tab) { tab = it }
+            StoryTabs(pagerState) { index -> scope.launch { pagerState.animateScrollToPage(index) } }
             if (mediaBusy) LinearProgressIndicator(Modifier.fillMaxWidth(), color = TabutColors.Blue)
-            if (tab == 0) Box(Modifier.fillMaxSize()) {
+            androidx.compose.foundation.pager.HorizontalPager(
+                state = pagerState,
+                modifier = Modifier.weight(1f),
+                beyondViewportPageCount = 1,
+            ) { page ->
+                val pageOffset = pagerState.getOffsetFractionForPage(page)
+                Box(
+                    Modifier.fillMaxSize().graphicsLayer {
+                        val distance = kotlin.math.abs(pageOffset).coerceIn(0f, 1f)
+                        alpha = 1f - distance * 0.35f
+                        val scale = 1f - distance * 0.04f
+                        scaleX = scale
+                        scaleY = scale
+                    },
+                ) {
+                    if (page == 0) Box(Modifier.fillMaxSize()) {
                 when {
                     loading && stories.isEmpty() -> CircularProgressIndicator(Modifier.align(Alignment.Center))
                     stories.isEmpty() -> EmptyIllustration(
-                        icon = Icons.Outlined.MenuBook,
+                        icon = AlbumIcon,
                         title = "No stories yet",
                         subtitle = "Tap Add to story to post the first one.",
                         buttonText = "+  Add to story",
@@ -248,7 +281,9 @@ fun StoriesScreen(session: Session, api: ApiClient, repository: ChatRepository, 
                         Text(msg, Modifier.padding(12.dp), color = MaterialTheme.colorScheme.onErrorContainer)
                     }
                 }
-            } else BuddiesTab(friends, onOpenChat)
+                    } else BuddiesTab(friends, onOpenChat)
+                }
+            }
         }
     }
 
@@ -313,30 +348,43 @@ fun StoriesScreen(session: Session, api: ApiClient, repository: ChatRepository, 
 }
 
 @Composable
-private fun StoryTabs(selected: Int, onSelect: (Int) -> Unit) {
+private fun StoryTabs(pagerState: androidx.compose.foundation.pager.PagerState, onSelect: (Int) -> Unit) {
+    val selected = pagerState.targetPage
     Column(Modifier.fillMaxWidth().padding(top = 6.dp)) {
         Row(Modifier.fillMaxWidth()) {
             listOf("Story", "Buddies").forEachIndexed { index, label ->
+                val labelColor by androidx.compose.animation.animateColorAsState(
+                    targetValue = if (selected == index) TabutColors.Blue else MaterialTheme.colorScheme.onSurfaceVariant,
+                    animationSpec = androidx.compose.animation.core.tween(250),
+                    label = "storyTabColor",
+                )
                 Column(
-                    Modifier.weight(1f).clickable { onSelect(index) }.padding(top = 8.dp),
+                    Modifier.weight(1f).clickable { onSelect(index) }.padding(top = 8.dp, bottom = 11.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Text(
                         label,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.W600,
-                        color = if (selected == index) TabutColors.Blue else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Box(
-                        Modifier
-                            .width(56.dp)
-                            .height(3.dp)
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(if (selected == index) TabutColors.Blue else Color.Transparent),
+                        color = labelColor,
                     )
                 }
             }
+        }
+        // The indicator slides with the swipe, following the
+        // pager's page offset frame by frame.
+        androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val tabWidth = maxWidth / 2
+            val fraction = pagerState.currentPage + pagerState.currentPageOffsetFraction
+            val indicatorOffset = tabWidth * fraction + tabWidth / 2 - 28.dp
+            Box(
+                Modifier
+                    .offset(x = indicatorOffset)
+                    .width(56.dp)
+                    .height(3.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(TabutColors.Blue),
+            )
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
     }
@@ -420,7 +468,7 @@ private fun TextStorySheet(onDismiss: () -> Unit, onPost: (String) -> Unit) {
                     modifier = Modifier.weight(1f).height(50.dp),
                     shape = RoundedCornerShape(25.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = Color.Transparent, contentColor = Color.White),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.7f)),
+                    border = androidx.compose.foundation.BorderStroke(0.5.dp, Color.White.copy(alpha = 0.7f)),
                     elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp, pressedElevation = 0.dp),
                 ) { Text("Cancel", fontWeight = FontWeight.W700) }
                 Button(
@@ -563,8 +611,8 @@ private fun StoryViewer(stories: List<Story>, index: Int, session: Session, api:
         }
         if (!story.author.equals(session.username, true) && !story.viewed) runCatching { api.viewStory(session.token, story.id) }
     }
-    Surface(Modifier.fillMaxSize(), color = Color(0xFF10151F)) {
-        Box(Modifier.fillMaxSize().clickable { if (index < stories.lastIndex) onIndex(index + 1) }) {
+    Surface(Modifier.fillMaxSize(), color = AppColors.DarkBackground) {
+        Box(Modifier.fillMaxSize()) {
             bitmap?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
             videoFile?.let { file ->
                 androidx.compose.ui.viewinterop.AndroidView(
@@ -576,7 +624,23 @@ private fun StoryViewer(stories: List<Story>, index: Int, session: Session, api:
             if (story.kind == "text") Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(TabutColors.Blue, Color(0xFF0059B8)))), contentAlignment = Alignment.Center) {
                 Text(story.text, color = Color.White, fontSize = 24.sp, modifier = Modifier.padding(28.dp), lineHeight = 32.sp)
             }
-            Column(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.65f), Color.Transparent, Color.Black.copy(alpha = 0.5f)))).statusBarsPadding().padding(top = 10.dp)) {
+            // Tap zones: right half = next story (past the last
+            // one closes the viewer), left half = previous story.
+            Box(
+                Modifier.fillMaxSize().pointerInput(stories.size, index) {
+                    detectTapGestures { offset ->
+                        if (offset.x < size.width / 2f) {
+                            if (index > 0) onIndex(index - 1)
+                        } else {
+                            if (index < stories.lastIndex) onIndex(index + 1) else onClose()
+                        }
+                    }
+                },
+            )
+            // Home already applied the status-bar inset above this
+            // screen, so no statusBarsPadding here — it left a
+            // blank strip above the header.
+            Column(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.65f), Color.Transparent, Color.Black.copy(alpha = 0.5f)))).padding(top = 6.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClose) { Icon(Icons.Outlined.Close, "Close", tint = Color.White) }
                     AvatarImage(story.author, story.authorName, size = 38.dp)
@@ -599,10 +663,6 @@ private fun StoryViewer(stories: List<Story>, index: Int, session: Session, api:
                 }
                 Spacer(Modifier.weight(1f))
                 if (mediaError != null) Text(mediaError!!, color = Color.White, modifier = Modifier.padding(20.dp))
-                Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.Center) {
-                    if (index > 0) TextButton({ onIndex(index - 1) }) { Text("Previous", color = Color.White) }
-                    if (index < stories.lastIndex) TextButton({ onIndex(index + 1) }) { Text("Next", color = Color.White) }
-                }
             }
         }
     }
@@ -653,7 +713,18 @@ private fun StoryViewer(stories: List<Story>, index: Int, session: Session, api:
             )
         }
     } else LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 6.dp)) {
-        items(friends.sortedBy { it.name.lowercase() }, key = { it.chatId }) { friend ->
+        itemsIndexed(friends.sortedBy { it.name.lowercase() }, key = { _, it -> it.chatId }) { index, friend ->
+            var shown by remember(friend.chatId) { mutableStateOf(false) }
+            LaunchedEffect(friend.chatId) {
+                kotlinx.coroutines.delay(index * 35L)
+                shown = true
+            }
+            AnimatedVisibility(
+                visible = shown,
+                enter = fadeIn(androidx.compose.animation.core.tween(240)) +
+                    slideInVertically(androidx.compose.animation.core.tween(240)) { it / 3 },
+                modifier = Modifier.animateItem(),
+            ) {
             Row(
                 Modifier.fillMaxWidth().clickable { onOpenChat(friend) }.padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -663,6 +734,7 @@ private fun StoryViewer(stories: List<Story>, index: Int, session: Session, api:
                     Text(friend.name.ifBlank { friend.username }, fontSize = 17.sp, fontWeight = FontWeight.W600)
                     Text("@${friend.username}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
                 }
+            }
             }
         }
     }

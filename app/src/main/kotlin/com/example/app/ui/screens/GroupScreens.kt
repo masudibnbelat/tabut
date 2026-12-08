@@ -3,8 +3,6 @@ package com.example.app.ui.screens
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
@@ -26,7 +24,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.filled.Call
-import androidx.compose.material.icons.filled.ChatBubble
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.KeyboardArrowRight
@@ -55,6 +52,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -74,7 +72,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -99,6 +96,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import com.example.app.ui.components.ChatRoundIconFilled
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -148,7 +146,8 @@ fun GroupCreateContent(
                     modifier = Modifier.fillMaxWidth().padding(top = 14.dp),
                     label = { Text("Invite") },
                     singleLine = true,
-                )
+                colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant, unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant),
+)
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 10.dp)) }
                 Button(
                     onClick = {
@@ -175,9 +174,10 @@ fun GroupCreateContent(
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text("Group name") },
                     singleLine = true,
-                )
+                colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant, unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant),
+)
                 Text("Members", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 18.dp, bottom = 6.dp))
-                OutlinedTextField(value = search, onValueChange = { search = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Search contacts") }, singleLine = true)
+                OutlinedTextField(value = search, onValueChange = { search = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Search contacts") }, singleLine = true, colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant, unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant))
                 if (friends.isEmpty()) {
                     Text("Add contacts from New chat first, then create your group.", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 18.dp))
                 } else {
@@ -242,7 +242,6 @@ fun GroupInfoScreen(
     var removeFor by remember { mutableStateOf<String?>(null) }
     var menuFor by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
-    val context = LocalContext.current
 
     LaunchedEffect(groupId) {
         runCatching { details = repository.groupDetails(groupId) }
@@ -260,23 +259,29 @@ fun GroupInfoScreen(
         }
     }
 
-    val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null) scope.launch {
-            val bmp = withContext(Dispatchers.IO) {
-                runCatching { context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) } }.getOrNull()
+    // Group photo goes through the in-app Photo manager, same as
+    // chat and story: gallery grid, then the editor
+    // (crop/markup/rotate), then the edited picture uploads.
+    var photoManagerOpen by remember { mutableStateOf(false) }
+    var editorUri by remember { mutableStateOf<android.net.Uri?>(null) }
+
+    fun uploadEditedPhoto(jpeg: ByteArray) {
+        scope.launch {
+            val bytes = withContext(Dispatchers.IO) {
+                val bmp = runCatching { BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size) }.getOrNull()
+                if (bmp == null) {
+                    jpeg
+                } else {
+                    val scale = minOf(1f, 512f / maxOf(bmp.width, bmp.height))
+                    val scaled = Bitmap.createScaledBitmap(
+                        bmp,
+                        (bmp.width * scale).toInt().coerceAtLeast(1),
+                        (bmp.height * scale).toInt().coerceAtLeast(1),
+                        true,
+                    )
+                    ByteArrayOutputStream().also { scaled.compress(Bitmap.CompressFormat.JPEG, 88, it) }.toByteArray()
+                }
             }
-            if (bmp == null) {
-                error = "Could not read photo."
-                return@launch
-            }
-            val scale = minOf(1f, 512f / maxOf(bmp.width, bmp.height))
-            val scaled = Bitmap.createScaledBitmap(
-                bmp,
-                (bmp.width * scale).toInt().coerceAtLeast(1),
-                (bmp.height * scale).toInt().coerceAtLeast(1),
-                true,
-            )
-            val bytes = ByteArrayOutputStream().also { scaled.compress(Bitmap.CompressFormat.JPEG, 88, it) }.toByteArray()
             action { details = repository.uploadGroupPhoto(groupId, bytes) }
         }
     }
@@ -317,7 +322,7 @@ fun GroupInfoScreen(
                 modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
             )
             Row(Modifier.fillMaxWidth().padding(top = 18.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
-                GroupActionCircle(Icons.Filled.ChatBubble, "Message", primary = true) { onBack() }
+                GroupActionCircle(ChatRoundIconFilled, "Message", primary = true) { onBack() }
                 GroupActionCircle(Icons.Filled.Call, "Audio call") { onCall(false) }
                 GroupActionCircle(Icons.Filled.Videocam, "Video call") { onCall(true) }
                 GroupActionCircle(
@@ -438,7 +443,7 @@ fun GroupInfoScreen(
         var draft by remember { mutableStateOf(value) }
         com.example.app.ui.components.TabutBottomSheet(onDismiss = { rename = null }) {
             com.example.app.ui.components.SheetTitle("Rename group")
-            OutlinedTextField(draft, { draft = it }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp))
+            OutlinedTextField(draft, { draft = it }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant, unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant))
             Spacer(Modifier.height(16.dp))
             com.example.app.ui.components.PillButton("Save", {
                 val text = draft.trim(); rename = null; if (text.isNotEmpty()) action { repository.renameGroup(groupId, text) }
@@ -450,7 +455,7 @@ fun GroupInfoScreen(
         var draft by remember { mutableStateOf("") }
         com.example.app.ui.components.TabutBottomSheet(onDismiss = { addMember = null }) {
             com.example.app.ui.components.SheetTitle("Add member")
-            OutlinedTextField(draft, { draft = it }, label = { Text("Username") }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp))
+            OutlinedTextField(draft, { draft = it }, label = { Text("Username") }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant, unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant))
             Spacer(Modifier.height(16.dp))
             com.example.app.ui.components.PillButton("Add", {
                 val text = draft.trim(); addMember = null; if (text.isNotEmpty()) action { repository.addGroupMember(groupId, text) }
@@ -462,7 +467,7 @@ fun GroupInfoScreen(
         var draft by remember(member) { mutableStateOf(details.nicknames[member.lowercase()] ?: "") }
         com.example.app.ui.components.TabutBottomSheet(onDismiss = { nicknameFor = null }) {
             com.example.app.ui.components.SheetTitle("Nickname for @$member")
-            OutlinedTextField(draft, { draft = it }, label = { Text("Nickname") }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp))
+            OutlinedTextField(draft, { draft = it }, label = { Text("Nickname") }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant, unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant))
             Text(
                 "Leave empty to remove the nickname. Everyone in the group sees it.",
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -531,7 +536,7 @@ fun GroupInfoScreen(
             com.example.app.ui.components.SheetTitle("Group photo")
             GroupInfoRow(Icons.Outlined.Image, "Choose from gallery") {
                 photoOptionsOpen = false
-                pickImage.launch("image/*")
+                photoManagerOpen = true
             }
             if (details.hasPhoto) {
                 GroupInfoRow(Icons.Outlined.Close, "Remove group photo") {
@@ -541,6 +546,19 @@ fun GroupInfoScreen(
             }
             TextButton(onClick = { photoOptionsOpen = false }, modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 6.dp)) { Text("Cancel") }
         }
+    }
+    if (photoManagerOpen) {
+        PhotoManagerScreen(
+            onBack = { photoManagerOpen = false },
+            onPick = { uri -> photoManagerOpen = false; editorUri = uri },
+        )
+    }
+    editorUri?.let { uri ->
+        PhotoEditorScreen(
+            uri = uri,
+            onBack = { editorUri = null },
+            onSend = { bytes, _ -> editorUri = null; uploadEditedPhoto(bytes) },
+        )
     }
     if (showInvite) {
         val code = inviteCode

@@ -424,7 +424,7 @@ fun PhotoEditorScreen(uri: Uri, onBack: () -> Unit, onSend: (ByteArray, String) 
 
             // Bottom toolbar: mode toggle, colours (draw mode), undo, send.
             Column(
-                Modifier.fillMaxWidth().background(Color(0xFF111113)).navigationBarsPadding().padding(horizontal = 16.dp, vertical = 12.dp),
+                Modifier.fillMaxWidth().background(AppColors.DarkBackground).navigationBarsPadding().padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 if (mode == EditorMode.DRAW) {
@@ -432,7 +432,7 @@ fun PhotoEditorScreen(uri: Uri, onBack: () -> Unit, onSend: (ByteArray, String) 
                         MarkupColors.forEach { c ->
                             Box(
                                 Modifier.size(30.dp).clip(CircleShape).background(c)
-                                    .border(if (drawColor == c) 2.5.dp else 1.dp, if (drawColor == c) AppColors.Primary else Color.White.copy(alpha = 0.4f), CircleShape)
+                                    .border(if (drawColor == c) 1.5.dp else 0.5.dp, if (drawColor == c) AppColors.Primary else Color.White.copy(alpha = 0.4f), CircleShape)
                                     .clickable { drawColor = c },
                             )
                         }
@@ -478,7 +478,7 @@ fun PhotoEditorScreen(uri: Uri, onBack: () -> Unit, onSend: (ByteArray, String) 
 @Composable
 private fun EditorModeButton(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, selected: Boolean, onClick: () -> Unit) {
     Surface(
-        color = if (selected) AppColors.Primary else Color(0xFF2C2C2E),
+        color = if (selected) AppColors.Primary else AppColors.DarkSurface,
         shape = RoundedCornerShape(AppDimens.RadiusPill),
         modifier = Modifier.clickableScale(0.94f, onClick),
     ) {
@@ -698,7 +698,7 @@ private fun VideoPreviewScreen(video: GalleryVideo, onBack: () -> Unit, onSend: 
                 }
             }
             Row(
-                Modifier.fillMaxWidth().background(Color(0xFF111113)).navigationBarsPadding().padding(horizontal = 16.dp, vertical = 12.dp),
+                Modifier.fillMaxWidth().background(AppColors.DarkBackground).navigationBarsPadding().padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(formatDuration(video.durationMs), color = Color.White, fontSize = AppDimens.TextBody.scaled(), fontWeight = FontWeight.W600)

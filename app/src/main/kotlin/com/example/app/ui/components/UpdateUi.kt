@@ -45,8 +45,6 @@ import com.example.app.ui.theme.TabutColors
 import com.example.app.update.UpdateManager
 import com.example.app.update.UpdatePhase
 import com.example.app.update.UpdateState
-import java.text.SimpleDateFormat
-import java.util.Date
 import java.util.Locale
 
 /** Refreshes the install-permission answer when the user returns. */
@@ -65,19 +63,37 @@ private fun rememberCanInstall(manager: UpdateManager): Boolean {
 }
 
 /**
- * The About card: app logo, name and version on top, and the
- * whole update system inside the same card — live percentage,
- * downloaded/total size and Cancel while downloading, the
- * install offer when verified, and the auto-download toggle.
+ * The About card: logo, app name, version, and whether this is
+ * the latest version — nothing else. Tapping the card checks
+ * for updates; new versions download automatically, and when
+ * one is ready the card says so and a tap installs it.
  */
 @Composable
 fun AboutUpdateCard(manager: UpdateManager) {
     val state by manager.state.collectAsState()
     val canInstall = rememberCanInstall(manager)
+    // Auto-download is always on now — no toggle to manage.
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        if (!state.autoDownload) manager.setAutoDownload(true)
+    }
     Surface(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 5.dp),
         shape = RoundedCornerShape(AppDimens.RadiusLg),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
+        onClick = {
+            when (state.phase) {
+                UpdatePhase.READY -> manager.launchInstaller()
+                UpdatePhase.AVAILABLE -> manager.downloadNow()
+                UpdatePhase.DOWNLOADING, UpdatePhase.VERIFYING, UpdatePhase.CHECKING -> Unit
+                UpdatePhase.FAILED ->
+                    if (state.latestVersion != null && state.latestVersion != state.currentVersion) {
+                        manager.downloadNow()
+                    } else {
+                        manager.checkNow()
+                    }
+                else -> manager.checkNow()
+            }
+        },
     ) {
         Column(Modifier.padding(horizontal = 16.dp, vertical = 16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -89,8 +105,12 @@ fun AboutUpdateCard(manager: UpdateManager) {
                         fontWeight = FontWeight.W700,
                     )
                     Text(
-                        updateSubtitle(state),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        aboutStatusText(state, canInstall),
+                        color = if (state.phase == UpdatePhase.FAILED) {
+                            TabutColors.DeleteRed
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
                         fontSize = AppDimens.TextCaption,
                         modifier = Modifier.padding(top = 2.dp),
                     )
@@ -110,187 +130,39 @@ fun AboutUpdateCard(manager: UpdateManager) {
                         Icon(Icons.Outlined.CheckCircle, null, Modifier.size(16.dp), tint = TabutColors.Success)
                         Text(" Latest", color = TabutColors.Success, fontSize = 13.sp, fontWeight = FontWeight.W600)
                     }
-                    else -> Text(
-                        "v${state.currentVersion}",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.W600,
-                    )
+                    else -> Unit
                 }
             }
-
-            when (state.phase) {
-                UpdatePhase.DOWNLOADING -> {
-                    Spacer(Modifier.height(16.dp))
-                    Row(verticalAlignment = Alignment.Bottom) {
-                        Text(
-                            "${state.progressPercent}%",
-                            fontSize = 34.sp,
-                            fontWeight = FontWeight.W800,
-                            color = TabutColors.Blue,
-                        )
-                        Spacer(Modifier.width(10.dp))
-                        Text(
-                            "v${state.latestVersion ?: ""}",
-                            fontSize = AppDimens.TextBodyLg,
-                            fontWeight = FontWeight.W600,
-                            modifier = Modifier.padding(bottom = 5.dp),
-                        )
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    val animated by animateFloatAsState(
-                        targetValue = state.progressPercent / 100f,
-                        label = "updateProgress",
-                    )
-                    LinearProgressIndicator(
-                        progress = { animated },
-                        modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(AppDimens.RadiusPill)),
-                        color = TabutColors.Blue,
-                        trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            "${formatBytes(state.downloadedBytes)} of ${formatBytes(state.totalBytes)}",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = AppDimens.TextCaption,
-                            modifier = Modifier.weight(1f),
-                        )
-                        TextButton({ manager.cancelDownload() }) {
-                            Text("Cancel", color = TabutColors.DeleteRed, fontWeight = FontWeight.W600)
-                        }
-                    }
-                }
-
-                UpdatePhase.VERIFYING -> {
-                    Spacer(Modifier.height(14.dp))
-                    Text(
-                        "Download finished. Verifying the file before install…",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = AppDimens.TextCaption,
-                    )
-                }
-
-                UpdatePhase.AVAILABLE -> {
-                    Spacer(Modifier.height(14.dp))
-                    Text(
-                        if (state.downloadedBytes > 0L) {
-                            "Version ${state.latestVersion} is partly downloaded (${state.progressPercent}%). Resume it anytime."
-                        } else {
-                            "Version ${state.latestVersion} is available (${formatBytes(state.totalBytes)})."
-                        },
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = AppDimens.TextCaption,
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    PillButton(
-                        if (state.downloadedBytes > 0L) "Resume download" else "Download update",
-                        { manager.downloadNow() },
-                        Modifier.fillMaxWidth(),
-                    )
-                }
-
-                UpdatePhase.READY -> {
-                    Spacer(Modifier.height(14.dp))
-                    Text(
-                        "Version ${state.latestVersion} is downloaded and verified. Your chats and settings stay on this phone.",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = AppDimens.TextCaption,
-                    )
-                    if (!canInstall) {
-                        Spacer(Modifier.height(10.dp))
-                        InstallPermissionHint()
-                    }
-                    Spacer(Modifier.height(12.dp))
-                    PillButton(
-                        if (canInstall) "Install update" else "Allow install permission",
-                        { manager.launchInstaller() },
-                        Modifier.fillMaxWidth(),
-                    )
-                }
-
-                UpdatePhase.FAILED -> {
-                    Spacer(Modifier.height(14.dp))
-                    Row(verticalAlignment = Alignment.Top) {
-                        Icon(
-                            Icons.Outlined.Info,
-                            null,
-                            Modifier.size(18.dp).padding(top = 1.dp),
-                            tint = TabutColors.DeleteRed,
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            state.errorMessage ?: "Something went wrong. Try again.",
-                            color = TabutColors.DeleteRed,
-                            fontSize = AppDimens.TextCaption,
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                    Spacer(Modifier.height(12.dp))
-                    PillButton(
-                        "Try again",
-                        {
-                            if (state.latestVersion != null &&
-                                state.latestVersion != state.currentVersion
-                            ) manager.downloadNow() else manager.checkNow()
-                        },
-                        Modifier.fillMaxWidth(),
-                    )
-                    TextButton(
-                        { manager.openReleasePage() },
-                        modifier = Modifier.align(Alignment.CenterHorizontally),
-                    ) { Text("Open GitHub releases") }
-                }
-
-                UpdatePhase.CHECKING -> {
-                    Spacer(Modifier.height(14.dp))
-                    Text(
-                        "Checking GitHub for a newer version…",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = AppDimens.TextCaption,
-                    )
-                }
-
-                UpdatePhase.UP_TO_DATE, UpdatePhase.IDLE -> {
-                    Spacer(Modifier.height(14.dp))
-                    Text(
-                        if (state.lastCheckedAt > 0L) {
-                            "Last checked ${formatCheckedAt(state.lastCheckedAt)}."
-                        } else {
-                            "New versions download in the background when Tabut opens."
-                        },
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = AppDimens.TextCaption,
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    PillButton(
-                        "Check for updates",
-                        { manager.checkNow() },
-                        Modifier.fillMaxWidth(),
-                    )
-                }
-            }
-
-            Spacer(Modifier.height(16.dp))
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            Spacer(Modifier.height(12.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        "Download automatically",
-                        fontSize = AppDimens.TextBody,
-                        fontWeight = FontWeight.W600,
-                    )
-                    Text(
-                        "New versions download in the background when Tabut opens",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = AppDimens.TextCaption,
-                        modifier = Modifier.padding(top = 2.dp),
-                    )
-                }
-                TabutSwitch(state.autoDownload) { manager.setAutoDownload(it) }
+            if (state.phase == UpdatePhase.DOWNLOADING) {
+                Spacer(Modifier.height(12.dp))
+                val animated by animateFloatAsState(
+                    targetValue = state.progressPercent / 100f,
+                    label = "updateProgress",
+                )
+                LinearProgressIndicator(
+                    progress = { animated },
+                    modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(AppDimens.RadiusPill)),
+                    color = TabutColors.Blue,
+                    trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                )
             }
         }
+    }
+}
+
+private fun aboutStatusText(state: UpdateState, canInstall: Boolean): String {
+    val current = "v${state.currentVersion}"
+    return when (state.phase) {
+        UpdatePhase.DOWNLOADING -> "$current · Downloading v${state.latestVersion ?: ""} · ${state.progressPercent}%"
+        UpdatePhase.VERIFYING -> "$current · Verifying v${state.latestVersion ?: ""}…"
+        UpdatePhase.READY ->
+            if (canInstall) "$current · v${state.latestVersion ?: ""} ready — tap to install"
+            else "$current · v${state.latestVersion ?: ""} ready — tap to allow install"
+        UpdatePhase.AVAILABLE -> "$current · v${state.latestVersion ?: ""} available — tap to download"
+        UpdatePhase.CHECKING -> "$current · Checking for updates…"
+        UpdatePhase.FAILED -> "$current · ${state.errorMessage ?: "Update check failed"} — tap to retry"
+        UpdatePhase.UP_TO_DATE -> "$current · You're on the latest version"
+        UpdatePhase.IDLE -> "$current · Tap to check for updates"
     }
 }
 
@@ -388,19 +260,6 @@ private fun InstallPermissionHint() {
     }
 }
 
-private fun updateSubtitle(state: UpdateState): String {
-    return when (state.phase) {
-        UpdatePhase.DOWNLOADING -> "Downloading v${state.latestVersion ?: ""} · ${state.progressPercent}%"
-        UpdatePhase.VERIFYING -> "Verifying v${state.latestVersion ?: ""}…"
-        UpdatePhase.READY -> "v${state.latestVersion ?: ""} ready to install"
-        UpdatePhase.AVAILABLE -> "v${state.latestVersion ?: ""} available"
-        UpdatePhase.CHECKING -> "Checking for updates…"
-        UpdatePhase.FAILED -> "Update needs attention"
-        UpdatePhase.UP_TO_DATE -> "You're on the latest version · v${state.currentVersion}"
-        UpdatePhase.IDLE -> "Current version · v${state.currentVersion}"
-    }
-}
-
 private fun formatBytes(bytes: Long): String {
     if (bytes <= 0L) return "0 MB"
     val mb = bytes / (1024.0 * 1024.0)
@@ -409,9 +268,4 @@ private fun formatBytes(bytes: Long): String {
     } else {
         String.format(Locale.US, "%.0f KB", bytes / 1024.0)
     }
-}
-
-private fun formatCheckedAt(timestamp: Long): String {
-    val format = SimpleDateFormat("d MMM, HH:mm", Locale.US)
-    return format.format(Date(timestamp))
 }

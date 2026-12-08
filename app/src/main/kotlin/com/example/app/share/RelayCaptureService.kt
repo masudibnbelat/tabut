@@ -240,6 +240,13 @@ class RelayCaptureService : Service() {
             svc.stopAllInternal()
             return true
         }
+
+        /// Live quality tier from ShareEngine's backpressure
+        /// control: 0 = slow link, 1 = normal, 2 = fast link.
+        fun setQualityTier(tier: Int) {
+            val svc = instance ?: return
+            svc.captureHandler?.post { svc.applyQualityTier(tier) }
+        }
     }
 
     private class JpegFrame(val bytes: ByteArray, val width: Int, val height: Int)
@@ -260,10 +267,34 @@ class RelayCaptureService : Service() {
     private var mediaProjection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
     private var screenReader: ImageReader? = null
-    private var screenJpegQuality: Int = 60
+    private var screenJpegQuality: Int = 55
     private var screenTargetWidth: Int = 720
-    private var screenFrameIntervalMs: Long = 166L
+    private var screenFrameIntervalMs: Long = 200L
     private var screenLastSentAt: Long = 0L
+    private var screenEncodeScale: Float = 0.82f
+    private var lastScreenHash: Int = 0
+    private var hasScreenHash: Boolean = false
+
+    /// Tier 0 = slow link, 1 = normal, 2 = fast link. Lower
+    /// tiers shrink the encoded picture and slow the frame
+    /// rate so a weak uplink carries motion instead of a
+    /// growing queue of stale frames.
+    private fun applyQualityTier(tier: Int) {
+        when (tier) {
+            0 -> {
+                screenJpegQuality = 42; screenFrameIntervalMs = 280L; screenEncodeScale = 0.62f
+                cameraJpegQuality = 45; cameraFrameIntervalMs = 280L; cameraEncodeScale = 0.6f
+            }
+            2 -> {
+                screenJpegQuality = 68; screenFrameIntervalMs = 150L; screenEncodeScale = 1.0f
+                cameraJpegQuality = 65; cameraFrameIntervalMs = 166L; cameraEncodeScale = 1.0f
+            }
+            else -> {
+                screenJpegQuality = 55; screenFrameIntervalMs = 200L; screenEncodeScale = 0.82f
+                cameraJpegQuality = 55; cameraFrameIntervalMs = 200L; cameraEncodeScale = 0.8f
+            }
+        }
+    }
 
     // Camera state.
     private var cameraDevice: CameraDevice? = null
@@ -272,6 +303,7 @@ class RelayCaptureService : Service() {
     private var cameraJpegQuality: Int = 55
     private var cameraTargetWidth: Int = 480
     private var cameraFrameIntervalMs: Long = 200L
+    private var cameraEncodeScale: Float = 0.8f
     private var cameraLastSentAt: Long = 0L
     private var cameraRotationDegrees: Int = 0
     private var cameraStarting: Boolean = false
@@ -558,13 +590,15 @@ class RelayCaptureService : Service() {
             }
             "960" -> {
                 screenTargetWidth = 960
-                screenJpegQuality = 75
-                screenFrameIntervalMs = 125L
+                screenJpegQuality = 68
+                screenFrameIntervalMs = 150L
+                screenEncodeScale = 1.0f
             }
             else -> {
                 screenTargetWidth = 720
-                screenJpegQuality = 60
-                screenFrameIntervalMs = 166L
+                screenJpegQuality = 55
+                screenFrameIntervalMs = 200L
+                screenEncodeScale = 0.82f
             }
         }
         val resultCode = intent.getIntExtra("resultCode", Activity.RESULT_CANCELED)
@@ -683,15 +717,49 @@ class RelayCaptureService : Service() {
         } catch (_: Exception) {
             return
         }
+        // Static-screen skip: an unchanged picture sends nothing
+        // (1 s heartbeat aside), keeping the link free so real
+        // motion goes out immediately instead of queueing
+        // behind identical frames.
+        val hash = screenHash(image)
+        if (hasScreenHash && hash == lastScreenHash && now - screenLastSentAt < 900L) {
+            try {
+                image.close()
+            } catch (_: Exception) {
+            }
+            return
+        }
         screenLastSentAt = now
         try {
             val frame = screenImageToJpeg(image) ?: return
+            lastScreenHash = hash
+            hasScreenHash = true
             listener?.onVideo(frame.bytes, frame.width, frame.height)
         } finally {
             try {
                 image.close()
             } catch (_: Exception) {
             }
+        }
+    }
+
+    /// Cheap change hash: sample the RGBA buffer every N bytes.
+    /// Absolute reads only — the buffer position is untouched.
+    private fun screenHash(image: Image): Int {
+        return try {
+            val buffer = image.planes[0].buffer
+            val capacity = buffer.capacity()
+            if (capacity <= 0) return 0
+            val step = maxOf(1, capacity / 512)
+            var hash = 0
+            var i = 0
+            while (i < capacity) {
+                hash = hash * 31 + buffer.get(i).toInt()
+                i += step
+            }
+            hash
+        } catch (_: Exception) {
+            0
         }
     }
 
@@ -712,9 +780,22 @@ class RelayCaptureService : Service() {
             } else {
                 bitmap
             }
+            // Lower tiers encode a smaller picture: fewer bytes
+            // per frame keeps motion flowing on a slow uplink.
+            val scaled = if (screenEncodeScale < 0.99f) {
+                Bitmap.createScaledBitmap(
+                    cropped,
+                    maxOf(2, (cropped.width * screenEncodeScale).toInt()),
+                    maxOf(2, (cropped.height * screenEncodeScale).toInt()),
+                    true,
+                )
+            } else {
+                cropped
+            }
             val out = ByteArrayOutputStream()
-            cropped.compress(Bitmap.CompressFormat.JPEG, screenJpegQuality, out)
-            val frame = JpegFrame(out.toByteArray(), cropped.width, cropped.height)
+            scaled.compress(Bitmap.CompressFormat.JPEG, screenJpegQuality, out)
+            val frame = JpegFrame(out.toByteArray(), scaled.width, scaled.height)
+            if (scaled !== cropped) scaled.recycle()
             if (cropped !== bitmap) cropped.recycle()
             bitmap.recycle()
             frame
@@ -776,8 +857,9 @@ class RelayCaptureService : Service() {
         when (intent.getStringExtra("quality") ?: "480") {
             "720" -> {
                 cameraTargetWidth = 720
-                cameraJpegQuality = 65
-                cameraFrameIntervalMs = 166L
+                cameraJpegQuality = 55
+                cameraFrameIntervalMs = 200L
+                cameraEncodeScale = 0.8f
             }
             else -> {
                 cameraTargetWidth = 480
@@ -1020,7 +1102,7 @@ class RelayCaptureService : Service() {
                 out,
             )
             val jpeg = out.toByteArray()
-            if (cameraRotationDegrees == 0) {
+            if (cameraRotationDegrees == 0 && cameraEncodeScale >= 0.99f) {
                 JpegFrame(jpeg, image.width, image.height)
             } else {
                 rotateJpeg(jpeg) ?: JpegFrame(jpeg, image.width, image.height)
@@ -1073,9 +1155,22 @@ class RelayCaptureService : Service() {
             val rotated = Bitmap.createBitmap(
                 bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true,
             )
+            // Lower tiers encode a smaller picture so motion
+            // survives a slow uplink.
+            val scaled = if (cameraEncodeScale < 0.99f) {
+                Bitmap.createScaledBitmap(
+                    rotated,
+                    maxOf(2, (rotated.width * cameraEncodeScale).toInt()),
+                    maxOf(2, (rotated.height * cameraEncodeScale).toInt()),
+                    true,
+                )
+            } else {
+                rotated
+            }
             val out = ByteArrayOutputStream()
-            rotated.compress(Bitmap.CompressFormat.JPEG, cameraJpegQuality, out)
-            val frame = JpegFrame(out.toByteArray(), rotated.width, rotated.height)
+            scaled.compress(Bitmap.CompressFormat.JPEG, cameraJpegQuality, out)
+            val frame = JpegFrame(out.toByteArray(), scaled.width, scaled.height)
+            if (scaled !== rotated) scaled.recycle()
             if (rotated !== bitmap) rotated.recycle()
             bitmap.recycle()
             frame

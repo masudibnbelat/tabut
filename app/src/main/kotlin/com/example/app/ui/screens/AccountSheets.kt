@@ -48,11 +48,11 @@ fun RecoveryWordsSheet(hasWords: Boolean, api: ApiClient, token: String, onDismi
         SheetTitle(if (hasWords) "Change recovery words" else "Set recovery words")
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("Choose 1 to 3 words you will remember. These same words reset your account password and your Black Hole PIN. We never show them back.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            OutlinedTextField(words, { words = it }, label = { Text("Secret words (1-3 words)") }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp))
-            OutlinedTextField(confirm, { confirm = it }, label = { Text("Confirm secret words") }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp))
+            OutlinedTextField(words, { words = it }, label = { Text("Secret words (1-3 words)") }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant, unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant))
+            OutlinedTextField(confirm, { confirm = it }, label = { Text("Confirm secret words") }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant, unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant))
             OutlinedTextField(password, { password = it.filter(Char::isDigit) }, label = { Text("Current password") }, singleLine = true,
                 visualTransformation = PasswordVisualTransformation(), keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp))
+                modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant, unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant))
             error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
         }
         Spacer(Modifier.height(16.dp))
@@ -89,7 +89,7 @@ fun DeleteAccountSheet(wordsSet: Boolean?, username: String, api: ApiClient, onS
                 Text("Set your recovery words in Settings first.", color = MaterialTheme.colorScheme.error)
                 PillButton("Set recovery words", onSetWords, Modifier.fillMaxWidth())
             } else {
-                OutlinedTextField(words, { words = it }, label = { Text("Secret words (1-3 words)") }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp))
+                OutlinedTextField(words, { words = it }, label = { Text("Secret words (1-3 words)") }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant, unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant))
                 Text("Enter your secret words to delete your account.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
             }

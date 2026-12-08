@@ -25,6 +25,9 @@ import javax.crypto.Mac
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
+/** Drop a video frame when more than this many bytes are still queued on the socket. */
+private const val MAX_QUEUED_VIDEO_BYTES = 96L * 1024L
+
 /** Encrypted JPEG/PCM relay transport; the server never receives a media key. */
 class ShareEngine(private val context: Context, private val token: String, private val api: ApiClient, private val username: String, private val onInvite: (String, JSONObject) -> Unit) : RelayFrameListener {
     enum class State { IDLE, STARTING, LIVE, ENDED, ERROR }
@@ -74,6 +77,17 @@ class ShareEngine(private val context: Context, private val token: String, priva
     @Volatile private var audioSeq = 0
     @Volatile private var stopping = false
     @Volatile private var captureStart: CaptureStart? = null
+    // Adaptive send control: drop video frames while the socket
+    // queue is backed up, and step capture quality down/up to
+    // match the link. Without this a slow uplink queues stale
+    // frames and the viewer watches a frozen past.
+    @Volatile private var qualityTier = 1
+    @Volatile private var sentVideoWindow = 0
+    @Volatile private var droppedVideoWindow = 0
+    @Volatile private var goodWindows = 0
+    @Volatile private var windowStartedAt = 0L
+    @Volatile private var pendingRemoteVideo: ByteArray? = null
+    @Volatile private var remoteDecodeScheduled = false
     private var ready = java.util.concurrent.CompletableFuture<Unit>()
     private val sendExecutor = Executors.newSingleThreadExecutor()
     private val client = OkHttpClient.Builder().pingInterval(20, TimeUnit.SECONDS).readTimeout(0, TimeUnit.SECONDS).build()
@@ -87,6 +101,7 @@ class ShareEngine(private val context: Context, private val token: String, priva
 
     suspend fun start(peer: String, displayName: String, kindName: String) {
         stop()
+        qualityTier = 1; sentVideoWindow = 0; droppedVideoWindow = 0; goodWindows = 0; windowStartedAt = 0L
         stopping = false; _error.value = null; _state.value = State.STARTING
         host = true
         try {
@@ -190,13 +205,33 @@ class ShareEngine(private val context: Context, private val token: String, priva
         if (data.isEmpty()) return
         val expectedRole: Byte = if (host) 1 else 0
         if (data[0] != expectedRole) return
+        // Video: keep only the newest frame waiting to decode,
+        // so a slow decode never builds a stale backlog.
+        if (data.size > 1 && data[1].toInt() == 1) {
+            pendingRemoteVideo = data
+            if (!remoteDecodeScheduled) {
+                remoteDecodeScheduled = true
+                sendExecutor.execute {
+                    while (true) {
+                        val frame = pendingRemoteVideo ?: break
+                        pendingRemoteVideo = null
+                        runCatching {
+                            val clear = decrypt(frame.copyOfRange(1, frame.size)) ?: return@runCatching
+                            if (clear[0].toInt() == 1) {
+                                val bmp = BitmapFactory.decodeByteArray(clear, 1, clear.size - 1) ?: return@runCatching
+                                if (host) { _viewerFrame.value = bmp; _viewerVideoOn.value = true } else _remoteFrame.value = bmp
+                            }
+                        }
+                    }
+                    remoteDecodeScheduled = false
+                }
+            }
+            return
+        }
         sendExecutor.execute {
             runCatching {
                 val clear = decrypt(data.copyOfRange(1, data.size)) ?: return@execute
-                if (clear[0].toInt() == 1) {
-                    val bmp = BitmapFactory.decodeByteArray(clear, 1, clear.size - 1) ?: return@execute
-                    if (host) { _viewerFrame.value = bmp; _viewerVideoOn.value = true } else _remoteFrame.value = bmp
-                } else if (clear[0].toInt() == 2 && (!host || true)) RelayAudioPlayer.play(clear.copyOfRange(1, clear.size))
+                if (clear[0].toInt() == 2) RelayAudioPlayer.play(clear.copyOfRange(1, clear.size))
             }
         }
     }
@@ -217,6 +252,14 @@ class ShareEngine(private val context: Context, private val token: String, priva
         if (_state.value != State.LIVE && _state.value != State.STARTING) return
         sendExecutor.execute {
             val secret = key ?: return@execute
+            // Backpressure: if the socket still holds unsent
+            // bytes, this video frame is already stale — drop
+            // it so the next one goes out near-live.
+            if (kind == 1 && (socket?.queueSize() ?: 0L) > MAX_QUEUED_VIDEO_BYTES) {
+                droppedVideoWindow++
+                adjustQualityIfNeeded()
+                return@execute
+            }
             try {
                 val seq = if (kind == 1) videoSeq++ else audioSeq++
                 val nonce = ByteArray(12).also { SecureRandom().nextBytes(it) }
@@ -226,8 +269,47 @@ class ShareEngine(private val context: Context, private val token: String, priva
                 val encrypted = cipher.doFinal(payload)
                 val out = ByteBuffer.allocate(5 + 12 + encrypted.size).order(ByteOrder.BIG_ENDIAN).put(kind.toByte()).putInt(seq).put(nonce).put(encrypted).array()
                 socket?.send(ByteString.of(*out))
+                if (kind == 1) {
+                    sentVideoWindow++
+                    adjustQualityIfNeeded()
+                }
             } catch (_: Exception) { }
         }
+    }
+
+    /// Every ~15 video frames (or 3 s) compare sent vs dropped:
+    /// heavy dropping steps quality down, a clean run steps it
+    /// back up. Runs on the send executor.
+    private fun adjustQualityIfNeeded() {
+        val now = System.currentTimeMillis()
+        if (windowStartedAt == 0L) {
+            windowStartedAt = now
+            return
+        }
+        val total = sentVideoWindow + droppedVideoWindow
+        if (total < 15 && now - windowStartedAt < 3000L) return
+        if (total > 0) {
+            val dropRatio = droppedVideoWindow.toFloat() / total
+            when {
+                dropRatio > 0.25f && qualityTier > 0 -> {
+                    qualityTier--
+                    RelayCaptureService.setQualityTier(qualityTier)
+                    goodWindows = 0
+                }
+                droppedVideoWindow == 0 -> {
+                    goodWindows++
+                    if (goodWindows >= 3 && qualityTier < 2) {
+                        qualityTier++
+                        RelayCaptureService.setQualityTier(qualityTier)
+                        goodWindows = 0
+                    }
+                }
+                else -> goodWindows = 0
+            }
+        }
+        sentVideoWindow = 0
+        droppedVideoWindow = 0
+        windowStartedAt = now
     }
 
     private fun decrypt(frame: ByteArray): ByteArray? {
@@ -291,6 +373,8 @@ class ShareEngine(private val context: Context, private val token: String, priva
     fun toggleSpeaker() { RelayAudioPlayer.useSpeaker = !RelayAudioPlayer.useSpeaker }
 
     fun stop() {
+        qualityTier = 1; sentVideoWindow = 0; droppedVideoWindow = 0; goodWindows = 0; windowStartedAt = 0L
+        pendingRemoteVideo = null
         stopping = true
         if (_state.value == State.LIVE || _state.value == State.STARTING) _state.value = State.ENDED
         releaseCapture()

@@ -25,7 +25,7 @@ import com.example.app.R
  */
 object MessageNotifier {
     private const val MESSAGE_CHANNEL = "tabut_messages"
-    private const val CALL_CHANNEL = "tabut_calls"
+    private const val CALL_CHANNEL = "tabut_calls_incoming"
     private const val CALL_NOTIFICATION_ID = 7001
 
     private fun ensureChannels(context: Context) {
@@ -89,7 +89,7 @@ object MessageNotifier {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val notification = NotificationCompat.Builder(context, MESSAGE_CHANNEL)
-            .setSmallIcon(R.drawable.ic_notification)
+            .setSmallIcon(R.drawable.ic_chat_round)
             .setContentTitle(title.ifBlank { "Tabut" })
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
@@ -124,6 +124,17 @@ object MessageNotifier {
             openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
+        val answerIntent = Intent(context, MainActivity::class.java).apply {
+            action = Intent.ACTION_VIEW
+            data = Uri.parse("tabut://call/answer")
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
+        val answerPending = PendingIntent.getActivity(
+            context,
+            CALL_NOTIFICATION_ID + 1,
+            answerIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
         val builder = NotificationCompat.Builder(context, CALL_CHANNEL)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(peerName.ifBlank { "Tabut call" })
@@ -133,6 +144,8 @@ object MessageNotifier {
             .setOngoing(true)
             .setAutoCancel(false)
             .setContentIntent(pending)
+            .addAction(0, "Answer", answerPending)
+            .addAction(0, "Decline", com.example.app.call.CallForegroundService.endPendingIntent(context))
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT < 34 || manager.canUseFullScreenIntent()) {
             builder.setFullScreenIntent(pending, true)

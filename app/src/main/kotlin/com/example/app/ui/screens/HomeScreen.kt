@@ -29,14 +29,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.ChatBubble
-import androidx.compose.material.icons.rounded.ChatBubble as ChatBubbleFilled
-import androidx.compose.material.icons.rounded.MenuBook as MenuBookFilled
-import androidx.compose.material.icons.rounded.Settings as SettingsFilled
 import androidx.compose.material.icons.outlined.Create
 import androidx.compose.material.icons.outlined.GroupAdd
 import androidx.compose.material.icons.outlined.Image
-import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.PersonAdd
@@ -102,6 +97,7 @@ import com.example.app.ui.components.pressScale
 import com.example.app.ui.theme.AppDimens
 import com.example.app.ui.theme.TabutColors
 import kotlinx.coroutines.launch
+import com.example.app.ui.components.ChatRoundIcon
 
 private enum class ChatFilter(val label: String) {
     ALL("All"), PEOPLE("People"), GROUP("Group"), REQUEST("Request")
@@ -133,17 +129,30 @@ fun HomeScreen(
     /** "screen" or "camera" — opens Share preselected to that kind. */
     onOpenShare: () -> Unit = {},
 ) {
-    var tabState by remember { mutableStateOf(homeTab) }
-    val tab = tabState
-    fun setTab(value: Int) { tabState = value; onHomeTabChange(value) }
-    LaunchedEffect(homeTab) { if (homeTab != tabState) tabState = homeTab }
+    val scope = rememberCoroutineScope()
+    // The three tabs live in a pager with every page kept
+    // composed, so switching is instant — no page is rebuilt or
+    // reloaded on a tap. Swiping is off here (Story has its own
+    // Story/Buddies swipe); taps animate to the page.
+    val pagerState = androidx.compose.foundation.pager.rememberPagerState(
+        initialPage = homeTab.coerceIn(0, 2),
+        pageCount = { 3 },
+    )
+    val tab = pagerState.targetPage
+    fun setTab(value: Int) {
+        onHomeTabChange(value)
+        scope.launch { pagerState.animateScrollToPage(value) }
+    }
+    LaunchedEffect(homeTab) {
+        if (homeTab != pagerState.currentPage) pagerState.scrollToPage(homeTab.coerceIn(0, 2))
+    }
+    LaunchedEffect(pagerState.currentPage) { onHomeTabChange(pagerState.currentPage) }
     // Back from Story/Settings returns to Chats instead of leaving the app.
     androidx.activity.compose.BackHandler(enabled = tab != 0) { setTab(0) }
     var filter by remember { mutableStateOf(ChatFilter.ALL) }
     var search by remember { mutableStateOf("") }
     val eyeTaps = remember { mutableListOf<Long>() }
     var eyeTapSignal by remember { androidx.compose.runtime.mutableIntStateOf(0) }
-    val scope = rememberCoroutineScope()
 
     // A single tap opens the Share page, but only after a short wait
     // so three quick taps can land first and open Black Hole instead.
@@ -197,25 +206,16 @@ fun HomeScreen(
             }
         },
         bottomBar = {
-            Surface(color = MaterialTheme.colorScheme.surface) {
-                Column {
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
-                    Row(
-                        // Extra bottom padding lifts the tabs a little
-                        // above the gesture bar instead of sitting on it.
-                        modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 16.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        BottomTab("Chats", Icons.Outlined.ChatBubble, Icons.Rounded.ChatBubbleFilled, tab == 0) { setTab(0) }
-                        BottomTab("Story", Icons.Outlined.MenuBook, Icons.Rounded.MenuBookFilled, tab == 1) { setTab(1) }
-                        BottomTab("Settings", Icons.Outlined.Settings, Icons.Rounded.SettingsFilled, tab == 2) { setTab(2) }
-                    }
-                }
-            }
+            com.example.app.ui.components.MainBottomNav(tab) { setTab(it) }
         },
     ) { padding ->
-        when (tab) {
+        androidx.compose.foundation.pager.HorizontalPager(
+            state = pagerState,
+            modifier = Modifier.fillMaxSize(),
+            userScrollEnabled = false,
+            beyondViewportPageCount = 2,
+        ) { page ->
+        when (page) {
             0 -> Column(Modifier.fillMaxSize().padding(padding)) {
                 Row(
                     Modifier.fillMaxWidth().padding(start = 18.dp, end = 8.dp, top = 2.dp),
@@ -290,6 +290,7 @@ fun HomeScreen(
                 modifier = Modifier.padding(top = padding.calculateTopPadding(), bottom = padding.calculateBottomPadding()),
             )
         }
+        }
     }
 
     if (newChatSheetOpen) {
@@ -314,7 +315,7 @@ fun HomeScreen(
             contentWindowInsets = { androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0) },
         ) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp).navigationBarsPadding().padding(bottom = 24.dp)) {
-                NewSheetTile("New chat", "Start a 1-1 chat with anyone", Icons.Outlined.ChatBubble) {
+                NewSheetTile("New chat", "Start a 1-1 chat with anyone", ChatRoundIcon) {
                     newSheetOpen = false
                     newChatSheetOpen = true
                 }
@@ -401,16 +402,28 @@ private fun ChatList(
                 }
             }
             contacts.isEmpty() -> {
-                Text(
-                    when (filter) {
-                        ChatFilter.ALL -> "No chats yet. Tap + to start one."
-                        ChatFilter.PEOPLE -> "No people yet."
-                        ChatFilter.GROUP -> "No groups yet."
-                        ChatFilter.REQUEST -> "No requests."
-                    },
-                    fontSize = 15.sp,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                )
+                Column(
+                    Modifier.fillMaxWidth().padding(top = 48.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Icon(
+                        ChatRoundIcon,
+                        null,
+                        Modifier.size(56.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                    )
+                    Text(
+                        when (filter) {
+                            ChatFilter.ALL -> "No chats yet. Tap + to start one."
+                            ChatFilter.PEOPLE -> "No people yet."
+                            ChatFilter.GROUP -> "No groups yet."
+                            ChatFilter.REQUEST -> "No requests."
+                        },
+                        fontSize = 15.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                    )
+                }
             }
             else -> LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 if (showSections) {
@@ -586,35 +599,3 @@ private fun subtitleIcon(text: String): Pair<ImageVector, Color>? {
     }
 }
 
-@Composable
-private fun BottomTab(label: String, icon: ImageVector, selectedIcon: ImageVector, selected: Boolean, onClick: () -> Unit) {
-    val container by animateColorAsState(
-        targetValue = if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
-        label = "bottomTabColor",
-    )
-    Surface(
-        color = container,
-        shape = RoundedCornerShape(AppDimens.RadiusPill),
-        modifier = Modifier.clickableScale(0.94f, onClick),
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = if (selected) 20.dp else 16.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Icon(
-                if (selected) selectedIcon else icon,
-                label,
-                Modifier.size(AppDimens.IconLg.scaled()),
-                tint = if (selected) TabutColors.Blue else MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            AnimatedVisibility(
-                visible = selected,
-                enter = expandHorizontally() + fadeIn(),
-                exit = shrinkHorizontally() + fadeOut(),
-            ) {
-                Text(label, color = TabutColors.Blue, fontWeight = FontWeight.W700, fontSize = AppDimens.TextBody)
-            }
-        }
-    }
-}

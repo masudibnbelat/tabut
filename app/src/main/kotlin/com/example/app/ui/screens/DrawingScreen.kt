@@ -183,7 +183,7 @@ fun DrawingScreen(onBack: () -> Unit, onSend: (ByteArray) -> Unit) {
                             Box(
                                 Modifier.size(34.dp).clip(CircleShape).background(Color(value))
                                     .border(
-                                        if (selected) 2.5.dp else 1.dp,
+                                        if (selected) 1.5.dp else 0.5.dp,
                                         if (selected) TabutColors.Blue else MaterialTheme.colorScheme.outline,
                                         CircleShape,
                                     )

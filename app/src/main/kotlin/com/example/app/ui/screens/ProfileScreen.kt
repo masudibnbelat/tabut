@@ -26,7 +26,6 @@ import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.Message
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.PermMedia
@@ -86,6 +85,7 @@ import com.example.app.ui.components.IconTile
 import com.example.app.ui.components.QrCodes
 import com.example.app.ui.theme.TabutColors
 import kotlinx.coroutines.launch
+import com.example.app.ui.components.ChatRoundIcon
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -146,7 +146,7 @@ fun ProfileScreen(
                     AvatarImage(contact.username, displayedName, size = com.example.app.ui.theme.AppDimens.AvatarProfile, kind = contact.kind)
                     Text(displayedName, fontSize = 22.sp, fontWeight = FontWeight.W800, modifier = Modifier.padding(top = 16.dp))
                     Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 18.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
-                        ProfileAction(Icons.Outlined.Message, "Message") { onOpenChat(contact.copy(name = displayedName)) }
+                        ProfileAction(ChatRoundIcon, "Message") { onOpenChat(contact.copy(name = displayedName)) }
                         ProfileAction(Icons.Outlined.Phone, "Audio") { onCall(false) }
                         ProfileAction(Icons.Outlined.Videocam, "Video") { onCall(true) }
                         val muted = contact.muted

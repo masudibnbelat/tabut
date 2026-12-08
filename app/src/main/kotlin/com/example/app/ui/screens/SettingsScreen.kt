@@ -60,6 +60,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -146,7 +148,7 @@ fun SettingsScreen(
     val prefs = remember(session.username) { context.getSharedPreferences("tabut_profiles", android.content.Context.MODE_PRIVATE) }
     var displayName by rememberSaveable(session.username) { mutableStateOf(session.username) }
     var editName by remember { mutableStateOf(false) }
-    var editUsername by remember { mutableStateOf(false) }
+
     var logoutDialog by remember { mutableStateOf(false) }
     var deleteDialog by remember { mutableStateOf(false) }
     var recoveryOpen by remember { mutableStateOf(false) }
@@ -281,10 +283,8 @@ fun SettingsScreen(
                     Text(displayName.ifBlank { session.username }, fontSize = 22.sp, fontWeight = FontWeight.W800)
                     IconButton({ editName = true }, Modifier.size(30.dp)) { Icon(Icons.Outlined.Edit, "Change display name", Modifier.size(17.dp)) }
                 }
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickableScale(0.98f) { editUsername = true }) {
-                    Text("@${session.username}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 15.sp)
-                    IconButton({ editUsername = true }, Modifier.size(30.dp)) { Icon(Icons.Outlined.Edit, "Change username", Modifier.size(16.dp)) }
-                }
+                // The username is not shown on the profile — it is
+                // already inside the QR code and invite link.
                 if (hasAvatar) TextButton({
                     scope.launch {
                         runCatching { api.deleteAvatar(session.token) }.onSuccess {
@@ -446,7 +446,7 @@ fun SettingsScreen(
                             Modifier
                                 .aspectRatio(1f)
                                 .clip(CircleShape)
-                                .then(if (selected == index) Modifier.border(3.dp, TabutColors.Blue, CircleShape) else Modifier)
+                                .then(if (selected == index) Modifier.border(1.5.dp, TabutColors.Blue, CircleShape) else Modifier)
                                 .clickable { selected = index },
                             contentAlignment = Alignment.Center,
                         ) {
@@ -473,25 +473,29 @@ fun SettingsScreen(
         }
     }
 
-    if (editName) EditNameDialog(displayName, onDismiss = { editName = false }, onSave = { name ->
-        scope.launch {
-            busy = true
-            runCatching { api.setDisplayName(session.token, name) }.onSuccess {
-                displayName = name
-                prefs.edit().putString("display_name_${session.username.lowercase()}", name).apply()
-                editName = false
-            }.onFailure { message = it.message }
-            busy = false
-        }
-    })
-    if (editUsername) EditTextDialog("Change username", "@${session.username}", session.username, onDismiss = { editUsername = false }) { name ->
-        scope.launch {
-            busy = true
-            runCatching { authRepository.changeUsername(name) }.onFailure { message = it.message }
-            busy = false
-            editUsername = false
-        }
-    }
+    if (editName) EditProfileDialog(
+        initialName = displayName,
+        initialUsername = session.username,
+        onDismiss = { editName = false },
+        onSave = { name, username ->
+            scope.launch {
+                busy = true
+                var failed: String? = null
+                if (name != displayName) {
+                    runCatching { api.setDisplayName(session.token, name) }.onSuccess {
+                        displayName = name
+                        prefs.edit().putString("display_name_${session.username.lowercase()}", name).apply()
+                    }.onFailure { failed = it.message }
+                }
+                if (failed == null && username != session.username) {
+                    runCatching { authRepository.changeUsername(username) }
+                        .onFailure { failed = it.message }
+                }
+                busy = false
+                if (failed == null) editName = false else message = failed
+            }
+        },
+    )
     if (showMyQr) {
         com.example.app.ui.components.QrModal(
             title = "My QR code",
@@ -565,7 +569,59 @@ fun SettingsScreen(
     }
 }
 
-@Composable fun EditNameDialog(initial: String, onDismiss: () -> Unit, onSave: (String) -> Unit) = EditTextDialog("Display name", "Your name", initial, max = 32, onDismiss = onDismiss, onSave = onSave)
+/** One edit sheet for the profile: name and username together. */
+@Composable fun EditProfileDialog(
+    initialName: String,
+    initialUsername: String,
+    onDismiss: () -> Unit,
+    onSave: (name: String, username: String) -> Unit,
+) {
+    var name by remember { mutableStateOf(initialName) }
+    var username by remember { mutableStateOf(initialUsername) }
+    var error by remember { mutableStateOf<String?>(null) }
+    TabutBottomSheet(onDismiss = onDismiss) {
+        SheetTitle("Edit profile")
+        OutlinedTextField(
+            name, { name = it },
+            singleLine = true,
+            label = { Text("Name") },
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+            ),
+        )
+        Spacer(Modifier.height(12.dp))
+        OutlinedTextField(
+            username, { username = it },
+            singleLine = true,
+            label = { Text("Username") },
+            prefix = { Text("@") },
+            supportingText = error?.let { { Text(it) } }
+                ?: { Text("4-32 lowercase letters, digits, dots or underscores.") },
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+            ),
+        )
+        Spacer(Modifier.height(16.dp))
+        PillButton("Save", {
+            val cleanName = name.trim()
+            val cleanUsername = username.trim().removePrefix("@").lowercase()
+            when {
+                cleanName.isEmpty() -> error = "Enter a name."
+                cleanName.length > 32 -> error = "Name can be at most 32 characters."
+                !Regex("[a-z][a-z0-9._]{3,31}").matches(cleanUsername) ->
+                    error = "Username: 4-32 lowercase letters, digits, dots or underscores, starting with a letter."
+                else -> onSave(cleanName, cleanUsername)
+            }
+        }, Modifier.fillMaxWidth())
+        TextButton(onDismiss, modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 6.dp)) { Text("Cancel") }
+    }
+}
 
 @Composable fun EditTextDialog(title: String, label: String, initial: String, max: Int = 32, onDismiss: () -> Unit, onSave: (String) -> Unit) {
     var text by remember { mutableStateOf(initial) }
@@ -579,7 +635,8 @@ fun SettingsScreen(
             supportingText = error?.let { { Text(it) } },
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(16.dp),
-        )
+        colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant, unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant),
+)
         if (title == "Change username") {
             Text("4-32 lowercase letters, digits, dots or underscores.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }

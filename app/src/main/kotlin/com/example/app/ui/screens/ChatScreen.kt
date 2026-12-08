@@ -436,7 +436,7 @@ fun ChatScreen(
         val target = selectedMessage
         com.example.app.ui.components.TabutBottomSheet(onDismiss = { showEditDialog = false }) {
             com.example.app.ui.components.SheetTitle("Edit message")
-            TextField(value = editText, onValueChange = { editText = it }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp))
+            TextField(value = editText, onValueChange = { editText = it }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), colors = TextFieldDefaults.colors(focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant, unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant, focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent))
             Spacer(Modifier.height(16.dp))
             com.example.app.ui.components.PillButton("Save", {
                 val id = target?.id
@@ -769,7 +769,7 @@ private fun MessageBubble(
                 .widthIn(max = maxBubbleWidth)
                 .clip(shape)
                 .background(bubbleColor)
-                .then(if (selected) Modifier.border(2.dp, TabutColors.Blue, shape) else Modifier)
+                .then(if (selected) Modifier.border(1.dp, TabutColors.Blue, shape) else Modifier)
                 .combinedClickable(onClick = { onReply(message) }, onLongClick = { onSelect(message) })
                 .padding(horizontal = 12.dp, vertical = 8.dp),
         ) {

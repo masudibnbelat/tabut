@@ -37,7 +37,7 @@ object TabutColors {
     val HairlineLight = AppColors.OutlineLight
     val PageDark = AppColors.BackgroundDark
     val SurfaceDark = AppColors.CardDark
-    val SurfaceDarkHigh = Color(0xFF2A2A2C)
+    val SurfaceDarkHigh = AppColors.DarkHover
     val IconTileDark = AppColors.IconTileDark
     val ChatBackgroundLight = AppColors.ChatBackgroundLight
     val ChatBackgroundDark = AppColors.ChatBackgroundDark
@@ -95,29 +95,31 @@ private val DarkScheme = darkColorScheme(
     onTertiary = Color.White,
     error = TabutColors.ErrorDark,
     onError = Color.White,
-    background = AppColors.BackgroundDark,
+    // Two-colour dark palette: page background #181819; card,
+    // input, navbar, border and hover/pressed surfaces #323232.
+    background = AppColors.DarkBackground,
     onBackground = AppColors.TextPrimaryDark,
-    surface = AppColors.SurfaceDark,
+    surface = AppColors.DarkBackground,
     onSurface = AppColors.TextPrimaryDark,
-    surfaceVariant = AppColors.CardDark,
+    surfaceVariant = AppColors.DarkSurface,
     onSurfaceVariant = AppColors.TextSecondaryDark,
-    surfaceContainerLowest = Color(0xFF0A0A0C),
-    surfaceContainerLow = AppColors.CardDark,
-    surfaceContainer = Color(0xFF232325),
-    surfaceContainerHigh = Color(0xFF2A2A2C),
-    surfaceContainerHighest = Color(0xFF343436),
-    outline = Color(0xFF48484C),
+    surfaceContainerLowest = AppColors.DarkBackground,
+    surfaceContainerLow = AppColors.DarkSurface,
+    surfaceContainer = AppColors.DarkSurface,
+    surfaceContainerHigh = AppColors.DarkHover,
+    surfaceContainerHighest = AppColors.DarkHover,
+    outline = AppColors.DarkSurface,
     outlineVariant = AppColors.OutlineDark,
 )
 
 private val AmoledScheme = DarkScheme.copy(
     background = AppColors.BackgroundAmoled,
-    surface = Color(0xFF0D0D0F),
-    surfaceContainerLowest = Color(0xFF000000),
-    surfaceContainerLow = AppColors.CardAmoled,
-    surfaceContainer = Color(0xFF1A1A1C),
-    surfaceContainerHigh = Color(0xFF222224),
-    surfaceContainerHighest = Color(0xFF2A2A2C),
+    surface = AppColors.BackgroundAmoled,
+    surfaceContainerLowest = AppColors.BackgroundAmoled,
+    surfaceContainerLow = AppColors.DarkSurface,
+    surfaceContainer = AppColors.DarkSurface,
+    surfaceContainerHigh = AppColors.DarkHover,
+    surfaceContainerHighest = AppColors.DarkHover,
 )
 
 private fun tabutShapes(scale: Float) = Shapes(

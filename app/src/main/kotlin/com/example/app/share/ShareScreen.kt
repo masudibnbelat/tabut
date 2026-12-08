@@ -6,7 +6,11 @@ import android.media.projection.MediaProjectionManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
@@ -20,7 +24,9 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -40,6 +46,9 @@ import androidx.compose.material.icons.rounded.Cameraswitch
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.FullscreenExit
+import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.Monitor
@@ -48,7 +57,6 @@ import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.VideocamOff
 import androidx.compose.material.icons.rounded.Visibility
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -56,11 +64,11 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -75,6 +83,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -90,7 +99,6 @@ import androidx.compose.ui.unit.sp
 import com.example.app.data.model.Session
 import com.example.app.data.remote.ApiClient
 import com.example.app.data.repository.ChatRepository
-import com.example.app.ui.components.FilterPill
 import com.example.app.ui.components.clickableScale
 import com.example.app.ui.theme.TabutColors
 import androidx.compose.material.icons.outlined.Lock
@@ -198,6 +206,8 @@ fun ShareScreen(
         else -> "Screen Share"
     }
 
+    var expanded by remember { mutableStateOf(false) }
+
     Scaffold(topBar = {
         TopAppBar(
             title = { Text(title, fontSize = AppDimens.TextTitle.scaled(), fontWeight = FontWeight.W700) },
@@ -210,226 +220,365 @@ fun ShareScreen(
         ) {
             if (!inSession) {
                 SegmentedShareJoin(joining) { joining = it }
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(18.dp))
             }
-            if (joining && !inSession) {
-                Text("Paste the share link you received, including its password.", fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                OutlinedTextField(
-                    link, { link = it },
-                    label = { Text("Share link") },
-                    singleLine = false,
-                    minLines = 3,
-                    modifier = Modifier.fillMaxWidth().padding(top = 14.dp),
-                    shape = RoundedCornerShape(16.dp),
-                )
-                PillButton(
-                    "Join share",
-                    { scope.launch { engine.join(link) } },
-                    Modifier.fillMaxWidth().padding(top = 16.dp),
-                    enabled = link.isNotBlank() && state != ShareEngine.State.STARTING,
-                    loading = state == ShareEngine.State.STARTING,
-                )
-            } else {
-                if (!inSession) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterPill("Screen", kind == "screen") { kind = "screen" }
-                        FilterPill("Camera", kind == "camera") { kind = "camera" }
-                    }
-                    Spacer(Modifier.height(12.dp))
-                }
-                // The host watches their own outgoing picture; the
-                // viewer's camera rides along as a small preview.
-                val frame = if (isHost) (local ?: viewer) else remote
-                Box(
-                    Modifier.fillMaxWidth().aspectRatio(1.02f).clip(RoundedCornerShape(AppDimens.Radius2xl.scaled())).background(Color.Black),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    when {
-                        frame != null -> {
-                            // Convert once per frame, not per recomposition.
-                            val frameBitmap = remember(frame) { frame.asImageBitmap() }
-                            Image(frameBitmap, "Live share", Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
-                        }
-                        state == ShareEngine.State.ENDED -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(if (kind == "camera") Icons.Rounded.Videocam else Icons.Rounded.Monitor, null, Modifier.size(52.dp), tint = Color(0xFF8E8E93))
-                            Text("Share ended. The link no longer works.", color = Color(0xFFC7C7CC), fontSize = 14.sp, modifier = Modifier.padding(top = 12.dp))
-                        }
-                        starting || state == ShareEngine.State.STARTING -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            CircularProgressIndicator(color = Color.White, modifier = Modifier.size(30.dp))
-                            Text("Connecting…", color = Color(0xFFC7C7CC), fontSize = 14.sp, modifier = Modifier.padding(top = 12.dp))
-                        }
-                        inSession -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(if (kind == "camera") Icons.Rounded.Videocam else Icons.Rounded.Monitor, null, Modifier.size(52.dp), tint = Color(0xFF8E8E93))
-                            Text(
-                                if (isHost) "Waiting for the other person to join…" else "Connecting to the share…",
-                                color = Color(0xFFC7C7CC),
-                                fontSize = 14.sp,
-                                modifier = Modifier.padding(top = 12.dp),
-                            )
-                        }
-                        else -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(if (kind == "camera") Icons.Rounded.Videocam else Icons.Rounded.Monitor, null, Modifier.size(56.dp), tint = Color(0xFF8E8E93))
-                            Text("Preview appears here once sharing starts.", color = Color(0xFFC7C7CC), fontSize = 14.sp, modifier = Modifier.padding(top = 12.dp))
-                        }
-                    }
-                    val viewerFrame = viewer
-                    if (isHost && viewerFrame != null && local != null) {
-                        Box(
-                            Modifier.align(Alignment.BottomEnd).padding(12.dp).size(84.dp, 112.dp)
-                                .clip(RoundedCornerShape(12.dp)).background(Color.DarkGray),
-                        ) {
-                            Image(viewerFrame.asImageBitmap(), "Viewer camera", Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                        }
-                    }
-                    if (live) {
-                        val livePulse = rememberInfiniteTransition(label = "livePulse")
-                        val dotAlpha by livePulse.animateFloat(
-                            initialValue = 1f, targetValue = 0.4f,
-                            animationSpec = infiniteRepeatable(tween(700), RepeatMode.Reverse),
-                            label = "liveDot",
-                        )
+            AnimatedContent(
+                targetState = joining && !inSession,
+                transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(160)) },
+                label = "shareJoin",
+            ) { showJoin ->
+                if (showJoin) {
+                    Column {
                         Surface(
-                            Modifier.align(Alignment.TopStart).padding(12.dp),
-                            shape = RoundedCornerShape(14.dp),
-                            color = Color(0xFFE5484D),
+                            Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(AppDimens.RadiusXl.scaled()),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
                         ) {
-                            Row(
-                                Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Box(Modifier.size(8.dp).clip(CircleShape).background(Color.White.copy(alpha = dotAlpha)))
-                                Text(
-                                    " LIVE · %02d:%02d".format(elapsed / 60, elapsed % 60),
-                                    color = Color.White,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.W700,
+                            Column(Modifier.padding(16.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Box(
+                                        Modifier.size(40.dp).clip(CircleShape).background(TabutColors.Blue.copy(alpha = 0.14f)),
+                                        contentAlignment = Alignment.Center,
+                                    ) { Icon(Icons.Rounded.Link, null, Modifier.size(20.dp), tint = TabutColors.Blue) }
+                                    Column(Modifier.padding(start = 12.dp)) {
+                                        Text("Join with a link", fontSize = 16.sp, fontWeight = FontWeight.W700)
+                                        Text(
+                                            "Paste the share link you received, including its password.",
+                                            fontSize = 13.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(top = 2.dp),
+                                        )
+                                    }
+                                }
+                                OutlinedTextField(
+                                    link, { link = it },
+                                    label = { Text("Share link") },
+                                    singleLine = false,
+                                    minLines = 3,
+                                    modifier = Modifier.fillMaxWidth().padding(top = 14.dp),
+                                    shape = RoundedCornerShape(16.dp),
+                                colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant, unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant),
+)
+                            }
+                        }
+                        Spacer(Modifier.height(16.dp))
+                        PillButton(
+                            "Join share",
+                            { scope.launch { engine.join(link) } },
+                            Modifier.fillMaxWidth(),
+                            enabled = link.isNotBlank() && state != ShareEngine.State.STARTING,
+                            loading = state == ShareEngine.State.STARTING,
+                        )
+                    }
+                } else {
+                    Column {
+                        if (!inSession) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                KindCard(
+                                    icon = Icons.Rounded.Monitor,
+                                    title = "Screen",
+                                    subtitle = "Your whole screen",
+                                    selected = kind == "screen",
+                                    modifier = Modifier.weight(1f),
+                                ) { kind = "screen" }
+                                KindCard(
+                                    icon = Icons.Rounded.Videocam,
+                                    title = "Camera",
+                                    subtitle = "Front or back camera",
+                                    selected = kind == "camera",
+                                    modifier = Modifier.weight(1f),
+                                ) { kind = "camera" }
+                            }
+                            Spacer(Modifier.height(16.dp))
+                        }
+                        // The host watches their own outgoing picture; the
+                        // viewer's camera rides along as a small preview.
+                        val frame = if (isHost) (local ?: viewer) else remote
+                        Box(
+                            Modifier.fillMaxWidth()
+                                .animateContentSize(tween(300))
+                                .aspectRatio(if (expanded) 0.58f else 1.02f)
+                                .clip(RoundedCornerShape(AppDimens.Radius2xl.scaled()))
+                                .background(Color.Black),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            when {
+                                frame != null -> {
+                                    // Convert once per frame, not per recomposition.
+                                    val frameBitmap = remember(frame) { frame.asImageBitmap() }
+                                    Image(frameBitmap, "Live share", Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                                }
+                                state == ShareEngine.State.ENDED -> PreviewPlaceholder(
+                                    icon = if (kind == "camera") Icons.Rounded.VideocamOff else Icons.Rounded.Monitor,
+                                    title = "Share ended",
+                                    subtitle = "The link no longer works.",
+                                )
+                                starting || state == ShareEngine.State.STARTING -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    CircularProgressIndicator(color = Color.White, modifier = Modifier.size(32.dp))
+                                    Text("Connecting…", color = Color(0xFFC7C7CC), fontSize = 14.sp, modifier = Modifier.padding(top = 14.dp))
+                                }
+                                inSession -> PreviewPlaceholder(
+                                    icon = if (kind == "camera") Icons.Rounded.Videocam else Icons.Rounded.Monitor,
+                                    title = if (isHost) "Waiting for a viewer" else "Connecting",
+                                    subtitle = if (isHost) "Anyone with the link can join." else "Connecting to the share…",
+                                )
+                                else -> PreviewPlaceholder(
+                                    icon = if (kind == "camera") Icons.Rounded.Videocam else Icons.Rounded.Monitor,
+                                    title = if (kind == "camera") "Camera preview" else "Screen preview",
+                                    subtitle = "Your picture appears here once sharing starts.",
                                 )
                             }
-                        }
-                        Icon(
-                            Icons.Rounded.Fullscreen,
-                            null,
-                            Modifier.align(Alignment.TopEnd).padding(12.dp).size(22.dp),
-                            tint = Color.White,
-                        )
-                    }
-                }
-                Spacer(Modifier.height(14.dp))
-                // Encryption status: media is AES-256-GCM encrypted with a
-                // key derived on-device; the server only relays ciphertext.
-                Row(verticalAlignment = Alignment.Top) {
-                    Icon(Icons.Outlined.Lock, null, Modifier.size(AppDimens.IconSm.scaled()).padding(top = 2.dp), tint = AppColors.Success)
-                    Text(
-                        androidx.compose.ui.text.buildAnnotatedString {
-                            withStyle(androidx.compose.ui.text.SpanStyle(fontWeight = FontWeight.W600, color = MaterialTheme.colorScheme.onSurface)) {
-                                append("End-to-end encrypted")
-                            }
-                            withStyle(androidx.compose.ui.text.SpanStyle(color = MaterialTheme.colorScheme.onSurfaceVariant)) {
-                                append(" · only people with the link can watch")
-                            }
-                        },
-                        fontSize = AppDimens.TextBody.scaled(),
-                        modifier = Modifier.weight(1f).padding(start = 6.dp),
-                    )
-                }
-                Spacer(Modifier.height(14.dp))
-                when {
-                    state == ShareEngine.State.ENDED -> {
-                        TextButton(onClick = { startSharing() }, modifier = Modifier.align(Alignment.CenterHorizontally)) {
-                            Text("Start again", color = TabutColors.Blue, fontSize = 16.sp, fontWeight = FontWeight.W700)
-                        }
-                    }
-                    starting || state == ShareEngine.State.STARTING -> {
-                        Text("Starting…", fontSize = 17.sp, fontWeight = FontWeight.W600)
-                        Text("Starting… Android asks for permission first.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp, modifier = Modifier.padding(top = 4.dp))
-                    }
-                    live -> {
-                        Text(
-                            if (isHost) "Sharing to anyone with the link · %02d:%02d".format(elapsed / 60, elapsed % 60)
-                            else "Watching ${share?.kind ?: kind} share · %02d:%02d".format(elapsed / 60, elapsed % 60),
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.W600,
-                        )
-                        if (isHost) {
-                            Text(
-                                hostViewerLine(viewerName, webViewerCount, viewerCount),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontSize = 14.sp,
-                                modifier = Modifier.padding(top = 4.dp),
-                            )
-                        }
-                        Spacer(Modifier.height(14.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            if (kind == "camera" || !isHost) {
-                                TogglePill(
-                                    icon = if (videoOn) Icons.Rounded.Videocam else Icons.Rounded.VideocamOff,
-                                    label = if (videoOn) "Camera on" else "Camera off",
-                                ) { engine.setVideo(!videoOn) }
-                            }
-                            TogglePill(
-                                icon = if (micOn) Icons.Rounded.Mic else Icons.Rounded.MicOff,
-                                label = if (micOn) "Mic on" else "Mic off",
-                            ) { engine.setMic(!micOn) }
-                        }
-                        if (kind == "camera") {
-                            TextButton(onClick = { engine.switchCamera() }, modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 4.dp)) {
-                                Icon(Icons.Rounded.Cameraswitch, null, Modifier.size(18.dp), tint = TabutColors.Blue)
-                                Text(" Switch camera", color = TabutColors.Blue, fontSize = 15.sp, fontWeight = FontWeight.W600)
-                            }
-                        }
-                        Spacer(Modifier.height(8.dp))
-                        Button(
-                            onClick = { engine.stop() },
-                            modifier = Modifier.fillMaxWidth().height(AppDimens.ButtonHeight.scaled()).pressScale(remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, 0.97f),
-                            shape = RoundedCornerShape(AppDimens.RadiusPill),
-                            colors = ButtonDefaults.buttonColors(containerColor = AppColors.RecordRed, contentColor = Color.White),
-                            elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp, pressedElevation = 0.dp),
-                        ) { Text(if (isHost) "Stop sharing" else "Leave share", fontWeight = FontWeight.W700, fontSize = AppDimens.TextBodyLg.scaled()) }
-                        if (isHost) {
-                            share?.let { sessionInfo ->
-                                Spacer(Modifier.height(16.dp))
-                                Surface(
-                                    Modifier.fillMaxWidth(),
-                                    shape = RoundedCornerShape(AppDimens.RadiusXl.scaled()),
-                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            val viewerFrame = viewer
+                            if (isHost && viewerFrame != null && local != null) {
+                                Box(
+                                    Modifier.align(Alignment.BottomEnd).padding(12.dp).size(84.dp, 112.dp)
+                                        .clip(RoundedCornerShape(14.dp)).border(0.5.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(14.dp)).background(Color.DarkGray),
                                 ) {
-                                    Column(Modifier.padding(14.dp)) {
-                                        Text("Share link — opens in any browser, no app needed.", fontSize = 14.sp, fontWeight = FontWeight.W600)
-                                        Text(sessionInfo.link, color = TabutColors.Blue, fontSize = 14.sp, modifier = Modifier.padding(top = 6.dp))
-                                        Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                            Button(
-                                                onClick = { clipboard.setText(AnnotatedString(sessionInfo.link)); message = "Share link copied." },
-                                                modifier = Modifier.weight(1f).height(46.dp),
-                                                shape = RoundedCornerShape(23.dp),
-                                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh, contentColor = MaterialTheme.colorScheme.onSurface),
-                                                elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp, pressedElevation = 0.dp),
-                                            ) { Icon(Icons.Rounded.ContentCopy, null, Modifier.size(16.dp)); Text(" Copy link", fontWeight = FontWeight.W700) }
-                                            Button(
-                                                onClick = {
-                                                    context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
-                                                        type = "text/plain"
-                                                        putExtra(Intent.EXTRA_TEXT, "Watch my ${sessionInfo.kind} share on Tabut: ${sessionInfo.link}")
-                                                    }, "Share link"))
-                                                },
-                                                modifier = Modifier.weight(1f).height(46.dp),
-                                                shape = RoundedCornerShape(23.dp),
-                                                colors = ButtonDefaults.buttonColors(containerColor = TabutColors.Blue, contentColor = Color.White),
-                                                elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp, pressedElevation = 0.dp),
-                                            ) { Icon(Icons.Rounded.Share, null, Modifier.size(16.dp)); Text(" Share…", fontWeight = FontWeight.W700) }
+                                    Image(viewerFrame.asImageBitmap(), "Viewer camera", Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                                }
+                            }
+                            if (live) {
+                                // Top scrim + LIVE badge + viewer chip.
+                                Box(
+                                    Modifier.fillMaxWidth().height(72.dp).align(Alignment.TopCenter)
+                                        .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.55f), Color.Transparent))),
+                                )
+                                val livePulse = rememberInfiniteTransition(label = "livePulse")
+                                val dotAlpha by livePulse.animateFloat(
+                                    initialValue = 1f, targetValue = 0.35f,
+                                    animationSpec = infiniteRepeatable(tween(650), RepeatMode.Reverse),
+                                    label = "liveDot",
+                                )
+                                Surface(
+                                    Modifier.align(Alignment.TopStart).padding(12.dp),
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = Color(0xFFE5484D),
+                                ) {
+                                    Row(
+                                        Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Box(Modifier.size(8.dp).clip(CircleShape).background(Color.White.copy(alpha = dotAlpha)))
+                                        Text(
+                                            " LIVE · %02d:%02d".format(elapsed / 60, elapsed % 60),
+                                            color = Color.White,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.W700,
+                                        )
+                                    }
+                                }
+                                Row(
+                                    Modifier.align(Alignment.TopEnd).padding(12.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    if (isHost) {
+                                        Surface(shape = RoundedCornerShape(14.dp), color = Color.Black.copy(alpha = 0.5f)) {
+                                            Row(
+                                                Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Icon(Icons.Rounded.Visibility, null, Modifier.size(15.dp), tint = Color.White)
+                                                Text(" $viewerCount", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.W700)
+                                            }
+                                        }
+                                    }
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = Color.Black.copy(alpha = 0.5f),
+                                        modifier = Modifier.clickable { expanded = !expanded },
+                                    ) {
+                                        Icon(
+                                            if (expanded) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
+                                            if (expanded) "Shrink preview" else "Expand preview",
+                                            Modifier.padding(7.dp).size(19.dp),
+                                            tint = Color.White,
+                                        )
+                                    }
+                                }
+                                // Bottom scrim + glass controls.
+                                Box(
+                                    Modifier.fillMaxWidth().height(96.dp).align(Alignment.BottomCenter)
+                                        .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.6f)))),
+                                )
+                                Row(
+                                    Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    ControlCircle(
+                                        icon = if (micOn) Icons.Rounded.Mic else Icons.Rounded.MicOff,
+                                        label = if (micOn) "Mute mic" else "Unmute mic",
+                                        active = micOn,
+                                    ) { engine.setMic(!micOn) }
+                                    if (kind == "camera" || !isHost) {
+                                        ControlCircle(
+                                            icon = if (videoOn) Icons.Rounded.Videocam else Icons.Rounded.VideocamOff,
+                                            label = if (videoOn) "Camera off" else "Camera on",
+                                            active = videoOn,
+                                        ) { engine.setVideo(!videoOn) }
+                                    }
+                                    if (kind == "camera") {
+                                        ControlCircle(
+                                            icon = Icons.Rounded.Cameraswitch,
+                                            label = "Switch camera",
+                                            active = true,
+                                        ) { engine.switchCamera() }
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(AppDimens.RadiusPill),
+                                        color = AppColors.RecordRed,
+                                        modifier = Modifier.clickable { engine.stop() },
+                                    ) {
+                                        Row(
+                                            Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Icon(Icons.Rounded.Stop, null, Modifier.size(17.dp), tint = Color.White)
+                                            Text(
+                                                if (isHost) " Stop" else " Leave",
+                                                color = Color.White,
+                                                fontSize = 15.sp,
+                                                fontWeight = FontWeight.W700,
+                                            )
                                         }
                                     }
                                 }
                             }
                         }
-                    }
-                    else -> {
-                        Text("Live · anyone with the link can watch — in the app or any browser.", fontSize = 15.sp)
-                        Spacer(Modifier.height(16.dp))
-                        PillButton(
-                            if (kind == "camera") "Start camera sharing" else "Start screen sharing",
-                            { startSharing() },
+                        Spacer(Modifier.height(14.dp))
+                        // Status + encryption in one quiet card.
+                        Surface(
                             Modifier.fillMaxWidth(),
-                        )
+                            shape = RoundedCornerShape(AppDimens.RadiusXl.scaled()),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        ) {
+                            Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
+                                Text(
+                                    when {
+                                        live && isHost -> hostViewerLine(viewerName, webViewerCount, viewerCount)
+                                        live -> "Watching ${share?.kind ?: kind} share"
+                                        starting || state == ShareEngine.State.STARTING -> "Starting… Android asks for permission first."
+                                        state == ShareEngine.State.ENDED -> "This share has ended."
+                                        else -> "Live · anyone with the link can watch — in the app or any browser."
+                                    },
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.W600,
+                                )
+                                Row(
+                                    Modifier.padding(top = 8.dp),
+                                    verticalAlignment = Alignment.Top,
+                                ) {
+                                    Icon(Icons.Outlined.Lock, null, Modifier.size(AppDimens.IconSm.scaled()).padding(top = 2.dp), tint = AppColors.Success)
+                                    Text(
+                                        androidx.compose.ui.text.buildAnnotatedString {
+                                            withStyle(androidx.compose.ui.text.SpanStyle(fontWeight = FontWeight.W600, color = MaterialTheme.colorScheme.onSurface)) {
+                                                append("End-to-end encrypted")
+                                            }
+                                            withStyle(androidx.compose.ui.text.SpanStyle(color = MaterialTheme.colorScheme.onSurfaceVariant)) {
+                                                append(" · only people with the link can watch")
+                                            }
+                                        },
+                                        fontSize = 13.sp,
+                                        modifier = Modifier.weight(1f).padding(start = 6.dp),
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(16.dp))
+                        AnimatedContent(
+                            targetState = when {
+                                live -> "live"
+                                starting || state == ShareEngine.State.STARTING -> "starting"
+                                state == ShareEngine.State.ENDED -> "ended"
+                                else -> "idle"
+                            },
+                            transitionSpec = {
+                                (fadeIn(tween(240)) + slideInVertically(tween(240)) { it / 3 }) togetherWith fadeOut(tween(140))
+                            },
+                            label = "shareActions",
+                        ) { phase ->
+                            Column {
+                                when (phase) {
+                                    "ended" -> PrimaryShareButton(
+                                        icon = Icons.Rounded.PlayArrow,
+                                        text = "Start again",
+                                    ) { startSharing() }
+                                    "starting" -> PrimaryShareButton(
+                                        icon = Icons.Rounded.PlayArrow,
+                                        text = "Starting…",
+                                        enabled = false,
+                                        loading = true,
+                                    ) {}
+                                    "live" -> {
+                                        if (isHost) {
+                                            share?.let { sessionInfo ->
+                                                Surface(
+                                                    Modifier.fillMaxWidth(),
+                                                    shape = RoundedCornerShape(AppDimens.RadiusXl.scaled()),
+                                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                                ) {
+                                                    Column(Modifier.padding(16.dp)) {
+                                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                                            Icon(Icons.Rounded.Link, null, Modifier.size(18.dp), tint = TabutColors.Blue)
+                                                            Text(
+                                                                " Share link",
+                                                                fontSize = 15.sp,
+                                                                fontWeight = FontWeight.W700,
+                                                            )
+                                                            Spacer(Modifier.weight(1f))
+                                                            Text(
+                                                                "Any browser · no app needed",
+                                                                fontSize = 12.sp,
+                                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            )
+                                                        }
+                                                        Surface(
+                                                            Modifier.fillMaxWidth().padding(top = 12.dp),
+                                                            shape = RoundedCornerShape(14.dp),
+                                                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                        ) {
+                                                            Text(
+                                                                sessionInfo.link,
+                                                                color = TabutColors.Blue,
+                                                                fontSize = 13.sp,
+                                                                maxLines = 2,
+                                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                                            )
+                                                        }
+                                                        Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                                            Button(
+                                                                onClick = { clipboard.setText(AnnotatedString(sessionInfo.link)); message = "Share link copied." },
+                                                                modifier = Modifier.weight(1f).height(48.dp),
+                                                                shape = RoundedCornerShape(24.dp),
+                                                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh, contentColor = MaterialTheme.colorScheme.onSurface),
+                                                                elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp, pressedElevation = 0.dp),
+                                                            ) { Icon(Icons.Rounded.ContentCopy, null, Modifier.size(16.dp)); Text(" Copy link", fontWeight = FontWeight.W700) }
+                                                            Button(
+                                                                onClick = {
+                                                                    context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+                                                                        type = "text/plain"
+                                                                        putExtra(Intent.EXTRA_TEXT, "Watch my ${sessionInfo.kind} share on Tabut: ${sessionInfo.link}")
+                                                                    }, "Share link"))
+                                                                },
+                                                                modifier = Modifier.weight(1f).height(48.dp),
+                                                                shape = RoundedCornerShape(24.dp),
+                                                                colors = ButtonDefaults.buttonColors(containerColor = TabutColors.Blue, contentColor = Color.White),
+                                                                elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp, pressedElevation = 0.dp),
+                                                            ) { Icon(Icons.Rounded.Share, null, Modifier.size(16.dp)); Text(" Share…", fontWeight = FontWeight.W700) }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    else -> PrimaryShareButton(
+                                        icon = if (kind == "camera") Icons.Rounded.Videocam else Icons.Rounded.Monitor,
+                                        text = if (kind == "camera") "Start camera sharing" else "Start screen sharing",
+                                    ) { startSharing() }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -442,64 +591,125 @@ fun ShareScreen(
     }
 }
 
-private fun hostViewerLine(viewerName: String, webCount: Int, totalCount: Int): String = when {
-    viewerName.isNotBlank() && webCount > 0 -> "@$viewerName is watching · $webCount on browser"
-    viewerName.isNotBlank() -> "@$viewerName is watching"
-    webCount == 1 -> "1 viewer watching on browser"
-    webCount > 1 -> "$webCount viewers watching on browser"
-    totalCount > 0 -> "1 viewer watching"
-    else -> "Waiting for a viewer…"
-}
-
 @Composable
-private fun SegmentedShareJoin(joining: Boolean, onChange: (Boolean) -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(26.dp))
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(26.dp))
-            .padding(4.dp),
+private fun PrimaryShareButton(
+    icon: ImageVector,
+    text: String,
+    enabled: Boolean = true,
+    loading: Boolean = false,
+    onClick: () -> Unit,
+) {
+    Button(
+        onClick = onClick,
+        enabled = enabled && !loading,
+        modifier = Modifier.fillMaxWidth().height(AppDimens.ButtonHeight.scaled())
+            .pressScale(remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, 0.97f),
+        shape = RoundedCornerShape(AppDimens.RadiusPill),
+        colors = ButtonDefaults.buttonColors(containerColor = TabutColors.Blue, contentColor = Color.White),
+        elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp, pressedElevation = 0.dp),
     ) {
-        Segment("Share", Icons.Rounded.Check, !joining, Modifier.weight(1f)) { onChange(false) }
-        Segment("Join", Icons.Rounded.Visibility, joining, Modifier.weight(1f)) { onChange(true) }
+        if (loading) {
+            CircularProgressIndicator(color = Color.White, modifier = Modifier.size(20.dp), strokeWidth = 2.5.dp)
+        } else {
+            Icon(icon, null, Modifier.size(20.dp))
+        }
+        Text("  $text", fontWeight = FontWeight.W700, fontSize = AppDimens.TextBodyLg.scaled())
     }
 }
 
 @Composable
-private fun Segment(label: String, icon: ImageVector, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+private fun KindCard(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val bg by animateColorAsState(
+        targetValue = if (selected) TabutColors.Blue.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceContainerLow,
+        animationSpec = tween(220),
+        label = "kindBg",
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (selected) TabutColors.Blue else Color.Transparent,
+        animationSpec = tween(220),
+        label = "kindBorder",
+    )
     Surface(
-        modifier = modifier.clickable(onClick = onClick),
-        shape = RoundedCornerShape(22.dp),
-        color = if (selected) MaterialTheme.colorScheme.surfaceContainerHigh else Color.Transparent,
+        modifier = modifier.clickableScale(0.97f) { onClick() },
+        shape = RoundedCornerShape(AppDimens.RadiusXl.scaled()),
+        color = bg,
     ) {
-        Row(
-            Modifier.padding(vertical = 10.dp),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically,
+        Box(
+            Modifier.border(0.5.dp, borderColor, RoundedCornerShape(AppDimens.RadiusXl.scaled())).padding(16.dp),
         ) {
-            if (selected) {
-                Icon(icon, null, Modifier.size(17.dp), tint = MaterialTheme.colorScheme.onSurface)
-                Spacer(Modifier.width(5.dp))
+            Column {
+                Box(
+                    Modifier.size(46.dp).clip(CircleShape)
+                        .background(if (selected) TabutColors.Blue else MaterialTheme.colorScheme.surfaceContainerHigh),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        icon, null,
+                        Modifier.size(23.dp),
+                        tint = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Text(title, fontSize = 16.sp, fontWeight = FontWeight.W700, modifier = Modifier.padding(top = 12.dp))
+                Text(
+                    subtitle,
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
             }
-            Text(
-                label,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.W600,
-                color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-            )
+            if (selected) {
+                Box(
+                    Modifier.align(Alignment.TopEnd).size(22.dp).clip(CircleShape).background(TabutColors.Blue),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Rounded.Check, null, Modifier.size(14.dp), tint = Color.White)
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun TogglePill(icon: ImageVector, label: String, onClick: () -> Unit) {
-    Surface(
-        modifier = Modifier.clickable(onClick = onClick),
-        shape = RoundedCornerShape(22.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+private fun PreviewPlaceholder(icon: ImageVector, title: String, subtitle: String) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier.padding(horizontal = 28.dp),
     ) {
-        Row(Modifier.padding(horizontal = 16.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(icon, null, Modifier.size(19.dp), tint = MaterialTheme.colorScheme.onSurface)
-            Text(" $label", fontSize = 14.sp, fontWeight = FontWeight.W600)
+        Box(
+            Modifier.size(72.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.08f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, null, Modifier.size(34.dp), tint = Color(0xFFC7C7CC))
         }
+        Text(title, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.W700, modifier = Modifier.padding(top = 16.dp))
+        Text(
+            subtitle,
+            color = Color(0xFFC7C7CC),
+            fontSize = 13.sp,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(top = 6.dp),
+        )
+    }
+}
+
+@Composable
+private fun ControlCircle(icon: ImageVector, label: String, active: Boolean, onClick: () -> Unit) {
+    Surface(
+        shape = CircleShape,
+        color = if (active) Color.White.copy(alpha = 0.92f) else Color.Black.copy(alpha = 0.55f),
+        modifier = Modifier.clickableScale(0.9f) { onClick() },
+    ) {
+        Icon(
+            icon, label,
+            Modifier.padding(13.dp).size(22.dp),
+            tint = if (active) Color(0xFF10151F) else Color.White,
+        )
     }
 }

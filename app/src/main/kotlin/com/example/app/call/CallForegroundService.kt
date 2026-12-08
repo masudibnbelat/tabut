@@ -124,13 +124,8 @@ class CallForegroundService : Service() {
             openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val endIntent = Intent(this, CallForegroundService::class.java).setAction(ACTION_END)
-        val endPending = PendingIntent.getService(
-            this,
-            2,
-            endIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
+        val endPending = endPendingIntent(this)
+        val incoming = state.phase == CallPhase.INCOMING
         val status = when (state.phase) {
             CallPhase.INCOMING -> if (state.video) "Incoming video call" else "Incoming voice call"
             CallPhase.DIALING -> "Ringing..."
@@ -138,32 +133,63 @@ class CallForegroundService : Service() {
             CallPhase.CONNECTED -> formatCallDuration(state.elapsedSeconds)
             else -> ""
         }
-        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
+        // Only an incoming call may pop up over the screen. A call
+        // the user started (or one already running) stays quiet in
+        // the shade: low-importance channel, no heads-up.
+        val builder = NotificationCompat.Builder(this, if (incoming) INCOMING_CHANNEL_ID else ONGOING_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(state.peerName.ifBlank { "Tabut call" })
             .setContentText(status)
             .setCategory(NotificationCompat.CATEGORY_CALL)
-            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setPriority(if (incoming) NotificationCompat.PRIORITY_MAX else NotificationCompat.PRIORITY_LOW)
             .setOngoing(true)
             .setAutoCancel(false)
             .setOnlyAlertOnce(true)
             .setContentIntent(openPending)
-            .addAction(0, "End call", endPending)
-        if (state.phase == CallPhase.INCOMING) {
+        if (incoming) {
+            val answerIntent = Intent(this, MainActivity::class.java).apply {
+                action = Intent.ACTION_VIEW
+                data = Uri.parse("tabut://call/answer")
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            }
+            val answerPending = PendingIntent.getActivity(
+                this,
+                3,
+                answerIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            builder.addAction(0, "Answer", answerPending)
+            builder.addAction(0, "Decline", endPending)
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             if (Build.VERSION.SDK_INT < 34 || nm.canUseFullScreenIntent()) {
                 builder.setFullScreenIntent(openPending, true)
             }
+        } else {
+            builder.addAction(0, "End call", endPending)
         }
         return builder.build()
     }
 
     private fun ensureChannel() {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        if (nm.getNotificationChannel(CHANNEL_ID) == null) {
+        // The old single channel was high-importance, so even the
+        // user's own outgoing call popped up. Channel importance
+        // cannot be lowered after creation, so retire it and use
+        // separate incoming (high) and ongoing (low) channels.
+        runCatching { nm.deleteNotificationChannel(LEGACY_CHANNEL_ID) }
+        if (nm.getNotificationChannel(INCOMING_CHANNEL_ID) == null) {
             nm.createNotificationChannel(
-                NotificationChannel(CHANNEL_ID, "Calls", NotificationManager.IMPORTANCE_HIGH).apply {
-                    description = "Ongoing Tabut calls"
+                NotificationChannel(INCOMING_CHANNEL_ID, "Incoming calls", NotificationManager.IMPORTANCE_HIGH).apply {
+                    description = "Incoming Tabut calls"
+                    setSound(null, null)
+                    enableVibration(false)
+                },
+            )
+        }
+        if (nm.getNotificationChannel(ONGOING_CHANNEL_ID) == null) {
+            nm.createNotificationChannel(
+                NotificationChannel(ONGOING_CHANNEL_ID, "Ongoing calls", NotificationManager.IMPORTANCE_LOW).apply {
+                    description = "Calls in progress"
                     setSound(null, null)
                     enableVibration(false)
                 },
@@ -172,9 +198,23 @@ class CallForegroundService : Service() {
     }
 
     companion object {
-        private const val CHANNEL_ID = "tabut_calls"
+        private const val LEGACY_CHANNEL_ID = "tabut_calls"
+        private const val INCOMING_CHANNEL_ID = "tabut_calls_incoming"
+        private const val ONGOING_CHANNEL_ID = "tabut_calls_ongoing"
         private const val NOTIFICATION_ID = 7002
         private const val ACTION_END = "com.example.app.call.END"
+
+        /** Ends or declines the current call; shared by the call
+         * notifications' Decline / End call actions. */
+        fun endPendingIntent(context: Context): PendingIntent {
+            val endIntent = Intent(context, CallForegroundService::class.java).setAction(ACTION_END)
+            return PendingIntent.getService(
+                context,
+                2,
+                endIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+        }
 
         /** Returns false when Android refuses the start (background
          * restrictions); the caller then falls back to a plain

@@ -55,6 +55,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -78,6 +79,7 @@ import com.example.app.call.CallState
 import com.example.app.call.LiveKitCallManager
 import com.example.app.ui.components.AvatarImage
 import com.example.app.ui.components.clickableScale
+import com.example.app.ui.theme.AppColors
 import com.example.app.ui.theme.TabutColors
 import io.livekit.android.renderer.SurfaceViewRenderer
 import io.livekit.android.room.track.VideoTrack
@@ -85,12 +87,12 @@ import livekit.org.webrtc.EglBase
 import livekit.org.webrtc.RendererCommon
 import livekit.org.webrtc.VideoSink
 
-private val CallControlBg = Color(0xFF2C2C2E)
-private val CallControlBgVideo = Color(0xFF2C2C2E)
+private val CallControlBg = AppColors.DarkSurface
+private val CallControlBgVideo = AppColors.DarkSurface
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun CallScreen(state: CallState, manager: LiveKitCallManager, onMinimize: () -> Unit = {}, pipMode: Boolean = false, showTimer: Boolean = true) {
+fun CallScreen(state: CallState, manager: LiveKitCallManager, onMinimize: () -> Unit = {}, pipMode: Boolean = false, showTimer: Boolean = true, autoAnswer: Boolean = false) {
     val context = LocalContext.current
     val incoming = state.phase == CallPhase.INCOMING
     var audioSheetOpen by remember { mutableStateOf(false) }
@@ -104,6 +106,13 @@ fun CallScreen(state: CallState, manager: LiveKitCallManager, onMinimize: () -> 
         if (state.video) needed += Manifest.permission.CAMERA
         val missing = needed.filter { ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED }
         if (missing.isEmpty()) action() else requestPermissions.launch(missing.toTypedArray())
+    }
+
+    // Answer tapped on the incoming-call notification: accept as
+    // soon as the call screen is up, through the same permission
+    // flow as the on-screen Answer button.
+    LaunchedEffect(autoAnswer, incoming) {
+        if (autoAnswer && incoming) withPermissions { manager.accept() }
     }
 
     // Back leaves the call screen but keeps the call running in
@@ -229,7 +238,7 @@ fun CallScreen(state: CallState, manager: LiveKitCallManager, onMinimize: () -> 
                             Modifier.size(148.dp)
                                 .graphicsLayer { scaleX = ringScale; scaleY = ringScale }
                                 .clip(CircleShape)
-                                .border(2.dp, TabutColors.Blue.copy(alpha = ringAlpha), CircleShape),
+                                .border(1.dp, TabutColors.Blue.copy(alpha = ringAlpha), CircleShape),
                         )
                     }
                     Box(
@@ -295,7 +304,7 @@ fun CallScreen(state: CallState, manager: LiveKitCallManager, onMinimize: () -> 
         ModalBottomSheet(
             onDismissRequest = { audioSheetOpen = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = Color(0xFF1C1C1E),
+            containerColor = AppColors.DarkSurface,
             shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
             dragHandle = null,
             contentWindowInsets = { androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0) },
@@ -303,7 +312,7 @@ fun CallScreen(state: CallState, manager: LiveKitCallManager, onMinimize: () -> 
             Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 24.dp)) {
                 Box(
                     Modifier.padding(top = 10.dp).align(Alignment.CenterHorizontally).size(width = 36.dp, height = 4.dp)
-                        .clip(RoundedCornerShape(2.dp)).background(Color(0xFF48484C)),
+                        .clip(RoundedCornerShape(2.dp)).background(AppColors.DarkSurface),
                 )
                 Text(
                     "Audio output",
@@ -415,7 +424,7 @@ private fun AudioRouteRow(icon: ImageVector, title: String, subtitle: String, se
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
-            Modifier.size(44.dp).clip(CircleShape).background(Color(0xFF2C2C2E)),
+            Modifier.size(44.dp).clip(CircleShape).background(AppColors.DarkSurface),
             contentAlignment = Alignment.Center,
         ) { Icon(icon, null, Modifier.size(21.dp), tint = if (selected) TabutColors.Blue else Color.White.copy(alpha = if (enabled) 1f else 0.4f)) }
         Column(Modifier.weight(1f).padding(start = 14.dp)) {

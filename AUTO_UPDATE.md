@@ -18,7 +18,7 @@ No app store, no manual APK hunting.
    architecture (arm64-v8a on modern phones) downloads in the
    background. The download resumes where it stopped if the
    connection drops.
-3. **Settings → About (Tabut card)** shows the live download percentage,
+3. **Settings → About (Tabut card)** shows the download percentage under the version,
    the downloaded / total size, and a Cancel button.
 4. When the download finishes, Tabut verifies it before offering
    anything: SHA-256 when GitHub provides a digest, the package
@@ -32,9 +32,10 @@ No app store, no manual APK hunting.
    notification says the update is ready; tapping it opens the
    install sheet.
 
-Settings also has a **Download automatically** switch (on by
-default). Turn it off to only be notified in Settings and start
-downloads manually.
+Downloads are automatic: the About card in Settings shows only
+the logo, name, version and whether it is the latest. Tap the
+card to check right away; a ready update installs from the same
+tap.
 
 ## One-time setup: signing secrets on GitHub
 
@@ -133,7 +134,7 @@ can ever show the old API rate-limit error:
 | Install button opens a permission screen | First update on this phone: allow Tabut to install apps, come back, tap Install again. |
 | "GitHub is rate-limiting" | Only Tabut 3.0.8–3.0.9 can show this (they used the hourly-capped GitHub API). Wait the minutes named, or switch Wi-Fi / mobile data, then tap Try again. From 3.1.0 the check uses github.com pages and this error no longer occurs. |
 | Download stopped at some % | Connection dropped. Tap Try again — the download resumes from the saved partial file. |
-| Do not want downloads on mobile data | Settings → About → turn off **Download automatically**. |
+| Downloads on mobile data | New versions download automatically in the background; the APK is about 18 MB. |
 
 ### Workflow failures (GitHub Actions tab)
 

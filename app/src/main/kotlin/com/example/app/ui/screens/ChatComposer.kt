@@ -98,7 +98,7 @@ fun ChatComposer(
             onDraftRestored()
         }
     }
-    Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp) {
+    Surface(color = MaterialTheme.colorScheme.surfaceVariant, tonalElevation = 0.dp) {
         Column(Modifier.imePadding()) {
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
             if (uploadProgress in 0..99) {
@@ -171,8 +171,8 @@ fun ChatComposer(
                     Surface(
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(26.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        border = androidx.compose.foundation.BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
                     ) {
                         Row(
                             Modifier.padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
@@ -288,7 +288,7 @@ private fun RecordingBar(
                 }
             }
             Box(
-                Modifier.size(26.dp).clip(CircleShape).border(1.dp, MaterialTheme.colorScheme.outline, CircleShape),
+                Modifier.size(26.dp).clip(CircleShape).border(0.5.dp, MaterialTheme.colorScheme.outline, CircleShape),
                 contentAlignment = Alignment.Center,
             ) { Text("1", fontSize = 12.sp) }
         }

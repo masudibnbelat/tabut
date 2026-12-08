@@ -8,6 +8,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.*
@@ -32,7 +33,6 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.app.ui.components.formatChatTime
 import kotlinx.coroutines.launch
-import com.example.app.ui.components.clickableScale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -86,28 +86,36 @@ fun BlackHoleScreen(repository: ChatRepository, api: ApiClient, username: String
     } else {
         Scaffold(
             bottomBar = {
-                // Same bottom navigation as Home: Chats / Story / Settings.
-                Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 3.dp) {
-                    Row(
-                        Modifier.fillMaxWidth().navigationBarsPadding().padding(start = 18.dp, end = 18.dp, top = 8.dp, bottom = 16.dp),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        BlackHoleTab("Chats", Icons.Outlined.ChatBubble) { onNavigate(0) }
-                        BlackHoleTab("Story", Icons.Outlined.MenuBook) { onNavigate(1) }
-                        BlackHoleTab("Settings", Icons.Outlined.Settings) { onNavigate(2) }
-                    }
-                }
+                // The main app navbar, not a Black Hole one: tapping
+                // a tab leaves Black Hole for that tab, and coming
+                // back asks for the PIN again.
+                com.example.app.ui.components.MainBottomNav(selectedTab = -1, onSelect = onNavigate)
             },
             topBar = {
             TopAppBar(title = { Text("Black Hole") }, navigationIcon = { IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } }, actions = {
                 IconButton({ changePin = true }) { Icon(Icons.Outlined.Password, "Change Black Hole PIN") }
             })
         }) { padding ->
+            AnimatedVisibility(
+                visible = true,
+                enter = fadeIn(androidx.compose.animation.core.tween(300)) +
+                    slideInVertically(androidx.compose.animation.core.tween(300)) { it / 12 },
+            ) {
             if (hidden.isEmpty()) Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
                 Text("Hidden chats appear here. Long-press a chat in your inbox and choose Hide chat.", Modifier.padding(32.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
             } else LazyColumn(Modifier.fillMaxSize().padding(padding)) {
-                items(hidden, key = { it.chatId }) { chat ->
+                itemsIndexed(hidden, key = { _, it -> it.chatId }) { index, chat ->
+                    var shown by remember(chat.chatId) { mutableStateOf(false) }
+                    LaunchedEffect(chat.chatId) {
+                        kotlinx.coroutines.delay(index * 45L)
+                        shown = true
+                    }
+                    AnimatedVisibility(
+                        visible = shown,
+                        enter = fadeIn(androidx.compose.animation.core.tween(260)) +
+                            slideInVertically(androidx.compose.animation.core.tween(260)) { it / 3 },
+                        modifier = Modifier.animateItem(),
+                    ) {
                     Row(Modifier.fillMaxWidth().clickable { onOpenChat(chat) }.padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
                         AvatarImage(chat.username, chat.name, size = 52.dp, kind = chat.kind)
                         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
@@ -123,7 +131,9 @@ fun BlackHoleScreen(repository: ChatRepository, api: ApiClient, username: String
                             }
                         }
                     }
+                    }
                 }
+            }
             }
         }
     }
@@ -179,8 +189,8 @@ fun BlackHoleScreen(repository: ChatRepository, api: ApiClient, username: String
             com.example.app.ui.components.SheetTitle("Forgot Black Hole PIN")
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Enter your recovery words, then choose a new PIN.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                OutlinedTextField(words, { words = it }, label = { Text("Recovery words") }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp))
-                OutlinedTextField(newPin, { newPin = it.filter(Char::isDigit).take(4) }, singleLine = true, label = { Text("New 4-digit PIN") }, visualTransformation = PasswordVisualTransformation(), keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = KeyboardType.NumberPassword), modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp))
+                OutlinedTextField(words, { words = it }, label = { Text("Recovery words") }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant, unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant))
+                OutlinedTextField(newPin, { newPin = it.filter(Char::isDigit).take(4) }, singleLine = true, label = { Text("New 4-digit PIN") }, visualTransformation = PasswordVisualTransformation(), keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = KeyboardType.NumberPassword), modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant, unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant))
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }
             Spacer(Modifier.height(16.dp))
@@ -198,13 +208,3 @@ fun BlackHoleScreen(repository: ChatRepository, api: ApiClient, username: String
 }
 
 
-@Composable
-private fun BlackHoleTab(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, onClick: () -> Unit) {
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier.clickableScale(0.94f, onClick = onClick).padding(horizontal = 14.dp, vertical = 6.dp),
-    ) {
-        Icon(icon, label, Modifier.size(26.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(label, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
-}

@@ -96,6 +96,13 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Share
 
 /**
  * Press feedback used across the app: the element gently scales down
@@ -321,15 +328,61 @@ fun QrModal(
     // Bottom sheet like every other modal — it slides up from the
     // bottom instead of popping into the centre of the screen.
     TabutBottomSheet(onDismiss = onDismiss) {
-        Text(title, fontSize = AppDimens.TextHeadline.scaled(), fontWeight = FontWeight.W700, modifier = Modifier.align(Alignment.CenterHorizontally))
-        Spacer(Modifier.height(16.dp))
-        if (bitmap != null) {
-            Image(bitmap.asImageBitmap(), "QR code", Modifier.align(Alignment.CenterHorizontally).size(screenWidthPercent(56f).coerceAtMost(240.dp)))
-        } else {
-            Text("Could not make the QR code.", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.align(Alignment.CenterHorizontally))
+        // A person's QR is headed by their @username above the
+        // code (no "My QR code" text); other QRs keep their title.
+        val heading = if (label.startsWith("@")) label else title
+        Box(Modifier.fillMaxWidth()) {
+            Text(
+                heading,
+                fontSize = AppDimens.TextHeadline.scaled(),
+                fontWeight = FontWeight.W800,
+                modifier = Modifier.align(Alignment.Center),
+            )
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                modifier = Modifier.align(Alignment.CenterEnd).clickableScale(0.9f) { onDismiss() },
+            ) {
+                Icon(Icons.Outlined.Close, "Close", Modifier.padding(8.dp).size(20.dp))
+            }
         }
-        Spacer(Modifier.height(12.dp))
-        Text(label, fontWeight = FontWeight.W600, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.align(Alignment.CenterHorizontally))
+        Spacer(Modifier.height(18.dp))
+        var qrShown by remember { mutableStateOf(false) }
+        LaunchedEffect(Unit) { qrShown = true }
+        AnimatedVisibility(
+            visible = qrShown,
+            enter = fadeIn(androidx.compose.animation.core.tween(280)) +
+                androidx.compose.animation.scaleIn(androidx.compose.animation.core.tween(280), initialScale = 0.92f),
+            modifier = Modifier.align(Alignment.CenterHorizontally),
+        ) {
+            Surface(
+                color = Color.White,
+                shape = RoundedCornerShape(AppDimens.Radius2xl.scaled()),
+            ) {
+                if (bitmap != null) {
+                    Image(
+                        bitmap.asImageBitmap(),
+                        "QR code",
+                        Modifier.padding(16.dp).size(screenWidthPercent(56f).coerceAtMost(240.dp)),
+                    )
+                } else {
+                    Text(
+                        "Could not make the QR code.",
+                        color = Color(0xFF8A8A8E),
+                        modifier = Modifier.padding(28.dp),
+                    )
+                }
+            }
+        }
+        if (!label.startsWith("@")) {
+            Spacer(Modifier.height(14.dp))
+            Text(
+                label,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = AppDimens.TextBody.scaled(),
+                modifier = Modifier.align(Alignment.CenterHorizontally),
+            )
+        }
         Spacer(Modifier.height(18.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Surface(
@@ -341,7 +394,14 @@ fun QrModal(
                     TabutToast.show("Copied")
                 },
             ) {
-                Text("Copy link", fontWeight = FontWeight.W700, modifier = Modifier.padding(vertical = 13.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                Row(
+                    Modifier.padding(vertical = 14.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Outlined.ContentCopy, null, Modifier.size(17.dp))
+                    Text(" Copy link", fontWeight = FontWeight.W700)
+                }
             }
             Surface(
                 color = TabutColors.Blue,
@@ -354,10 +414,17 @@ fun QrModal(
                     context.startActivity(android.content.Intent.createChooser(intent, "Share"))
                 },
             ) {
-                Text("Share…", color = Color.White, fontWeight = FontWeight.W700, modifier = Modifier.padding(vertical = 13.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                Row(
+                    Modifier.padding(vertical = 14.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Outlined.Share, null, Modifier.size(17.dp), tint = Color.White)
+                    Text(" Share…", color = Color.White, fontWeight = FontWeight.W700)
+                }
             }
         }
-        TextButton(onClick = onDismiss, modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 8.dp)) { Text("Close") }
+        Spacer(Modifier.height(6.dp))
     }
 }
 
@@ -538,7 +605,7 @@ fun FilterPill(label: String, selected: Boolean, onClick: () -> Unit) {
         color = container,
         shape = RoundedCornerShape(AppDimens.RadiusPill),
         modifier = Modifier
-            .then(if (selected) Modifier else Modifier.border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(AppDimens.RadiusPill)))
+            .then(if (selected) Modifier else Modifier.border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(AppDimens.RadiusPill)))
             .clickableScale(0.94f, onClick),
     ) {
         Text(
@@ -742,7 +809,7 @@ fun PinBoxes(pin: String, showPin: Boolean, modifier: Modifier = Modifier, lengt
                     .clip(RoundedCornerShape(14.dp))
                     .background(MaterialTheme.colorScheme.surfaceContainer)
                     .border(
-                        width = if (active) 2.dp else 1.dp,
+                        width = if (active) 1.dp else 0.5.dp,
                         color = animateColorAsState(
                             targetValue = if (active) TabutColors.Blue else MaterialTheme.colorScheme.outlineVariant,
                             label = "pinBoxBorder",
@@ -988,3 +1055,69 @@ fun formatLastSeen(timestamp: Long?): String {
 }
 
 private fun Color.luminance(): Float = (0.299f * red + 0.587f * green + 0.114f * blue)
+
+/**
+ * The app's main bottom navigation (Chats / Story / Settings),
+ * shared by Home and Black Hole so both show the same bar.
+ * [selectedTab] is 0, 1 or 2; pass -1 where no tab is current
+ * (Black Hole), and tapping a tab there leaves Black Hole for
+ * that tab.
+ */
+@Composable
+fun MainBottomNav(selectedTab: Int, onSelect: (Int) -> Unit) {
+    Surface(color = MaterialTheme.colorScheme.surface) {
+        Column {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
+            Row(
+                // Extra bottom padding lifts the tabs a little
+                // above the gesture bar instead of sitting on it.
+                modifier = Modifier.fillMaxWidth().navigationBarsPadding()
+                    .padding(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 16.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                MainBottomTab("Chats", ChatRoundIcon, ChatRoundIconFilled, selectedTab == 0) { onSelect(0) }
+                MainBottomTab("Story", AlbumIcon, AlbumIcon, selectedTab == 1) { onSelect(1) }
+                MainBottomTab(
+                    "Settings",
+                    Icons.Outlined.Settings,
+                    Icons.Rounded.Settings,
+                    selectedTab == 2,
+                ) { onSelect(2) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MainBottomTab(label: String, icon: ImageVector, selectedIcon: ImageVector, selected: Boolean, onClick: () -> Unit) {
+    val container by animateColorAsState(
+        targetValue = if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
+        label = "bottomTabColor",
+    )
+    Surface(
+        color = container,
+        shape = RoundedCornerShape(AppDimens.RadiusPill),
+        modifier = Modifier.clickableScale(0.94f, onClick),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = if (selected) 20.dp else 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                if (selected) selectedIcon else icon,
+                label,
+                Modifier.size(AppDimens.IconLg.scaled()),
+                tint = if (selected) TabutColors.Blue else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            AnimatedVisibility(
+                visible = selected,
+                enter = expandHorizontally() + fadeIn(),
+                exit = shrinkHorizontally() + fadeOut(),
+            ) {
+                Text(label, color = TabutColors.Blue, fontWeight = FontWeight.W700, fontSize = AppDimens.TextBody)
+            }
+        }
+    }
+}
