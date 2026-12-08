@@ -98,7 +98,10 @@ fun ChatComposer(
             onDraftRestored()
         }
     }
-    Surface(color = MaterialTheme.colorScheme.surfaceVariant, tonalElevation = 0.dp) {
+    // The bar itself stays the screen background so the input
+    // pill below reads as a pill — same-colour bar + pill made
+    // the whole composer look like one flat strip.
+    Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp) {
         Column(Modifier.imePadding()) {
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
             if (uploadProgress in 0..99) {
@@ -170,9 +173,9 @@ fun ChatComposer(
                 ) {
                     Surface(
                         modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(26.dp),
+                        shape = RoundedCornerShape(28.dp),
                         color = MaterialTheme.colorScheme.surfaceVariant,
-                        border = androidx.compose.foundation.BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     ) {
                         Row(
                             Modifier.padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
@@ -215,7 +218,7 @@ fun ChatComposer(
                         val hasText = input.isNotBlank()
                         val showSend = hasText || kind == "note"
                         Box(
-                            Modifier.size(52.dp).clip(CircleShape).background(TabutColors.Blue)
+                            Modifier.size(48.dp).clip(CircleShape).background(TabutColors.Blue)
                                 .clickableScale(0.9f) {
                                     if (showSend) {
                                         val text = input.trim()

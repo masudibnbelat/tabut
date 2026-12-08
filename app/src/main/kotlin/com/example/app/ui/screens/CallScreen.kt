@@ -133,7 +133,16 @@ fun CallScreen(state: CallState, manager: LiveKitCallManager, onMinimize: () -> 
             if (previousLightNav != null) controller?.isAppearanceLightNavigationBars = previousLightNav
         }
     }
-    Box(Modifier.fillMaxSize().background(Color.Black)) {
+    // Call background from the colour variables, not flat
+    // black: a soft vertical wash from the bar tone down to
+    // the page tone, so the call screen belongs to the app.
+    Box(
+        Modifier.fillMaxSize().background(
+            androidx.compose.ui.graphics.Brush.verticalGradient(
+                listOf(AppColors.DarkCardHigh, AppColors.DarkBar, AppColors.DarkBackground),
+            ),
+        ),
+    ) {
         if (pipMode) {
             // Picture-in-picture window: video only, no controls.
             when {
@@ -190,7 +199,7 @@ fun CallScreen(state: CallState, manager: LiveKitCallManager, onMinimize: () -> 
                     contentAlignment = Alignment.TopCenter,
                 ) {
                     Box(
-                        Modifier.size(148.dp).clip(CircleShape).background(Color.White),
+                        Modifier.size(148.dp).clip(CircleShape).background(AppColors.DarkCard),
                         contentAlignment = Alignment.Center,
                     ) {
                         AvatarImage(state.peer, state.peerName, size = 148.dp)
@@ -200,7 +209,7 @@ fun CallScreen(state: CallState, manager: LiveKitCallManager, onMinimize: () -> 
             if (state.remoteVideo != null && state.localVideo != null && state.cameraOn) {
                 Box(
                     Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(top = 64.dp, end = 14.dp).size(104.dp, 150.dp)
-                        .clip(RoundedCornerShape(14.dp)).background(Color.DarkGray),
+                        .clip(RoundedCornerShape(14.dp)).background(AppColors.DarkCard),
                 ) {
                     LiveKitVideo(state.localVideo!!, manager, Modifier.fillMaxSize(), mirror = true)
                 }
@@ -222,6 +231,14 @@ fun CallScreen(state: CallState, manager: LiveKitCallManager, onMinimize: () -> 
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Box(contentAlignment = Alignment.Center) {
+                    // Soft blue glow behind the avatar.
+                    Box(
+                        Modifier.size(300.dp).clip(CircleShape).background(
+                            androidx.compose.ui.graphics.Brush.radialGradient(
+                                listOf(TabutColors.Blue.copy(alpha = 0.22f), Color.Transparent),
+                            ),
+                        ),
+                    )
                     if (state.phase in listOf(CallPhase.DIALING, CallPhase.CONNECTING, CallPhase.INCOMING)) {
                         val pulse = rememberInfiniteTransition(label = "ringPulse")
                         val ringScale by pulse.animateFloat(
@@ -242,7 +259,7 @@ fun CallScreen(state: CallState, manager: LiveKitCallManager, onMinimize: () -> 
                         )
                     }
                     Box(
-                        Modifier.size(148.dp).clip(CircleShape).background(Color.White),
+                        Modifier.size(148.dp).clip(CircleShape).background(AppColors.DarkCard),
                         contentAlignment = Alignment.Center,
                     ) {
                         AvatarImage(state.peer, state.peerName, size = 148.dp)

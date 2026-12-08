@@ -95,31 +95,34 @@ private val DarkScheme = darkColorScheme(
     onTertiary = Color.White,
     error = TabutColors.ErrorDark,
     onError = Color.White,
-    // Two-colour dark palette: page background #181819; card,
-    // input, navbar, border and hover/pressed surfaces #323232.
+    // Tonal ladder around the user's anchors (#181819 page,
+    // #323232 raised): bars sit one step above the page, cards
+    // above bars, inputs at the raised tone, borders lighter
+    // than every fill so edges stay readable.
     background = AppColors.DarkBackground,
     onBackground = AppColors.TextPrimaryDark,
-    surface = AppColors.DarkBackground,
+    surface = AppColors.DarkBar,
     onSurface = AppColors.TextPrimaryDark,
     surfaceVariant = AppColors.DarkSurface,
     onSurfaceVariant = AppColors.TextSecondaryDark,
     surfaceContainerLowest = AppColors.DarkBackground,
-    surfaceContainerLow = AppColors.DarkSurface,
-    surfaceContainer = AppColors.DarkSurface,
-    surfaceContainerHigh = AppColors.DarkHover,
+    surfaceContainerLow = AppColors.DarkCard,
+    surfaceContainer = AppColors.DarkCardHigh,
+    surfaceContainerHigh = AppColors.DarkSurface,
     surfaceContainerHighest = AppColors.DarkHover,
-    outline = AppColors.DarkSurface,
-    outlineVariant = AppColors.OutlineDark,
+    outline = Color(0xFF4A4A4B),
+    outlineVariant = AppColors.DarkBorder,
 )
 
 private val AmoledScheme = DarkScheme.copy(
     background = AppColors.BackgroundAmoled,
-    surface = AppColors.BackgroundAmoled,
+    surface = Color(0xFF101011),
+    surfaceVariant = AppColors.DarkCardHigh,
     surfaceContainerLowest = AppColors.BackgroundAmoled,
-    surfaceContainerLow = AppColors.DarkSurface,
-    surfaceContainer = AppColors.DarkSurface,
-    surfaceContainerHigh = AppColors.DarkHover,
-    surfaceContainerHighest = AppColors.DarkHover,
+    surfaceContainerLow = AppColors.CardAmoled,
+    surfaceContainer = Color(0xFF212122),
+    surfaceContainerHigh = AppColors.DarkCardHigh,
+    surfaceContainerHighest = AppColors.DarkSurface,
 )
 
 private fun tabutShapes(scale: Float) = Shapes(

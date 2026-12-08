@@ -161,7 +161,9 @@ private fun aboutStatusText(state: UpdateState, canInstall: Boolean): String {
         UpdatePhase.AVAILABLE -> "$current · v${state.latestVersion ?: ""} available — tap to download"
         UpdatePhase.CHECKING -> "$current · Checking for updates…"
         UpdatePhase.FAILED -> "$current · ${state.errorMessage ?: "Update check failed"} — tap to retry"
-        UpdatePhase.UP_TO_DATE -> "$current · You're on the latest version"
+        // Up to date needs no sentence — the green "Latest" badge
+        // already says it, so the line is just the version.
+        UpdatePhase.UP_TO_DATE -> current
         UpdatePhase.IDLE -> "$current · Tap to check for updates"
     }
 }

@@ -28,22 +28,31 @@ object AppColors {
     val IconTileLight = Color(0xFFEAF2FF)
     val IconTileDark = Color(0xFF24344D)
 
-    // Dark-mode palette (the user's two colours): every dark
-    // background uses DarkBackground, and every raised surface —
-    // card, input, navbar, border, hover/pressed — uses DarkSurface.
+    // Dark-mode palette, built as a tonal ladder around the
+    // user's two anchor colours — page #181819 and raised
+    // #323232 — with steps between them so bars, cards, inputs
+    // and borders each read at their own level instead of all
+    // flattening into one tone:
+    //   page #181819 → bar #1F1F20 → card #262627 →
+    //   card-high #2B2B2C → raised/input #323232 →
+    //   hover #3A3A3B, borders #3F3F40.
     val DarkBackground = Color(0xFF181819)
+    val DarkBar = Color(0xFF1F1F20)
+    val DarkCard = Color(0xFF262627)
+    val DarkCardHigh = Color(0xFF2B2B2C)
     val DarkSurface = Color(0xFF323232)
-    val DarkHover = DarkSurface
+    val DarkHover = Color(0xFF3A3A3B)
+    val DarkBorder = Color(0xFF3F3F40)
 
     // Surfaces
     val BackgroundLight = Color(0xFFFFFFFF)
     val BackgroundDark = DarkBackground
     val BackgroundAmoled = Color(0xFF000000)
     val SurfaceLight = Color(0xFFFFFFFF)
-    val SurfaceDark = DarkBackground
+    val SurfaceDark = DarkBar
     val CardLight = Color(0xFFF6F6F7)
-    val CardDark = DarkSurface
-    val CardAmoled = DarkSurface
+    val CardDark = DarkCard
+    val CardAmoled = Color(0xFF1A1A1B)
     val ChatBackgroundLight = Color(0xFFEDE9F7)
     val ChatBackgroundDark = DarkBackground
 
@@ -53,7 +62,7 @@ object AppColors {
     val TextSecondaryLight = Color(0xFF8A8A8E)
     val TextSecondaryDark = Color(0xFF9B9BA1)
     val OutlineLight = Color(0xFFE9E9EB)
-    val OutlineDark = DarkSurface
+    val OutlineDark = DarkBorder
 
     // Status
     val Success = Color(0xFF2ECC71)
