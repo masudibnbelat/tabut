@@ -258,6 +258,10 @@ fun ChatScreen(
     var stickerOpen by remember { mutableStateOf(false) }
     var drawingOpen by remember { mutableStateOf(false) }
 
+    // Tabut's own camera (CameraScreen) — never the phone's
+    // default camera app. Shots go through the photo editor.
+    var cameraOpen by remember { mutableStateOf(false) }
+
     // System back closes the open panel first, then leaves the chat.
     androidx.activity.compose.BackHandler(enabled = cameraOpen || drawingOpen || stickerOpen || attachOpen || groupInfoOpen || photoManagerOpen || videoManagerOpen || editorUri != null) {
         cameraOpen = false
@@ -307,9 +311,6 @@ fun ChatScreen(
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri -> if (uri != null) sendUri(uri) }
     val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri -> if (uri != null) sendUri(uri) }
     val documentPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) sendUri(uri) }
-    // Tabut's own camera (CameraScreen) — never the phone's
-    // default camera app. Shots go through the photo editor.
-    var cameraOpen by remember { mutableStateOf(false) }
     fun launchCamera() { cameraOpen = true }
     val cameraPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) launchCamera() else error = "Camera permission is required."
