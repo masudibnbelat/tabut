@@ -92,7 +92,6 @@ import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.ui.graphics.graphicsLayer
 import android.media.MediaPlayer
 import androidx.compose.material.icons.outlined.PushPin
-import androidx.compose.material.icons.automirrored.outlined.Forward
 import androidx.compose.material.icons.outlined.BrokenImage
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -767,7 +766,7 @@ fun ChatScreen(
                             showEditDialog = true
                         }
                         SelectionAction(
-                            Icons.AutoMirrored.Outlined.Forward,
+                            com.example.app.ui.components.ForwardIcon,
                             "Forward",
                             destructive = false,
                             enabled = selectedForBar.deletedBy == null && !selectedForBar.decryptFailed && !selectedForBar.viewOnce &&
@@ -1002,7 +1001,7 @@ fun ChatScreen(
                                 )
                             }
                             Icon(
-                                Icons.AutoMirrored.Outlined.Forward,
+                                com.example.app.ui.components.ForwardIcon,
                                 null,
                                 Modifier.size(20.dp),
                                 tint = TabutColors.Blue,
@@ -1464,7 +1463,7 @@ private fun ForwardButton(onClick: () -> Unit) {
         contentAlignment = Alignment.Center,
     ) {
         Icon(
-            Icons.AutoMirrored.Outlined.Forward,
+            com.example.app.ui.components.ForwardIcon,
             "Forward message",
             Modifier.size(18.dp),
             tint = TabutColors.Blue,
@@ -1993,7 +1992,7 @@ private fun MediaViewer(
                             Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Icon(Icons.AutoMirrored.Outlined.Forward, null, Modifier.size(17.dp), tint = Color.White)
+                            Icon(com.example.app.ui.components.ForwardIcon, null, Modifier.size(17.dp), tint = Color.White)
                             Text(" Forward", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.W700)
                         }
                     }
