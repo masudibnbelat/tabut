@@ -45,7 +45,7 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
@@ -193,7 +193,7 @@ fun ChatScreen(
     var selectedMessage by remember { mutableStateOf<ChatMessage?>(null) }
     // Where the selected bubble sits on screen, so the reaction
     // bar can float right next to it while everything else blurs.
-    var selectedRect by remember { mutableStateOf<IntRect?>(null) }
+    var selectedRect by remember { mutableStateOf<Rect?>(null) }
     LaunchedEffect(selectedMessage?.id) { if (selectedMessage == null) selectedRect = null }
     var viewingMedia by remember { mutableStateOf<ChatMessage?>(null) }
     var showEditDialog by remember { mutableStateOf(false) }

@@ -443,11 +443,6 @@ class LiveKitCallManager(
                     is RoomEvent.Connected, is RoomEvent.Reconnected, is RoomEvent.ParticipantConnected,
                     is RoomEvent.ParticipantDisconnected, is RoomEvent.TrackSubscribed, is RoomEvent.TrackUnsubscribed,
                     is RoomEvent.TrackPublished, is RoomEvent.TrackUnpublished,
-                    // Our own camera publishes asynchronously after
-                    // setCameraEnabled; without these the self-view
-                    // track never reached the UI state and the mini
-                    // preview never appeared.
-                    is RoomEvent.LocalTrackPublished, is RoomEvent.LocalTrackUnpublished,
                     is RoomEvent.TrackMuted, is RoomEvent.TrackUnmuted -> refreshTracks()
                     is RoomEvent.Disconnected -> if (_state.value.phase !in listOf(CallPhase.IDLE, CallPhase.ENDED)) {
                         fail(if (event.reason == DisconnectReason.CLIENT_INITIATED) "Call ended" else "LiveKit disconnected: ${event.reason}")
@@ -456,6 +451,18 @@ class LiveKitCallManager(
                     else -> Unit
                 }
               }
+            }
+        }
+        scope.launch {
+            // Our own camera/mic publish asynchronously after
+            // setCameraEnabled/setMicrophoneEnabled, and the
+            // room events above do not cover local publishes in
+            // this SDK version. Any local-participant event
+            // (publish, unpublish, mute) refreshes the track
+            // state, so the self-view mini preview appears as
+            // soon as the camera track lands.
+            runCatching {
+                newRoom.localParticipant.events.events.collect { refreshTracks() }
             }
         }
         scope.launch {
