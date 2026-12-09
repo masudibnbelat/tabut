@@ -93,7 +93,9 @@ fun ChatComposer(
 ) {
     // The draft lives here, not in ChatScreen: typing then recomposes
     // only the composer, never the message list above it.
-    var input by androidx.compose.runtime.remember(username) { androidx.compose.runtime.mutableStateOf("") }
+    // Saveable so the draft survives the composer being swapped
+    // out for the selection action bar and back.
+    var input by androidx.compose.runtime.saveable.rememberSaveable(username) { androidx.compose.runtime.mutableStateOf("") }
     androidx.compose.runtime.LaunchedEffect(restoreDraft) {
         if (restoreDraft != null) {
             input = restoreDraft

@@ -48,12 +48,8 @@ class MainActivity : ComponentActivity() {
         val app = application as TabutApplication
         app.updateManager.onForeground()
         // Returning to the app: reconnect at once instead of
-        // waiting out the socket backoff, and make sure the
-        // background connection service is running.
+        // waiting out the socket backoff.
         app.socket.reconnectNow()
-        if (app.authRepository.session.value != null) {
-            com.example.app.notify.ConnectionService.start(this)
-        }
     }
 
     /** A tapped FCM notification carries its routing in intent

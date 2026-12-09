@@ -48,6 +48,11 @@ object TabutColors {
     val ErrorDark = Color(0xFFFF453A)
     val RequestAmber = Color(0xFFB45309)
     val DeleteRed = Color(0xFFD32F2F)
+    // Deep dark red for filled destructive buttons (Log out,
+    // Delete account, Delete message): white text on top.
+    // DeleteRed stays for small text/icon accents, where the
+    // dark red would be hard to read on a dark background.
+    val DeleteRedDark = Color(0xFF8B1E1E)
     val DeleteTileLight = AppColors.DangerContainerLight
     val StoryTeal = Color(0xFF00897B)
     val CallRed = AppColors.Danger

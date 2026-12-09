@@ -29,9 +29,14 @@ class TabutMessagingService : FirebaseMessagingService() {
         val app = application as? TabutApplication
 
         // Any push means the server has something for us:
-        // reconnect now so the stored envelopes sync.
-        ConnectionService.start(applicationContext)
-        runCatching { app?.socket?.reconnectNow() }
+        // reconnect now so the stored envelopes sync. This is
+        // the WhatsApp model — no persistent foreground
+        // service, FCM is the wake-up.
+        runCatching {
+            val session = app?.authRepository?.session?.value
+            if (session != null) app.socket.connect(session.token, session.username)
+            app?.socket?.reconnectNow()
+        }
 
         when (type) {
             "call" -> {

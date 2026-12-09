@@ -169,6 +169,12 @@ fun HomeScreen(
     androidx.activity.compose.BackHandler(enabled = tab != 0) { setTab(0) }
     var filter by remember { mutableStateOf(ChatFilter.ALL) }
     var search by remember { mutableStateOf("") }
+    // Coming back to Chats from any other tab always lands on
+    // the All filter — a Group/People/Unread filter never
+    // stays stuck across a tab switch.
+    LaunchedEffect(tab) {
+        if (tab == 0) filter = ChatFilter.ALL
+    }
     // Returning from the background out of Black Hole/Share:
     // Chats tab, All filter, no leftover search.
     LaunchedEffect(resetNonce) {
@@ -575,7 +581,7 @@ private fun ChatList(
             Text("This removes the chat and its messages from this phone.", color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(18.dp))
             Surface(
-                color = TabutColors.DeleteRed,
+                color = TabutColors.DeleteRedDark,
                 shape = RoundedCornerShape(AppDimens.RadiusPill),
                 modifier = Modifier.fillMaxWidth().clickableScale(0.97f) {
                     scope.launch { repository.deleteChat(contact.chatId) }

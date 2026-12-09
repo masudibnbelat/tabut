@@ -364,9 +364,9 @@ fun SettingsScreen(
         }
         item {
             SettingRowCard(
-                Icons.Outlined.NotificationsActive, "Background connection",
-                if (batteryOk) "On — messages and calls arrive in the background"
-                else "Tap to allow — stops Android closing Tabut in the background",
+                Icons.Outlined.NotificationsActive, "Instant delivery",
+                if (batteryOk) "On — messages and calls arrive instantly, no notification shown"
+                else "Tap to allow — lets Tabut wake instantly for messages and calls",
                 trailing = {
                     Text(
                         if (batteryOk) "On" else "Off",
@@ -428,7 +428,7 @@ fun SettingsScreen(
                         )
                         Spacer(Modifier.height(12.dp))
                         Surface(
-                            color = TabutColors.DeleteRed,
+                            color = TabutColors.DeleteRedDark,
                             shape = RoundedCornerShape(AppDimens.RadiusPill),
                             modifier = Modifier.fillMaxWidth().clickableScale(0.97f) { cancelRecoveryOpen = true },
                         ) {
@@ -621,7 +621,7 @@ fun SettingsScreen(
         Text("This is permanent and cannot be undone. Your account, stories and group memberships will be deleted from the server, and this phone's chats and local data will be wiped.", color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(18.dp))
         Surface(
-            color = TabutColors.DeleteRed,
+            color = TabutColors.DeleteRedDark,
             shape = RoundedCornerShape(AppDimens.RadiusPill),
             modifier = Modifier.fillMaxWidth().clickableScale(0.97f) { deleteConfirm = false; deleteDialog = true },
         ) {
@@ -635,7 +635,7 @@ fun SettingsScreen(
         Text("The pending recovery will be stopped and your current password stays active.", color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(18.dp))
         Surface(
-            color = TabutColors.DeleteRed,
+            color = TabutColors.DeleteRedDark,
             shape = RoundedCornerShape(AppDimens.RadiusPill),
             modifier = Modifier.fillMaxWidth().clickableScale(0.97f) {
                 cancelRecoveryOpen = false
@@ -670,7 +670,7 @@ fun SettingsScreen(
         Text("Your chats stay on this phone. You can log back in anytime.", color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(18.dp))
         Surface(
-            color = TabutColors.DeleteRed,
+            color = TabutColors.DeleteRedDark,
             shape = RoundedCornerShape(AppDimens.RadiusPill),
             modifier = Modifier.fillMaxWidth().clickableScale(0.97f) { logoutDialog = false; onLogout() },
         ) {

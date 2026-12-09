@@ -125,13 +125,7 @@ fun ProfileScreen(
     val isFriend = contact.kind == "chat"
     val requestSent = contact.kind == "outgoing"
     val seconds = disappearing[contact.chatId] ?: 0
-    val timerLabel = when {
-        seconds <= 0 -> "Off"
-        seconds % 86400 == 0 -> "${seconds / 86400} ${if (seconds == 86400) "day" else "days"}"
-        seconds % 3600 == 0 -> "${seconds / 3600} ${if (seconds == 3600) "hour" else "hours"}"
-        seconds % 60 == 0 -> "${seconds / 60} ${if (seconds == 60) "minute" else "minutes"}"
-        else -> "$seconds seconds"
-    }
+    val timerLabel = com.example.app.ui.components.disappearingLabel(seconds)
     val pins = remember(pinsOpen) { repository.pinned(contact.chatId) }
 
     Scaffold(topBar = {
@@ -246,7 +240,7 @@ fun ProfileScreen(
             Text("@${contact.username} will no longer be in your Buddy List.", color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(18.dp))
             Surface(
-                color = TabutColors.DeleteRed,
+                color = TabutColors.DeleteRedDark,
                 shape = RoundedCornerShape(com.example.app.ui.theme.AppDimens.RadiusPill),
                 modifier = Modifier.fillMaxWidth().clickableScale(0.97f) {
                     scope.launch { repository.removeBuddy(contact.chatId); removeOpen = false; message = "Buddy removed." }
@@ -274,6 +268,22 @@ fun ProfileScreen(
             }
             Spacer(Modifier.height(14.dp))
             com.example.app.ui.components.PillButton("Close", { pinsOpen = false }, Modifier.fillMaxWidth())
+        }
+    }
+    if (timerOpen) {
+        com.example.app.ui.components.DisappearingTimerSheet(
+            currentSeconds = seconds,
+            onDismiss = { timerOpen = false },
+        ) { picked ->
+            timerOpen = false
+            scope.launch {
+                repository.setDisappearing(contact.chatId, picked, contact.username)
+                message = if (picked > 0) {
+                    "Messages will disappear after ${com.example.app.ui.components.disappearingLabel(picked)}"
+                } else {
+                    "Disappearing messages turned off"
+                }
+            }
         }
     }
     LaunchedEffect(message) { message?.let { com.example.app.ui.components.TabutToast.show(it); message = null } }

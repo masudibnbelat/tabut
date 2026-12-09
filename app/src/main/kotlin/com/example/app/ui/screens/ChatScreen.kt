@@ -28,10 +28,24 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
@@ -177,6 +191,10 @@ fun ChatScreen(
     var restoreDraft by remember { mutableStateOf<String?>(null) }
     var reply by remember { mutableStateOf<ChatMessage?>(null) }
     var selectedMessage by remember { mutableStateOf<ChatMessage?>(null) }
+    // Where the selected bubble sits on screen, so the reaction
+    // bar can float right next to it while everything else blurs.
+    var selectedRect by remember { mutableStateOf<IntRect?>(null) }
+    LaunchedEffect(selectedMessage?.id) { if (selectedMessage == null) selectedRect = null }
     var viewingMedia by remember { mutableStateOf<ChatMessage?>(null) }
     var showEditDialog by remember { mutableStateOf(false) }
     var showDeleteDialog by remember { mutableStateOf(false) }
@@ -490,7 +508,7 @@ fun ChatScreen(
             // group-encrypted control channel.
             if (target?.mine == true) {
                 Surface(
-                    color = TabutColors.DeleteRed,
+                    color = TabutColors.DeleteRedDark,
                     shape = RoundedCornerShape(com.example.app.ui.theme.AppDimens.RadiusPill),
                     modifier = Modifier.fillMaxWidth().clickableScale(0.97f) {
                         val id = target?.id
@@ -528,9 +546,29 @@ fun ChatScreen(
         }
     }
 
+    // While a message is selected, everything except that
+    // message blurs and dims; the selected bubble stays sharp
+    // exactly where it is in the inbox. The blur animates in
+    // and out with the selection.
+    val blurRadius by animateFloatAsState(
+        targetValue = if (selectedMessage != null) 16f else 0f,
+        animationSpec = tween(240),
+        label = "selectionBlur",
+    )
+    val dimAlpha by animateFloatAsState(
+        targetValue = if (selectedMessage != null) 0.55f else 1f,
+        animationSpec = tween(240),
+        label = "selectionDim",
+    )
+    val selectionBlur = if (blurRadius > 0.5f || dimAlpha < 0.99f) {
+        Modifier.blur(blurRadius.dp).graphicsLayer { alpha = dimAlpha }
+    } else {
+        Modifier
+    }
+
     Scaffold(
         topBar = {
-            Column {
+            Column(Modifier.then(selectionBlur)) {
             TopAppBar(
                 title = {
                     Row(
@@ -541,7 +579,19 @@ fun ChatScreen(
                     ) {
                         AvatarImage(contact.username, contact.name, size = 40.dp, kind = contact.kind, online = if (contact.kind == "chat") (presence[contact.username] ?: false) else null)
                         Column(Modifier.padding(start = 10.dp)) {
-                            Text(contact.name, fontSize = 17.sp, fontWeight = FontWeight.W700, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(contact.name, fontSize = 17.sp, fontWeight = FontWeight.W700, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                // This chat is end-to-end encrypted:
+                                // a small lock beside the name says so.
+                                if (contact.kind == "chat" || contact.kind == "group") {
+                                    Icon(
+                                        Icons.Outlined.Lock,
+                                        "End-to-end encrypted",
+                                        Modifier.size(13.dp).padding(start = 5.dp),
+                                        tint = TabutColors.Success,
+                                    )
+                                }
+                            }
                             val online = presence[contact.username] == true
                             Text(
                                 when {
@@ -583,6 +633,52 @@ fun ChatScreen(
         },
         bottomBar = {
             Column(Modifier.navigationBarsPadding()) {
+                // Selecting a message swaps the composer row for
+                // the action bar with a slide: the input, camera
+                // and mic buttons sink away and Pin/Delete/Edit/
+                // Copy rise into the same space; deselecting
+                // reverses it.
+                AnimatedContent(
+                    targetState = selectedMessage,
+                    transitionSpec = {
+                        (slideInVertically(tween(260)) { it } + fadeIn(tween(200))) togetherWith
+                            (slideOutVertically(tween(200)) { it } + fadeOut(tween(140)))
+                    },
+                    label = "composerSwap",
+                ) { selectedForBar ->
+                if (selectedForBar != null) {
+                    Column {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
+                    Row(
+                        Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)
+                            .padding(horizontal = 18.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        SelectionAction(Icons.Outlined.PushPin, "Pin", destructive = false, enabled = true) {
+                            val added = repository.togglePin(contact.chatId, selectedForBar)
+                            error = if (added) "Message pinned." else "Message unpinned."
+                            selectedMessage = null
+                        }
+                        SelectionAction(Icons.Outlined.Delete, "Delete", destructive = true, enabled = true) {
+                            showDeleteDialog = true
+                        }
+                        SelectionAction(
+                            Icons.Outlined.Edit,
+                            "Edit",
+                            destructive = false,
+                            enabled = selectedForBar.mine && selectedForBar.kind == MessageKind.TEXT && selectedForBar.deletedBy == null,
+                        ) {
+                            editText = selectedForBar.text
+                            showEditDialog = true
+                        }
+                        SelectionAction(Icons.Outlined.ContentCopy, "Copy", destructive = false, enabled = true) {
+                            clipboard.setText(AnnotatedString(selectedForBar.text.ifBlank { selectedForBar.fileName ?: "" }))
+                            selectedMessage = null
+                        }
+                    }
+                    }
+                } else {
                 ChatComposer(
                     kind = currentKind,
                     contactName = contact.name,
@@ -618,6 +714,8 @@ fun ChatScreen(
                     onAccept = { scope.launch { repository.acceptRequest(contact.username); currentKind = "chat" } },
                     onDecline = { scope.launch { repository.declineRequest(contact.username); onBack() } },
                 )
+                }
+                }
             }
         },
         containerColor = if (MaterialTheme.colorScheme.background.luminance() < 0.5f) TabutColors.ChatBackgroundDark else TabutColors.ChatBackgroundLight,
@@ -625,7 +723,7 @@ fun ChatScreen(
         Column(Modifier.fillMaxSize().padding(padding)) {
             if (contact.kind == "outgoing") {
                 Box(
-                    Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.7f)).padding(vertical = 7.dp),
+                    Modifier.then(selectionBlur).fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.7f)).padding(vertical = 7.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text("Request sent — waiting for a reply", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -633,10 +731,10 @@ fun ChatScreen(
             }
             if (disappearingSeconds > 0) {
                 Box(
-                    Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.7f)).padding(vertical = 7.dp),
+                    Modifier.then(selectionBlur).fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.7f)).padding(vertical = 7.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text("Messages disappear after ${disappearingSeconds}s", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Messages disappear after ${com.example.app.ui.components.disappearingLabel(disappearingSeconds)}", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         LazyColumn(
@@ -653,7 +751,7 @@ fun ChatScreen(
                     enter = androidx.compose.animation.fadeIn() + androidx.compose.animation.slideInVertically { it / 2 },
                     exit = androidx.compose.animation.fadeOut() + androidx.compose.animation.slideOutVertically { it / 2 },
                 ) {
-                    Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.then(selectionBlur).padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surfaceContainerHighest) {
                             Text("typing…", Modifier.padding(horizontal = 14.dp, vertical = 8.dp), style = MaterialTheme.typography.labelMedium)
                         }
@@ -661,16 +759,29 @@ fun ChatScreen(
                 }
             }
             items(reversedMessages, key = { it.id }, contentType = { it.kind }) { message ->
-                MessageBubble(
-                    message = message,
-                    contact = contact,
-                    nicknames = groupNicknames,
-                    token = session.token,
-                    onReply = { reply = it },
-                    selected = selectedMessage?.id == message.id,
-                    onSelect = { selectedMessage = it },
-                    onOpenMedia = { viewingMedia = it },
+                val isSelectedItem = selectedMessage?.id == message.id
+                val bubbleScale by animateFloatAsState(
+                    targetValue = if (isSelectedItem) 1.03f else 1f,
+                    animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow),
+                    label = "selectedBubbleScale",
                 )
+                Box(
+                    Modifier
+                        .then(if (!isSelectedItem) selectionBlur else Modifier)
+                        .graphicsLayer { scaleX = bubbleScale; scaleY = bubbleScale }
+                        .onGloballyPositioned { if (isSelectedItem) selectedRect = it.boundsInRoot() },
+                ) {
+                    MessageBubble(
+                        message = message,
+                        contact = contact,
+                        nicknames = groupNicknames,
+                        token = session.token,
+                        onReply = { reply = it },
+                        selected = isSelectedItem,
+                        onSelect = { selectedMessage = it },
+                        onOpenMedia = { viewingMedia = it },
+                    )
+                }
             }
         }
         }
@@ -690,10 +801,13 @@ fun ChatScreen(
         scope.launch { runCatching { repository.sendSticker(contact.username, contact.chatId, com.example.app.ui.components.StickerCatalog.reference(pack, name)) }.onFailure { error = it.message } }
     })
 
-    // Message selection: reactions sit in the centre of the
-    // screen over a dim backdrop; tapping anywhere outside the
-    // reactions or buttons closes. Button order: Pin, Delete,
-    // Edit, Copy. Delete is red with white icon and text.
+    // Message selection: the selected bubble stays sharp in
+    // its place while everything else blurs (see selectionBlur
+    // above). No copied preview in the centre. The reaction
+    // bar floats right next to the selected bubble, and the
+    // Pin/Delete/Edit/Copy actions replace the composer row
+    // at the very bottom (see bottomBar). Tapping the blurred
+    // area closes the selection.
     val selectedForOverlay = selectedMessage
     androidx.compose.animation.AnimatedVisibility(
         visible = selectedForOverlay != null && !showDeleteDialog && !showEditDialog,
@@ -702,38 +816,42 @@ fun ChatScreen(
     ) {
         if (selectedForOverlay != null) {
             val selected = selectedForOverlay
-            Box(
-                Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f))
-                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { selectedMessage = null },
-                contentAlignment = Alignment.Center,
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier
-                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { }
-                        .padding(horizontal = 24.dp),
+            Box(Modifier.fillMaxSize()) {
+                // Tap-to-close layer; the bottom strip stays
+                // uncovered so the action bar keeps its taps.
+                Box(
+                    Modifier.fillMaxSize().padding(bottom = 118.dp)
+                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { selectedMessage = null },
+                )
+                // Reaction bar beside the selected bubble: above
+                // it normally, below it when the bubble sits too
+                // close to the top bar.
+                val rect = selectedRect
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = rect != null,
+                    enter = scaleIn(
+                        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow),
+                        initialScale = 0.7f,
+                    ) + fadeIn(tween(160)),
+                    exit = scaleOut(tween(140), targetScale = 0.8f) + fadeOut(tween(120)),
+                    modifier = Modifier.fillMaxSize(),
                 ) {
-                    // What is selected, so the actions have context.
+                if (rect != null) {
+                    val density = androidx.compose.ui.platform.LocalDensity.current
+                    val pillHeightPx = with(density) { 62.dp.toPx() }
+                    val gapPx = with(density) { 10.dp.toPx() }
+                    val topLimitPx = with(density) { 132.dp.toPx() }
+                    val aboveY = rect.top - pillHeightPx - gapPx
+                    val pillY = if (aboveY >= topLimitPx) aboveY else rect.bottom + gapPx
+                    Box(Modifier.fillMaxSize()) {
                     Surface(
-                        color = MaterialTheme.colorScheme.surface,
-                        shape = RoundedCornerShape(18.dp),
-                        shadowElevation = 8.dp,
-                        modifier = Modifier.fillMaxWidth(0.86f),
-                    ) {
-                        Text(
-                            selected.text.ifBlank { selected.preview },
-                            fontSize = 15.sp,
-                            maxLines = 4,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                        )
-                    }
-                    Spacer(Modifier.height(16.dp))
-                    // Reaction bar, centred on screen.
-                    Surface(
-                        color = MaterialTheme.colorScheme.surface,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
                         shape = RoundedCornerShape(50),
                         shadowElevation = 10.dp,
+                        modifier = Modifier
+                            .align(if (selected.mine) Alignment.TopEnd else Alignment.TopStart)
+                            .padding(horizontal = 14.dp)
+                            .offset { IntOffset(0, pillY.toInt()) },
                     ) {
                         Row(Modifier.padding(horizontal = 10.dp, vertical = 7.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                             listOf("❤️", "😂", "👍", "😮", "😢", "🙏").forEach { emoji ->
@@ -753,31 +871,8 @@ fun ChatScreen(
                             }
                         }
                     }
-                    Spacer(Modifier.height(22.dp))
-                    // Actions: Pin, Delete, Edit, Copy.
-                    Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-                        SelectionAction(Icons.Outlined.PushPin, "Pin", destructive = false, enabled = true) {
-                            val added = repository.togglePin(contact.chatId, selected)
-                            error = if (added) "Message pinned." else "Message unpinned."
-                            selectedMessage = null
-                        }
-                        SelectionAction(Icons.Outlined.Delete, "Delete", destructive = true, enabled = true) {
-                            showDeleteDialog = true
-                        }
-                        SelectionAction(
-                            Icons.Outlined.Edit,
-                            "Edit",
-                            destructive = false,
-                            enabled = selected.mine && selected.kind == MessageKind.TEXT && selected.deletedBy == null,
-                        ) {
-                            editText = selected.text
-                            showEditDialog = true
-                        }
-                        SelectionAction(Icons.Outlined.ContentCopy, "Copy", destructive = false, enabled = true) {
-                            clipboard.setText(AnnotatedString(selected.text.ifBlank { selected.fileName ?: "" }))
-                            selectedMessage = null
-                        }
                     }
+                }
                 }
             }
         }
@@ -859,8 +954,8 @@ private fun SelectionAction(
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Surface(
             color = when {
-                destructive -> TabutColors.DeleteRed
-                else -> MaterialTheme.colorScheme.surface
+                destructive -> TabutColors.DeleteRedDark
+                else -> MaterialTheme.colorScheme.surfaceContainerHigh
             },
             shape = androidx.compose.foundation.shape.CircleShape,
             shadowElevation = 8.dp,
@@ -879,7 +974,7 @@ private fun SelectionAction(
         }
         Text(
             label,
-            color = Color.White,
+            color = if (destructive) TabutColors.DeleteRed else MaterialTheme.colorScheme.onSurface,
             fontSize = 13.sp,
             fontWeight = FontWeight.W600,
             modifier = Modifier.padding(top = 6.dp).graphicsLayer { alpha = if (enabled) 1f else 0.5f },
@@ -1133,6 +1228,18 @@ private fun BubbleMeta(message: ChatMessage, mine: Boolean, textColor: Color, mo
         horizontalArrangement = Arrangement.End,
     ) {
         if (message.edited) Text("edited ", color = textColor.copy(alpha = 0.65f), fontSize = 10.sp)
+        // Every end-to-end encrypted message carries a tiny
+        // lock next to its time: text, photo, video, drawing,
+        // document and sticker alike. Voice notes keep their
+        // lock next to the duration instead.
+        if (message.encrypted && message.kind != MessageKind.VOICE) {
+            Icon(
+                Icons.Outlined.Lock,
+                "End-to-end encrypted",
+                Modifier.size(10.dp).padding(end = 2.dp),
+                tint = textColor.copy(alpha = 0.75f),
+            )
+        }
         Text(formatTime(message.timestamp), color = textColor.copy(alpha = 0.75f), fontSize = 11.sp)
         if (mine) {
             Icon(

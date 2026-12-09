@@ -274,11 +274,23 @@ fun CallScreen(state: CallState, manager: LiveKitCallManager, onMinimize: () -> 
                         label = "pipVideoSwap",
                     ) { localMain ->
                         if (localMain) {
-                            LiveKitVideo(state.remoteVideo!!, manager, Modifier.fillMaxSize(), mirror = false)
+                            LiveKitVideo(state.remoteVideo!!, manager, Modifier.fillMaxSize(), mirror = false, overlay = true)
                         } else {
-                            LiveKitVideo(state.localVideo!!, manager, Modifier.fillMaxSize(), mirror = true)
+                            LiveKitVideo(state.localVideo!!, manager, Modifier.fillMaxSize(), mirror = true, overlay = true)
                         }
                     }
+                }
+            }
+            // Group calls: the grid shows everyone else; our own
+            // camera still gets its mini screen in the corner.
+            if (state.remoteVideos.size > 1 && state.localVideo != null && state.cameraOn) {
+                Box(
+                    Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(top = 64.dp, end = 14.dp)
+                        .size(104.dp, 150.dp)
+                        .clip(RoundedCornerShape(14.dp)).background(AppColors.DarkCard)
+                        .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(14.dp)),
+                ) {
+                    LiveKitVideo(state.localVideo!!, manager, Modifier.fillMaxSize(), mirror = true, overlay = true)
                 }
             }
             AnimatedVisibility(
@@ -592,7 +604,7 @@ private fun RemoteVideoGrid(tracks: List<VideoTrack>, manager: LiveKitCallManage
 }
 
 @Composable
-private fun LiveKitVideo(track: VideoTrack, manager: LiveKitCallManager, modifier: Modifier, mirror: Boolean) {
+private fun LiveKitVideo(track: VideoTrack, manager: LiveKitCallManager, modifier: Modifier, mirror: Boolean, overlay: Boolean = false) {
     val context = LocalContext.current
     val sink = remember(track) { SurfaceViewRenderer(context) }
     DisposableEffect(track, sink) {
@@ -605,6 +617,11 @@ private fun LiveKitVideo(track: VideoTrack, manager: LiveKitCallManager, modifie
             fallbackEgl = egl
             sink.init(egl.eglBaseContext, null)
         }
+        // The mini self-view is a SurfaceView stacked over the
+        // full-screen SurfaceView. Without the media-overlay
+        // z-order the full-screen surface composites on top of
+        // it and the mini preview is never seen.
+        if (overlay) sink.setZOrderMediaOverlay(true)
         sink.setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
         sink.setMirror(mirror)
         track.addRenderer(sink)

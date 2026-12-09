@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Videocam
@@ -241,6 +242,8 @@ fun GroupInfoScreen(
     var pinnedOpen by remember { mutableStateOf(false) }
     var photoOptionsOpen by remember { mutableStateOf(false) }
     var photoOpen by remember { mutableStateOf(false) }
+    var timerOpen by remember { mutableStateOf(false) }
+    val disappearing by repository.disappearing.collectAsState()
     var nicknameFor by remember { mutableStateOf<String?>(null) }
     var removeFor by remember { mutableStateOf<String?>(null) }
     var menuFor by remember { mutableStateOf<String?>(null) }
@@ -352,6 +355,12 @@ fun GroupInfoScreen(
                     ) { pinnedOpen = true }
                     GroupInfoRow(Icons.Filled.Edit, "Change group name") { rename = shown.name }
                     GroupInfoRow(Icons.Filled.PersonAdd, "Add member") { addMember = "" }
+                    GroupInfoRow(
+                        Icons.Filled.Timer,
+                        "Delete message",
+                        com.example.app.ui.components.disappearingLabel(disappearing[shown.chatId] ?: 0),
+                        chevron = true,
+                    ) { timerOpen = true }
                 }
             }
             Spacer(Modifier.height(14.dp))
@@ -429,7 +438,7 @@ fun GroupInfoScreen(
             }
             Spacer(Modifier.height(18.dp))
             Surface(
-                color = TabutColors.DeleteRed,
+                color = TabutColors.DeleteRedDark,
                 shape = RoundedCornerShape(24.dp),
                 modifier = Modifier.fillMaxWidth().clickableScale(0.98f) { confirmLeave = true },
             ) {
@@ -527,6 +536,15 @@ fun GroupInfoScreen(
             TextButton(onClick = { addMember = null }, modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 6.dp)) { Text("Cancel") }
         }
     }
+    if (timerOpen) {
+        com.example.app.ui.components.DisappearingTimerSheet(
+            currentSeconds = disappearing[shown.chatId] ?: 0,
+            onDismiss = { timerOpen = false },
+        ) { picked ->
+            timerOpen = false
+            action { repository.setGroupDisappearing(groupId, picked) }
+        }
+    }
     nicknameFor?.let { member ->
         var draft by remember(member) { mutableStateOf(details.nicknames[member.lowercase()] ?: "") }
         com.example.app.ui.components.TabutBottomSheet(onDismiss = { nicknameFor = null }) {
@@ -552,7 +570,7 @@ fun GroupInfoScreen(
             Text("They will stop receiving new messages from this group.", color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(18.dp))
             Surface(
-                color = TabutColors.DeleteRed,
+                color = TabutColors.DeleteRedDark,
                 shape = RoundedCornerShape(com.example.app.ui.theme.AppDimens.RadiusPill),
                 modifier = Modifier.fillMaxWidth().clickableScale(0.97f) {
                     removeFor = null
@@ -650,7 +668,7 @@ fun GroupInfoScreen(
             Text("You will stop receiving new messages from this group.", color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(18.dp))
             Surface(
-                color = TabutColors.DeleteRed,
+                color = TabutColors.DeleteRedDark,
                 shape = RoundedCornerShape(com.example.app.ui.theme.AppDimens.RadiusPill),
                 modifier = Modifier.fillMaxWidth().clickableScale(0.97f) { confirmLeave = false; action { repository.leaveGroup(groupId); onLeft() } },
             ) {

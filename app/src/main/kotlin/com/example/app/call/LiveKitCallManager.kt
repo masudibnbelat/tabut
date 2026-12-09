@@ -402,8 +402,11 @@ class LiveKitCallManager(
     fun toggleCamera() {
         val s = _state.value
         if (!s.video) return
-        scope.launch { room?.localParticipant?.setCameraEnabled(!s.cameraOn) }
         _state.value = s.copy(cameraOn = !s.cameraOn)
+        scope.launch {
+            room?.localParticipant?.setCameraEnabled(!s.cameraOn)
+            refreshTracks()
+        }
     }
 
     fun switchCamera() {
@@ -440,6 +443,11 @@ class LiveKitCallManager(
                     is RoomEvent.Connected, is RoomEvent.Reconnected, is RoomEvent.ParticipantConnected,
                     is RoomEvent.ParticipantDisconnected, is RoomEvent.TrackSubscribed, is RoomEvent.TrackUnsubscribed,
                     is RoomEvent.TrackPublished, is RoomEvent.TrackUnpublished,
+                    // Our own camera publishes asynchronously after
+                    // setCameraEnabled; without these the self-view
+                    // track never reached the UI state and the mini
+                    // preview never appeared.
+                    is RoomEvent.LocalTrackPublished, is RoomEvent.LocalTrackUnpublished,
                     is RoomEvent.TrackMuted, is RoomEvent.TrackUnmuted -> refreshTracks()
                     is RoomEvent.Disconnected -> if (_state.value.phase !in listOf(CallPhase.IDLE, CallPhase.ENDED)) {
                         fail(if (event.reason == DisconnectReason.CLIENT_INITIATED) "Call ended" else "LiveKit disconnected: ${event.reason}")

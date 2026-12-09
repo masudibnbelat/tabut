@@ -102,22 +102,38 @@ class TabutApplication : Application() {
         updateManager = UpdateManager(this)
         updateManager.start()
 
+        // The old persistent "connected" foreground service is
+        // gone (FCM wakes the app instead). Clean up after it
+        // on upgraded installs: stop it if it is somehow still
+        // running, drop its notification and its channel.
+        runCatching {
+            stopService(
+                android.content.Intent().setComponent(
+                    android.content.ComponentName(packageName, "com.example.app.notify.ConnectionService"),
+                ),
+            )
+            val notifications = getSystemService(android.app.NotificationManager::class.java)
+            notifications.cancel(7002)
+            notifications.deleteNotificationChannel("tabut_connection")
+        }
+
         applicationScope.launch {
             authRepository.session.collect { session ->
                 runCatching {
                     chatRepository.bindSession(session)
                     chatRepository.setActiveToken(session?.token)
                     if (session != null) {
-                        // Keep the connection alive in the
-                        // background and register for closed-app
-                        // push (FCM activates once
-                        // google-services.json is added).
-                        com.example.app.notify.ConnectionService.start(this@TabutApplication)
+                        // No persistent foreground service and no
+                        // "connected" notification: like WhatsApp,
+                        // the socket lives while the process does,
+                        // and FCM push wakes the app when Android
+                        // has put it to sleep.
+                        socket.connect(session.token, session.username)
+                        socket.reconnectNow()
                         com.example.app.notify.PushRegistrar.register(this@TabutApplication, session.token)
                         chatRepository.flushOutboxNow()
                         e2eeService.ensureOwnKey()
                     } else {
-                        com.example.app.notify.ConnectionService.stop(this@TabutApplication)
                         stopShare()
                     }
                 }

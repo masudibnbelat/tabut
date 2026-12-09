@@ -38,6 +38,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -289,6 +290,142 @@ fun SheetTitle(text: String) {
         color = MaterialTheme.colorScheme.onSurface,
         modifier = Modifier.padding(bottom = 6.dp),
     )
+}
+
+/** "Off", "5 seconds", "1 minute", "2 hours", "90 days". */
+fun disappearingLabel(seconds: Int): String = when {
+    seconds <= 0 -> "Off"
+    seconds % 86400 == 0 -> "${seconds / 86400} ${if (seconds == 86400) "day" else "days"}"
+    seconds % 3600 == 0 -> "${seconds / 3600} ${if (seconds == 3600) "hour" else "hours"}"
+    seconds % 60 == 0 -> "${seconds / 60} ${if (seconds == 60) "minute" else "minutes"}"
+    else -> "$seconds seconds"
+}
+
+/**
+ * The disappearing-messages timer picker: a bottom sheet of
+ * preset times plus a custom amount. Tapping a preset applies
+ * it at once through [onPick]; the caller stores and syncs it.
+ */
+@Composable
+fun DisappearingTimerSheet(currentSeconds: Int, onDismiss: () -> Unit, onPick: (Int) -> Unit) {
+    val presets = listOf(0, 5, 10, 60, 300, 600, 1200, 1800, 7 * 86400, 30 * 86400, 90 * 86400)
+    val isCustom = currentSeconds > 0 && currentSeconds !in presets
+    var customOpen by remember { mutableStateOf(isCustom) }
+    var amount by remember { mutableStateOf("") }
+    var unit by remember { mutableStateOf("Minutes") }
+    var customError by remember { mutableStateOf<String?>(null) }
+    TabutBottomSheet(onDismiss = onDismiss) {
+        SheetTitle("Delete message")
+        Text(
+            "Messages in this chat disappear after the time you pick.",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontSize = 14.sp,
+        )
+        Spacer(Modifier.height(14.dp))
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            shape = RoundedCornerShape(20.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(Modifier.padding(vertical = 4.dp)) {
+                presets.forEach { preset ->
+                    TimerOptionRow(
+                        label = disappearingLabel(preset),
+                        selected = currentSeconds == preset,
+                    ) { onPick(preset) }
+                }
+                TimerOptionRow(
+                    label = "Custom time",
+                    subtitle = if (isCustom) disappearingLabel(currentSeconds) else null,
+                    selected = isCustom,
+                ) { customOpen = !customOpen }
+            }
+        }
+        AnimatedVisibility(visible = customOpen) {
+            Column(Modifier.padding(top = 14.dp)) {
+                androidx.compose.material3.OutlinedTextField(
+                    value = amount,
+                    onValueChange = { amount = it.filter { c -> c.isDigit() }.take(6); customError = null },
+                    label = { Text("Amount") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                    ),
+                )
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("Seconds", "Minutes", "Hours", "Days").forEach { option ->
+                        val active = unit == option
+                        Surface(
+                            color = if (active) TabutColors.Blue else MaterialTheme.colorScheme.surfaceVariant,
+                            shape = RoundedCornerShape(AppDimens.RadiusPill),
+                            modifier = Modifier.clickableScale(0.95f) { unit = option },
+                        ) {
+                            Text(
+                                option,
+                                color = if (active) Color.White else MaterialTheme.colorScheme.onSurface,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.W600,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
+                            )
+                        }
+                    }
+                }
+                customError?.let {
+                    Text(it, color = MaterialTheme.colorScheme.error, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
+                }
+                Spacer(Modifier.height(14.dp))
+                PillButton("Set timer", {
+                    val multiplier = when (unit) {
+                        "Seconds" -> 1
+                        "Hours" -> 3600
+                        "Days" -> 86400
+                        else -> 60
+                    }
+                    val total = (amount.toIntOrNull() ?: 0) * multiplier
+                    when {
+                        total <= 0 -> customError = "Enter a time first."
+                        total > 365 * 86400 -> customError = "Pick at most 365 days."
+                        else -> onPick(total)
+                    }
+                }, Modifier.fillMaxWidth())
+            }
+        }
+    }
+}
+
+@Composable
+private fun TimerOptionRow(label: String, subtitle: String? = null, selected: Boolean, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickableScale(0.98f, onClick).padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier.size(24.dp).clip(CircleShape)
+                .then(
+                    if (selected) Modifier.background(TabutColors.Blue)
+                    else Modifier.border(2.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape),
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (selected) Icon(Icons.Filled.Check, null, Modifier.size(15.dp), tint = Color.White)
+        }
+        Column(Modifier.weight(1f).padding(start = 14.dp)) {
+            Text(
+                label,
+                fontSize = 16.sp,
+                fontWeight = if (selected) FontWeight.W700 else FontWeight.W500,
+                color = if (selected) TabutColors.Blue else MaterialTheme.colorScheme.onSurface,
+            )
+            subtitle?.let {
+                Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+            }
+        }
+    }
 }
 
 /**
@@ -762,7 +899,7 @@ fun SettingRowCard(
     Surface(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 5.dp).clickableScale(0.98f, onClick),
         shape = RoundedCornerShape(AppDimens.RadiusLg),
-        color = if (destructive) TabutColors.DeleteRed else MaterialTheme.colorScheme.surfaceContainerLow,
+        color = if (destructive) TabutColors.DeleteRedDark else MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
         Row(Modifier.padding(horizontal = 16.dp, vertical = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             if (leading != null) leading() else IconTile(icon, destructive = destructive)
@@ -1166,40 +1303,55 @@ fun MainBottomNav(selectedTab: Int, onSelect: (Int) -> Unit) {
 
 @Composable
 private fun MainBottomTab(label: String, icon: ImageVector, selectedIcon: ImageVector, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    // Icon only — no text anywhere in the navbar. The selected
+    // tab gets a soft pill behind a filled icon that springs
+    // up with a little bounce; the others stay quiet outlines.
     val container by animateColorAsState(
         targetValue = if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
         label = "bottomTabColor",
     )
-    // The whole slot is the tap target (48dp tall), not just the
-    // pill: taps beside an icon still hit its tab, and slots
-    // never move when a label expands.
+    val iconScale by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (selected) 1.14f else 1f,
+        animationSpec = androidx.compose.animation.core.spring(
+            dampingRatio = androidx.compose.animation.core.Spring.DampingRatioMediumBouncy,
+            stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow,
+        ),
+        label = "bottomTabIconScale",
+    )
+    val iconTint by animateColorAsState(
+        targetValue = if (selected) TabutColors.Blue else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+        label = "bottomTabIconTint",
+    )
+    val pillWidth by androidx.compose.animation.core.animateDpAsState(
+        targetValue = if (selected) 58.dp else 44.dp,
+        animationSpec = androidx.compose.animation.core.spring(
+            dampingRatio = androidx.compose.animation.core.Spring.DampingRatioMediumBouncy,
+            stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow,
+        ),
+        label = "bottomTabPillWidth",
+    )
+    // The whole slot is the tap target, not just the pill:
+    // taps beside an icon still hit its tab.
     Box(
-        modifier = modifier.height(48.dp).clickableScale(0.94f, onClick),
+        modifier = modifier.height(52.dp).clickableScale(0.92f, onClick),
         contentAlignment = Alignment.Center,
     ) {
-    Surface(
-        color = container,
-        shape = RoundedCornerShape(AppDimens.RadiusPill),
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = if (selected) 20.dp else 16.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        Surface(
+            color = container,
+            shape = RoundedCornerShape(AppDimens.RadiusPill),
+            modifier = Modifier.width(pillWidth).height(38.dp),
         ) {
-            Icon(
-                if (selected) selectedIcon else icon,
-                label,
-                Modifier.size(AppDimens.IconLg.scaled()),
-                tint = if (selected) TabutColors.Blue else MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            AnimatedVisibility(
-                visible = selected,
-                enter = expandHorizontally() + fadeIn(),
-                exit = shrinkHorizontally() + fadeOut(),
-            ) {
-                Text(label, color = TabutColors.Blue, fontWeight = FontWeight.W700, fontSize = AppDimens.TextBody)
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    if (selected) selectedIcon else icon,
+                    label,
+                    Modifier.size(AppDimens.IconLg.scaled()).graphicsLayer {
+                        scaleX = iconScale
+                        scaleY = iconScale
+                    },
+                    tint = iconTint,
+                )
             }
         }
-    }
     }
 }

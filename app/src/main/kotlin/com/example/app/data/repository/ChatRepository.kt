@@ -872,11 +872,20 @@ class ChatRepository(
 
     suspend fun setDisappearing(chatId: String, seconds: Int, peerUsername: String? = null) {
         val value = seconds.coerceAtLeast(0)
-        settingsPrefs.edit().putInt("chat_disappearing_secs_$chatId", value).commit()
-        _disappearing.value = _disappearing.value + (chatId to value)
-        if (value > 0) pruneExpired(chatId, value)
+        applyDisappearing(chatId, value)
         val peer = peerUsername?.takeIf { it.isNotBlank() } ?: return
         if (chatId == "live-$peer") sendControl(peer, MessageKind.DISAPPEARING, value.toString(), encrypt = true)
+    }
+
+    /** Group timer: stored locally and synced to every member
+     * over the group-encrypted control channel. */
+    suspend fun setGroupDisappearing(groupId: String, seconds: Int) {
+        val value = seconds.coerceAtLeast(0)
+        applyDisappearing("group-$groupId", value)
+        sendGroupControl(
+            groupId,
+            JSONObject().put("tabut_control", "disappearing").put("seconds", value),
+        )
     }
 
     suspend fun pruneExpired(chatId: String, seconds: Int) {
@@ -1297,9 +1306,33 @@ class ChatRepository(
     }
 
     private suspend fun applyDisappearing(chatId: String, seconds: Int) {
+        val previous = _disappearing.value[chatId] ?: 0
         settingsPrefs.edit().putInt("chat_disappearing_secs_$chatId", seconds).commit()
         _disappearing.value = if (seconds > 0) _disappearing.value + (chatId to seconds) else _disappearing.value - chatId
         if (seconds > 0) pruneExpired(chatId, seconds)
+        // A small system pill in the chat marks the change, so
+        // both sides can see the timer moved.
+        if (previous != seconds && _owner.value.isNotBlank()) {
+            putMessage(
+                ChatMessage(
+                    chatId = chatId,
+                    text = if (seconds > 0) "Messages disappear after ${disappearingLabelText(seconds)}" else "Disappearing messages turned off",
+                    mine = false,
+                    timestamp = System.currentTimeMillis(),
+                    kind = MessageKind.SYSTEM,
+                    status = DeliveryStatus.READ,
+                    localOnly = true,
+                ),
+            )
+            syncContactPreview(chatId)
+        }
+    }
+
+    private fun disappearingLabelText(seconds: Int): String = when {
+        seconds % 86400 == 0 -> "${seconds / 86400} ${if (seconds == 86400) "day" else "days"}"
+        seconds % 3600 == 0 -> "${seconds / 3600} ${if (seconds == 3600) "hour" else "hours"}"
+        seconds % 60 == 0 -> "${seconds / 60} ${if (seconds == 60) "minute" else "minutes"}"
+        else -> "$seconds seconds"
     }
 
     private suspend fun applyRemoteControl(message: IncomingMessage, chatId: String) {
@@ -1380,6 +1413,11 @@ class ChatRepository(
                     groupId,
                     JSONObject().put("tabut_control", "group_photo_key").put("material", key.first).put("version", key.second),
                 )
+                return
+            }
+            "disappearing" -> {
+                val seconds = payload.optInt("seconds", -1)
+                if (seconds >= 0) applyDisappearing(chatId, seconds)
                 return
             }
         }

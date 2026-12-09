@@ -52,7 +52,8 @@ if command -v gh >/dev/null && gh auth status >/dev/null 2>&1; then
   HAS_GH=1
   # Make plain `git push` use the gh login. Without this, HTTPS
   # remotes ask for a password, which GitHub no longer accepts.
-  gh auth setup-git >/dev/null 2>&1 || true
+  # If this fails, stop now instead of after the long build.
+  gh auth setup-git >/dev/null 2>&1 || die "gh auth setup-git failed, so git push would ask for a password GitHub no longer accepts. Run: gh auth login  (then run this script again)"
   echo "GitHub CLI: logged in, git push will use it."
 else
   echo "GitHub CLI not logged in: the tag will be pushed and GitHub"
@@ -61,10 +62,14 @@ else
 fi
 
 # Prove push access now, before spending minutes on the build.
-if ! git ls-remote origin HEAD >/dev/null 2>&1; then
-  die "Cannot reach GitHub with push access. Run: gh auth login  (then run this script again)"
+# A dry-run push really checks the login and permission without
+# sending anything. (A plain ls-remote only proves read access,
+# which is how a login problem once slipped through to after
+# the build.)
+if ! git push --dry-run origin HEAD >/dev/null 2>&1; then
+  die "Cannot push to GitHub. Run: gh auth login  (then run this script again). If it still fails, run git fetch and check git status — the remote branch may have moved."
 fi
-echo "GitHub push access: OK"
+echo "GitHub push access: OK (dry-run push passed)"
 
 # ---------- version ----------
 step "Version"
@@ -88,9 +93,11 @@ TAG="v$VERSION"
 
 # Resume path: a previous run already built and tagged this exact
 # version but stopped before/while pushing. Finish without
-# rebuilding.
+# rebuilding. This also applies when the same version is named
+# again (bash release.sh 3.5.4 after a push failure), not only
+# when the script is run with no argument.
 RESUME=0
-if [ "${1:-}" = "" ] && git rev-parse "v$CURRENT" >/dev/null 2>&1 \
+if { [ "${1:-}" = "" ] || [ "${1:-}" = "$CURRENT" ]; } && git rev-parse "v$CURRENT" >/dev/null 2>&1 \
    && [ -f "$DIST/Tabut.apk" ] && [ -f "$DIST/Tabut-arm64-v8a.apk" ] && [ -f "$DIST/Tabut-armeabi-v7a.apk" ] \
    && ! git ls-remote --exit-code --tags origin "v$CURRENT" >/dev/null 2>&1; then
   RESUME=1
