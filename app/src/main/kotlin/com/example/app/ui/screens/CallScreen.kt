@@ -69,6 +69,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -80,6 +81,7 @@ import com.example.app.call.LiveKitCallManager
 import com.example.app.ui.components.AvatarImage
 import com.example.app.ui.components.clickableScale
 import com.example.app.ui.theme.AppColors
+import com.example.app.ui.theme.scaled
 import com.example.app.ui.theme.TabutColors
 import io.livekit.android.renderer.SurfaceViewRenderer
 import io.livekit.android.room.track.VideoTrack
@@ -225,12 +227,10 @@ fun CallScreen(state: CallState, manager: LiveKitCallManager, onMinimize: () -> 
                     Modifier.fillMaxSize().statusBarsPadding().padding(top = 120.dp),
                     contentAlignment = Alignment.TopCenter,
                 ) {
-                    Box(
-                        Modifier.size(148.dp).clip(CircleShape).background(AppColors.DarkCard),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        AvatarImage(state.peer, state.peerName, size = 148.dp)
-                    }
+                    // No fixed-size wrapper: AvatarImage scales
+                    // itself, and an unscaled 148dp box behind it
+                    // showed as a dark ring around the avatar.
+                    AvatarImage(state.peer, state.peerName, size = 148.dp)
                 }
             }
             // Gesture layer over the video: tap toggles the
@@ -326,18 +326,13 @@ fun CallScreen(state: CallState, manager: LiveKitCallManager, onMinimize: () -> 
                             label = "ringAlpha",
                         )
                         Box(
-                            Modifier.size(148.dp)
+                            Modifier.size(148.dp.scaled())
                                 .graphicsLayer { scaleX = ringScale; scaleY = ringScale }
                                 .clip(CircleShape)
                                 .border(1.dp, TabutColors.Blue.copy(alpha = ringAlpha), CircleShape),
                         )
                     }
-                    Box(
-                        Modifier.size(148.dp).clip(CircleShape).background(AppColors.DarkCard),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        AvatarImage(state.peer, state.peerName, size = 148.dp)
-                    }
+                    AvatarImage(state.peer, state.peerName, size = 148.dp)
                 }
                 Text(state.peerName, color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.W700, modifier = Modifier.padding(top = 22.dp))
                 if (state.groupSize > 0) {
@@ -386,11 +381,11 @@ fun CallScreen(state: CallState, manager: LiveKitCallManager, onMinimize: () -> 
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.Bottom,
             ) {
-                CallRoundButton(if (state.muted) Icons.Rounded.MicOff else Icons.Rounded.Mic, "Mute", CallControlBgVideo, 56.dp) { manager.toggleMute() }
-                CallRoundButton(if (state.cameraOn) Icons.Rounded.Videocam else Icons.Rounded.VideocamOff, "Video", CallControlBgVideo, 56.dp) { manager.toggleCamera() }
-                CallRoundButton(Icons.Rounded.CallEnd, "End", TabutColors.CallRed, 64.dp) { manager.hangUp() }
-                CallRoundButton(Icons.Rounded.Cameraswitch, "Switch", CallControlBgVideo, 56.dp) { manager.switchCamera(); flipPulse++ }
-                CallRoundButton(routeIcon(state.audioRoute), routeLabel(state.audioRoute), CallControlBgVideo, 56.dp) { audioSheetOpen = true }
+                CallRoundButton(if (state.muted) Icons.Rounded.MicOff else Icons.Rounded.Mic, "Mute", CallControlBgVideo, 56.dp, Modifier.weight(1f)) { manager.toggleMute() }
+                CallRoundButton(if (state.cameraOn) Icons.Rounded.Videocam else Icons.Rounded.VideocamOff, "Video", CallControlBgVideo, 56.dp, Modifier.weight(1f)) { manager.toggleCamera() }
+                CallRoundButton(Icons.Rounded.CallEnd, "End", TabutColors.CallRed, 64.dp, Modifier.weight(1f)) { manager.hangUp() }
+                CallRoundButton(Icons.Rounded.Cameraswitch, "Switch", CallControlBgVideo, 56.dp, Modifier.weight(1f)) { manager.switchCamera(); flipPulse++ }
+                CallRoundButton(routeIcon(state.audioRoute), routeLabel(state.audioRoute), CallControlBgVideo, 56.dp, Modifier.weight(1f)) { audioSheetOpen = true }
             }
             }
             else -> Row(
@@ -398,9 +393,9 @@ fun CallScreen(state: CallState, manager: LiveKitCallManager, onMinimize: () -> 
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.Bottom,
             ) {
-                CallRoundButton(if (state.muted) Icons.Rounded.MicOff else Icons.Rounded.Mic, "Mute", CallControlBg, 64.dp) { manager.toggleMute() }
-                CallRoundButton(Icons.Rounded.CallEnd, "End", TabutColors.CallRed, 72.dp) { manager.hangUp() }
-                CallRoundButton(routeIcon(state.audioRoute), routeLabel(state.audioRoute), CallControlBg, 64.dp) { audioSheetOpen = true }
+                CallRoundButton(if (state.muted) Icons.Rounded.MicOff else Icons.Rounded.Mic, "Mute", CallControlBg, 64.dp, Modifier.weight(1f)) { manager.toggleMute() }
+                CallRoundButton(Icons.Rounded.CallEnd, "End", TabutColors.CallRed, 72.dp, Modifier.weight(1f)) { manager.hangUp() }
+                CallRoundButton(routeIcon(state.audioRoute), routeLabel(state.audioRoute), CallControlBg, 64.dp, Modifier.weight(1f)) { audioSheetOpen = true }
             }
         }
     }
@@ -410,11 +405,13 @@ fun CallScreen(state: CallState, manager: LiveKitCallManager, onMinimize: () -> 
             onDismissRequest = { audioSheetOpen = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             containerColor = AppColors.DarkSurface,
+            tonalElevation = 6.dp,
+            scrimColor = Color.Black.copy(alpha = 0.55f),
             shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
             dragHandle = null,
             contentWindowInsets = { androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0) },
         ) {
-            Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 24.dp)) {
+            Column(Modifier.fillMaxWidth().border(1.dp, AppColors.DarkBorder, RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)).navigationBarsPadding().padding(bottom = 24.dp)) {
                 Box(
                     Modifier.padding(top = 10.dp).align(Alignment.CenterHorizontally).size(width = 36.dp, height = 4.dp)
                         .clip(RoundedCornerShape(2.dp)).background(AppColors.DarkSurface),
@@ -505,20 +502,32 @@ private fun StatusPill(text: String) {
 }
 
 @Composable
-private fun CallRoundButton(icon: ImageVector, label: String, bg: Color, size: androidx.compose.ui.unit.Dp, onClick: () -> Unit) {
+private fun CallRoundButton(icon: ImageVector, label: String, bg: Color, size: androidx.compose.ui.unit.Dp, modifier: Modifier = Modifier, onClick: () -> Unit) {
     // The whole column (circle + label + padding) is the tap
     // target, with a plain clickable: no press animation in
     // the way, so End/Decline/Answer respond on the first tap.
+    // Callers give each button an equal weight slot: without
+    // it, five buttons overflow the row and the last one
+    // ("Bluetooth") gets squeezed to a sliver with its label
+    // wrapping one letter per line.
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier.clip(RoundedCornerShape(20.dp)).clickable { onClick() }
-            .padding(horizontal = 10.dp, vertical = 6.dp),
+        modifier = modifier.clip(RoundedCornerShape(20.dp)).clickable { onClick() }
+            .padding(horizontal = 4.dp, vertical = 6.dp),
     ) {
         Box(
             Modifier.size(size).clip(CircleShape).background(bg),
             contentAlignment = Alignment.Center,
         ) { Icon(icon, label, Modifier.size(26.dp), tint = Color.White) }
-        Text(label, color = Color.White, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
+        Text(
+            label,
+            color = Color.White,
+            fontSize = 13.sp,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(top = 8.dp),
+        )
     }
 }
 

@@ -25,6 +25,7 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.People
 import androidx.compose.material.icons.outlined.PersonAdd
 import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -51,6 +52,7 @@ import com.example.app.data.repository.ChatRepository
 import com.example.app.ui.components.AvatarImage
 import com.example.app.ui.components.EmptyIllustration
 import com.example.app.ui.components.FilterPill
+import com.example.app.ui.components.SearchPill
 import com.example.app.ui.theme.TabutColors
 import kotlinx.coroutines.launch
 
@@ -71,19 +73,34 @@ fun RequestScreen(
 ) {
     val scope = rememberCoroutineScope()
     var filter by remember { mutableStateOf(RequestFilter.REQUEST) }
+    // One search for the whole tab: the bar stays put under the
+    // title, the text survives filter switches, and it filters
+    // whichever list (Request / Active / Buddies) is showing.
+    var search by remember { mutableStateOf("") }
     val contacts by repository.contacts().collectAsState(initial = emptyList())
 
-    val incoming = contacts.filter { it.kind == "request" && !it.hidden }
-    val outgoing = contacts.filter { it.kind == "outgoing" && !it.hidden }
-    val buddies = contacts.filter {
-        it.kind == "chat" && !it.hidden && it.username.isNotBlank() &&
-            !it.username.equals(session.username, true)
-    }.sortedBy { it.name.lowercase() }
-
-    val shown = when (filter) {
-        RequestFilter.REQUEST -> incoming
-        RequestFilter.ACTIVE -> outgoing
-        RequestFilter.BUDDIES -> buddies
+    val incomingCount = remember(contacts) {
+        contacts.count { it.kind == "request" && !it.hidden }
+    }
+    val base = remember(contacts, filter, session.username) {
+        when (filter) {
+            RequestFilter.REQUEST -> contacts.filter { it.kind == "request" && !it.hidden }
+            RequestFilter.ACTIVE -> contacts.filter { it.kind == "outgoing" && !it.hidden }
+            RequestFilter.BUDDIES -> contacts.filter {
+                it.kind == "chat" && !it.hidden && it.username.isNotBlank() &&
+                    !it.username.equals(session.username, true)
+            }.sortedBy { it.name.lowercase() }
+        }
+    }
+    // "@name" and "name" find the same person; matching is on
+    // the display name and the username, live while typing.
+    val query = search.trim().removePrefix("@").lowercase()
+    val searching = query.isNotEmpty()
+    val shown = remember(base, query) {
+        if (query.isEmpty()) base
+        else base.filter {
+            it.name.lowercase().contains(query) || it.username.lowercase().contains(query)
+        }
     }
 
     Column(Modifier.fillMaxSize()) {
@@ -92,10 +109,10 @@ fun RequestScreen(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text("Request", fontSize = 24.sp, fontWeight = FontWeight.W800, modifier = Modifier.weight(1f))
-            if (incoming.isNotEmpty()) {
+            if (incomingCount > 0) {
                 Surface(color = TabutColors.Blue, shape = CircleShape) {
                     Text(
-                        "${incoming.size}",
+                        "$incomingCount",
                         color = androidx.compose.ui.graphics.Color.White,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.W700,
@@ -105,6 +122,16 @@ fun RequestScreen(
                 Spacer(Modifier.width(10.dp))
             }
         }
+        SearchPill(
+            value = search,
+            onValueChange = { search = it },
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+            placeholder = when (filter) {
+                RequestFilter.REQUEST -> "Search requests"
+                RequestFilter.ACTIVE -> "Search waiting requests"
+                RequestFilter.BUDDIES -> "Search buddies"
+            },
+        )
         Row(
             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -115,7 +142,15 @@ fun RequestScreen(
         }
         if (shown.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                when (filter) {
+                if (searching) {
+                    EmptyIllustration(
+                        icon = Icons.Outlined.Search,
+                        title = "No results",
+                        subtitle = "No one in ${filter.label} matches \"${search.trim()}\".",
+                        buttonText = "Clear search",
+                        onButton = { search = "" },
+                    )
+                } else when (filter) {
                     RequestFilter.REQUEST -> EmptyIllustration(
                         icon = Icons.Outlined.PersonAdd,
                         title = "No requests",

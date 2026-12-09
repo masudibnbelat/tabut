@@ -244,11 +244,15 @@ fun StoriesScreen(session: Session, api: ApiClient, repository: ChatRepository, 
         }
     }
 
-    // Back closes the manager/editor first, then leaves the tab.
-    androidx.activity.compose.BackHandler(enabled = photoManagerOpen || videoManagerOpen || editorUri != null) {
-        photoManagerOpen = false
-        videoManagerOpen = false
-        editorUri = null
+    // Back closes the story viewer, then the manager/editor,
+    // and only then leaves the tab.
+    androidx.activity.compose.BackHandler(enabled = viewing != null || photoManagerOpen || videoManagerOpen || editorUri != null) {
+        when {
+            viewing != null -> { viewing = null; scope.launch { load() } }
+            editorUri != null -> editorUri = null
+            photoManagerOpen -> photoManagerOpen = false
+            videoManagerOpen -> videoManagerOpen = false
+        }
     }
 
     // Home already applied the status-bar inset before this screen
@@ -678,10 +682,6 @@ private fun StoryViewer(stories: List<Story>, index: Int, session: Session, api:
                         Text(story.authorName, color = Color.White, fontWeight = FontWeight.Bold)
                         Text(SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(story.createdAt)), color = Color.White.copy(alpha = 0.75f), style = MaterialTheme.typography.labelSmall)
                     }
-                    if (story.author.equals(session.username, true)) {
-                        IconButton({ viewersOpen = true; scope.launch { viewers = runCatching { api.storyViewers(session.token, story.id) }.getOrNull() } }) { Icon(Icons.Outlined.Visibility, "Viewers", tint = Color.White) }
-                        IconButton({ deleteConfirm = true }) { Icon(Icons.Outlined.Delete, "Delete story", tint = Color.White) }
-                    }
                 }
                 Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     stories.forEachIndexed { i, _ ->
@@ -693,6 +693,35 @@ private fun StoryViewer(stories: List<Story>, index: Int, session: Session, api:
                 }
                 Spacer(Modifier.weight(1f))
                 if (mediaError != null) Text(mediaError!!, color = Color.White, modifier = Modifier.padding(20.dp))
+                // Own-story actions live at the bottom, one on
+                // each side: viewers (with the view count) on
+                // the left, delete on the right. Dark circles
+                // keep them readable over any photo.
+                if (story.author.equals(session.username, true)) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 18.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            Modifier.clip(RoundedCornerShape(50)).background(Color.Black.copy(alpha = 0.45f))
+                                .clickableScale(0.94f) { viewersOpen = true; scope.launch { viewers = runCatching { api.storyViewers(session.token, story.id) }.getOrNull() } }
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        ) {
+                            Icon(Icons.Outlined.Visibility, "Viewers", tint = Color.White, modifier = Modifier.size(21.dp))
+                            Text("${story.viewCount}", color = Color.White, fontWeight = FontWeight.W700, fontSize = 14.sp)
+                        }
+                        Box(
+                            Modifier.size(48.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.45f))
+                                .clickableScale(0.94f) { deleteConfirm = true },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Outlined.Delete, "Delete story", tint = Color.White, modifier = Modifier.size(22.dp))
+                        }
+                    }
+                }
             }
         }
     }

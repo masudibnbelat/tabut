@@ -86,6 +86,7 @@ import com.example.app.ui.components.QrCodes
 import com.example.app.ui.theme.TabutColors
 import kotlinx.coroutines.launch
 import com.example.app.ui.components.ChatRoundIcon
+import com.example.app.ui.components.ProfilePhotoViewer
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -111,6 +112,7 @@ fun ProfileScreen(
     var nickname by remember(contact.chatId) { mutableStateOf(local.nickname(contact.chatId) ?: contact.name) }
     var editNickname by remember { mutableStateOf(false) }
     var qrOpen by remember { mutableStateOf(false) }
+    var photoOpen by remember { mutableStateOf(false) }
     var removeOpen by remember { mutableStateOf(false) }
     var pinsOpen by remember { mutableStateOf(false) }
     var timerOpen by remember { mutableStateOf(false) }
@@ -143,7 +145,13 @@ fun ProfileScreen(
         LazyColumn(Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(bottom = 32.dp)) {
             item {
                 Column(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    AvatarImage(contact.username, displayedName, size = com.example.app.ui.theme.AppDimens.AvatarProfile, kind = contact.kind)
+                    AvatarImage(
+                        contact.username,
+                        displayedName,
+                        modifier = Modifier.clickableScale(0.97f) { photoOpen = true },
+                        size = com.example.app.ui.theme.AppDimens.AvatarProfile,
+                        kind = contact.kind,
+                    )
                     Text(displayedName, fontSize = 22.sp, fontWeight = FontWeight.W800, modifier = Modifier.padding(top = 16.dp))
                     Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 18.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
                         ProfileAction(ChatRoundIcon, "Message") { onOpenChat(contact.copy(name = displayedName)) }
@@ -216,6 +224,9 @@ fun ProfileScreen(
         }
     }
 
+    if (photoOpen) {
+        ProfilePhotoViewer(contact.username, displayedName, contact.kind) { photoOpen = false }
+    }
     if (qrOpen) {
         com.example.app.ui.components.QrModal(
             title = contact.name,

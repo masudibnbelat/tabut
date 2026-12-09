@@ -106,6 +106,18 @@ fun TabutRoot(app: TabutApplication, inPip: Boolean = false) {
     var documentsOpen by remember { mutableStateOf(false) }
     var jumpMessageId by remember { mutableStateOf<String?>(null) }
     val callState by app.callManager.state.collectAsState()
+    // Share state for the eye button's live dot. Share controls
+    // live only inside the eye (Share) screen — no floating bar
+    // over the app — so the dot on the eye is the one outside
+    // sign that a share is running. The engine is created the
+    // first time Share opens; keying remember on it picks the
+    // engine up when it appears.
+    val shareEngine = app.currentShareEngine()
+    val shareState by remember(shareEngine) {
+        shareEngine?.state ?: kotlinx.coroutines.flow.MutableStateFlow(com.example.app.share.ShareEngine.State.IDLE)
+    }.collectAsState()
+    val shareLive = shareState == com.example.app.share.ShareEngine.State.LIVE ||
+        shareState == com.example.app.share.ShareEngine.State.STARTING
     val updateState by app.updateManager.state.collectAsState()
     val showCallTimer by app.callPrefsStore.showCallTimer.collectAsState(initial = true)
     // Minimised call: the call keeps running (foreground service)
@@ -324,7 +336,7 @@ fun TabutRoot(app: TabutApplication, inPip: Boolean = false) {
     BackHandler(
         enabled = session != null && !locked &&
             (callState.phase == com.example.app.call.CallPhase.IDLE || callMinimized) &&
-            (blackHoleOpen || documentsOpen || mediaChat != null || profileContact != null || shareOpen ||
+            (blackHoleOpen || documentsOpen || mediaChat != null || profileContact != null || searchProfile != null || shareOpen ||
                 selectedContact != null || qrScanOpen || deviceScanOpen || groupCreateOpen || searchOpen),
     ) {
         when {
@@ -529,6 +541,7 @@ fun TabutRoot(app: TabutApplication, inPip: Boolean = false) {
                         onOpenBlackHole = { blackHoleOpen = true },
                         onOpenSettings = {},
                         onOpenShare = { shareAutoStart = null; shareLink = ""; shareOpen = true },
+                        shareLive = shareLive,
                         onOpenProfile = { searchProfile = it },
                         homeTab = homeTab,
                         onHomeTabChange = { homeTab = it },
@@ -610,54 +623,11 @@ fun TabutRoot(app: TabutApplication, inPip: Boolean = false) {
                         }
                     }
                 }
-                // Floating share bar: a live share keeps running
-                // after Back; tap to reopen it, Stop ends it.
-                val shareEngine = app.currentShareEngine()
-                val shareState = shareEngine?.state?.collectAsState()?.value
-                val shareSession = shareEngine?.session?.collectAsState()?.value
-                if (session != null && !shareOpen && shareEngine != null &&
-                    (shareState == com.example.app.share.ShareEngine.State.LIVE ||
-                        shareState == com.example.app.share.ShareEngine.State.STARTING)
-                ) {
-                    Surface(
-                        modifier = Modifier.align(Alignment.BottomCenter)
-                            .padding(bottom = if (callMinimized) 164.dp else 96.dp, start = 14.dp, end = 14.dp).fillMaxWidth()
-                            .clickableScale(0.99f) { shareOpen = true },
-                        shape = RoundedCornerShape(18.dp),
-                        color = AppColors.DarkSurface,
-                        shadowElevation = 8.dp,
-                    ) {
-                        Row(
-                            Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Box(
-                                Modifier.size(38.dp).clip(CircleShape).background(TabutColors.CallRed),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text("LIVE", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.W800)
-                            }
-                            Spacer(Modifier.width(10.dp))
-                            androidx.compose.foundation.layout.Column(Modifier.weight(1f)) {
-                                Text(
-                                    when {
-                                        shareState == com.example.app.share.ShareEngine.State.STARTING -> "Starting share…"
-                                        shareSession?.kind == "camera" -> "Camera share live"
-                                        shareSession?.host == true -> "Screen share live"
-                                        else -> "Watching share"
-                                    },
-                                    color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.W700, maxLines = 1,
-                                )
-                                Text("Tap to open", color = Color(0xFF9A9AA0), fontSize = 13.sp, maxLines = 1)
-                            }
-                            Box(
-                                Modifier.size(44.dp).clip(CircleShape).background(TabutColors.CallRed)
-                                    .clickable { shareEngine.stop() },
-                                contentAlignment = Alignment.Center,
-                            ) { Text("Stop", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.W800) }
-                        }
-                    }
-                }
+                // No floating share bar: a live share keeps
+                // running after Back, but everything about it —
+                // preview, link, Stop — stays inside the eye
+                // (Share) screen. The eye button carries a red
+                // dot while a share is live.
                 // Small call timer at the top centre of the app
                 // while a call runs in the background of the app:
                 // plain text, no background. Settings can turn it off.

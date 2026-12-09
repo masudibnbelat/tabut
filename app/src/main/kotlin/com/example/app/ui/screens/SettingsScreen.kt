@@ -104,6 +104,7 @@ import com.example.app.data.model.Session
 import com.example.app.data.remote.ApiClient
 import com.example.app.data.repository.AuthRepository
 import com.example.app.ui.components.BuiltInAvatar
+import com.example.app.ui.components.ProfilePhotoViewer
 import com.example.app.ui.components.clickableScale
 import com.example.app.ui.components.PillButton
 import com.example.app.ui.components.QrCodes
@@ -162,6 +163,10 @@ fun SettingsScreen(
     var showLockDelay by remember { mutableStateOf(false) }
     var changeLock by remember { mutableStateOf(false) }
     var photoSheetOpen by remember { mutableStateOf(false) }
+    var photoOpen by remember { mutableStateOf(false) }
+    var photoManagerOpen by remember { mutableStateOf(false) }
+    var editorUri by remember { mutableStateOf<Uri?>(null) }
+    var capturedFile by remember { mutableStateOf<File?>(null) }
     var avatarPickerOpen by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
@@ -247,13 +252,12 @@ fun SettingsScreen(
         runCatching { api.recoveryStatus(session.token) }.onSuccess { recoveryStatus = it }
     }
 
-    val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null) scope.launch {
-            val bmp = withContext(Dispatchers.IO) {
-                runCatching { context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) } }.getOrNull()
-            }
-            if (bmp != null) uploadPhoto(bmp) else message = "Could not read photo"
-        }
+    // Profile photos go through Tabut's own Photo manager
+    // and editor (crop / rotate / markup), exactly like chat,
+    // group and story photos — never the system picker.
+    fun uploadEditedPhoto(jpeg: ByteArray) {
+        val bmp = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)
+        if (bmp != null) uploadPhoto(bmp) else message = "Could not read photo"
     }
     // Tabut's own camera for the profile photo too — never the
     // phone's default camera app.
@@ -284,11 +288,11 @@ fun SettingsScreen(
                         localAvatar != null -> SubcomposeAsyncImage(
                             model = localAvatar,
                             contentDescription = "Profile photo",
-                            modifier = Modifier.size(com.example.app.ui.theme.AppDimens.AvatarProfile).clip(CircleShape),
+                            modifier = Modifier.size(com.example.app.ui.theme.AppDimens.AvatarProfile).clip(CircleShape).clickableScale(0.97f) { photoOpen = true },
                             contentScale = ContentScale.Crop,
                             error = { BuiltInAvatar(builtInAvatarIndex(session.username), size = com.example.app.ui.theme.AppDimens.AvatarProfile) },
                         )
-                        else -> BuiltInAvatar(builtInAvatarIndex(session.username), size = com.example.app.ui.theme.AppDimens.AvatarProfile)
+                        else -> BuiltInAvatar(builtInAvatarIndex(session.username), modifier = Modifier.clickableScale(0.97f) { photoOpen = true }, size = com.example.app.ui.theme.AppDimens.AvatarProfile)
                     }
                     Box(
                         Modifier
@@ -449,17 +453,19 @@ fun SettingsScreen(
         ModalBottomSheet(
             onDismissRequest = { photoSheetOpen = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = MaterialTheme.colorScheme.surface,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            tonalElevation = 6.dp,
+            scrimColor = Color.Black.copy(alpha = 0.55f),
             shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
             contentWindowInsets = { androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0) },
         ) {
-            Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 24.dp)) {
+            Column(Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f), RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)).navigationBarsPadding().padding(bottom = 24.dp)) {
                 Text("Change photo", fontSize = 20.sp, fontWeight = FontWeight.W700, modifier = Modifier.padding(horizontal = 20.dp))
                 Text("Pick a new profile photo.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp, modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp))
                 Spacer(Modifier.height(8.dp))
                 SettingRowCard(Icons.Outlined.Image, "Choose from gallery", "Pick from your photos") {
                     photoSheetOpen = false
-                    pickImage.launch("image/*")
+                    photoManagerOpen = true
                 }
                 SettingRowCard(Icons.Outlined.CameraAlt, "Take a photo", "Use the camera") {
                     photoSheetOpen = false
@@ -478,11 +484,43 @@ fun SettingsScreen(
             onBack = { cameraOpen = false },
             onCaptured = { file ->
                 cameraOpen = false
-                BitmapFactory.decodeFile(file.absolutePath)?.let { uploadPhoto(it) }
-                file.delete()
+                capturedFile = file
+                editorUri = Uri.fromFile(file)
             },
-            onOpenGallery = { cameraOpen = false; pickImage.launch("image/*") },
+            onOpenGallery = { cameraOpen = false; photoManagerOpen = true },
         )
+    }
+
+    if (photoManagerOpen) {
+        PhotoManagerScreen(
+            onBack = { photoManagerOpen = false },
+            onPick = { uri -> photoManagerOpen = false; editorUri = uri },
+        )
+    }
+    editorUri?.let { uri ->
+        PhotoEditorScreen(
+            uri = uri,
+            onBack = {
+                editorUri = null
+                capturedFile?.delete()
+                capturedFile = null
+            },
+            onSend = { bytes, _ ->
+                editorUri = null
+                capturedFile?.delete()
+                capturedFile = null
+                uploadEditedPhoto(bytes)
+            },
+        )
+    }
+    androidx.activity.compose.BackHandler(enabled = photoManagerOpen || editorUri != null || cameraOpen) {
+        photoManagerOpen = false
+        if (editorUri != null) {
+            editorUri = null
+            capturedFile?.delete()
+            capturedFile = null
+        }
+        cameraOpen = false
     }
 
     if (avatarPickerOpen) {
@@ -490,11 +528,13 @@ fun SettingsScreen(
         ModalBottomSheet(
             onDismissRequest = { avatarPickerOpen = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = MaterialTheme.colorScheme.surface,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            tonalElevation = 6.dp,
+            scrimColor = Color.Black.copy(alpha = 0.55f),
             shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
             contentWindowInsets = { androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0) },
         ) {
-            Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 24.dp)) {
+            Column(Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f), RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)).navigationBarsPadding().padding(bottom = 24.dp)) {
                 Text("Choose an avatar", fontSize = 20.sp, fontWeight = FontWeight.W700, modifier = Modifier.padding(horizontal = 20.dp))
                 Text("Built-in illustrations — pick one, no photo needed.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp, modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp))
                 LazyVerticalGrid(
@@ -559,6 +599,9 @@ fun SettingsScreen(
             }
         },
     )
+    if (photoOpen) {
+        ProfilePhotoViewer(session.username, displayName.ifBlank { session.username }) { photoOpen = false }
+    }
     if (showMyQr) {
         com.example.app.ui.components.QrModal(
             title = "My QR code",

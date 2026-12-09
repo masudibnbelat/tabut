@@ -108,6 +108,9 @@ interface ChatDao {
 
     @Query("SELECT COUNT(*) FROM outbox WHERE owner = :owner")
     suspend fun outboxCount(owner: String): Int
+
+    @Query("SELECT * FROM messages WHERE owner = :owner")
+    suspend fun allMessages(owner: String): List<MessageEntity>
 }
 
 @Database(entities = [MessageEntity::class, ContactEntity::class, OutboxEntity::class], version = 1, exportSchema = false)

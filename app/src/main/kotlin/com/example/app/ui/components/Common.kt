@@ -237,14 +237,35 @@ fun TabutBottomSheet(
         // tall sheets (e.g. recovery words) with their bottom button
         // clipped under the gesture bar.
         sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = if (containerColor == Color.Unspecified) MaterialTheme.colorScheme.surface else containerColor,
+        // A sheet must read as a sheet, never as more background:
+        // a raised container tone, a clear top border, a strong
+        // drag handle and a darker scrim separate it at a glance.
+        containerColor = if (containerColor == Color.Unspecified) MaterialTheme.colorScheme.surfaceContainerHigh else containerColor,
+        tonalElevation = 6.dp,
+        scrimColor = Color.Black.copy(alpha = 0.55f),
         shape = RoundedCornerShape(topStart = AppDimens.Radius2xl, topEnd = AppDimens.Radius2xl),
+        dragHandle = {
+            Box(
+                Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 2.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    Modifier.size(width = 38.dp, height = 4.5.dp).clip(RoundedCornerShape(50))
+                        .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)),
+                )
+            }
+        },
         // Insets are handled by the content below, so the sheet itself
         // must not consume them first.
         contentWindowInsets = { androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0) },
     ) {
         Column(
             Modifier.fillMaxWidth()
+                .border(
+                    1.dp,
+                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                    RoundedCornerShape(topStart = AppDimens.Radius2xl, topEnd = AppDimens.Radius2xl),
+                )
                 // Scrollable so a tall sheet (or one shrunk by the
                 // keyboard) can always reach its bottom button.
                 .verticalScroll(rememberScrollState())
@@ -547,7 +568,11 @@ fun AvatarImage(
                 contentScale = ContentScale.Crop,
             )
         } else {
-            BuiltInAvatar(builtInAvatarIndex(if (username.isBlank()) name else username, kind), size = scaledSize)
+            // Raw size: BuiltInAvatar applies scaled() itself.
+            // Passing scaledSize here scaled the illustration
+            // twice, so built-in avatars rendered smaller than
+            // photos (and left a dark ring on the call screen).
+            BuiltInAvatar(builtInAvatarIndex(if (username.isBlank()) name else username, kind), size = size)
         }
         if (online != null) {
             val dot = (scaledSize.value * 0.26f).dp.coerceIn(10.dp, 18.dp)
@@ -1110,24 +1135,29 @@ fun MainBottomNav(selectedTab: Int, onSelect: (Int) -> Unit) {
             Row(
                 // Extra bottom padding lifts the tabs a little
                 // above the gesture bar instead of sitting on it.
+                // Each tab owns an equal quarter of the bar, so a
+                // tap anywhere in a tab's quarter hits that tab
+                // and the icons never shift when the selected
+                // pill grows its label.
                 modifier = Modifier.fillMaxWidth().navigationBarsPadding()
-                    .padding(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 16.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                    .padding(start = 8.dp, end = 8.dp, top = 6.dp, bottom = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                MainBottomTab("Chats", ChatRoundIcon, ChatRoundIconFilled, selectedTab == 0) { onSelect(0) }
+                MainBottomTab("Chats", ChatRoundIcon, ChatRoundIconFilled, selectedTab == 0, Modifier.weight(1f)) { onSelect(0) }
                 MainBottomTab(
                     "Request",
                     Icons.Outlined.PersonAdd,
                     Icons.Rounded.PersonAdd,
                     selectedTab == 1,
+                    Modifier.weight(1f),
                 ) { onSelect(1) }
-                MainBottomTab("Story", AlbumIcon, AlbumIcon, selectedTab == 2) { onSelect(2) }
+                MainBottomTab("Story", AlbumIcon, AlbumIcon, selectedTab == 2, Modifier.weight(1f)) { onSelect(2) }
                 MainBottomTab(
                     "Settings",
                     Icons.Outlined.Settings,
                     Icons.Rounded.Settings,
                     selectedTab == 3,
+                    Modifier.weight(1f),
                 ) { onSelect(3) }
             }
         }
@@ -1135,15 +1165,21 @@ fun MainBottomNav(selectedTab: Int, onSelect: (Int) -> Unit) {
 }
 
 @Composable
-private fun MainBottomTab(label: String, icon: ImageVector, selectedIcon: ImageVector, selected: Boolean, onClick: () -> Unit) {
+private fun MainBottomTab(label: String, icon: ImageVector, selectedIcon: ImageVector, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val container by animateColorAsState(
         targetValue = if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
         label = "bottomTabColor",
     )
+    // The whole slot is the tap target (48dp tall), not just the
+    // pill: taps beside an icon still hit its tab, and slots
+    // never move when a label expands.
+    Box(
+        modifier = modifier.height(48.dp).clickableScale(0.94f, onClick),
+        contentAlignment = Alignment.Center,
+    ) {
     Surface(
         color = container,
         shape = RoundedCornerShape(AppDimens.RadiusPill),
-        modifier = Modifier.clickableScale(0.94f, onClick),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = if (selected) 20.dp else 16.dp, vertical = 10.dp),
@@ -1164,5 +1200,6 @@ private fun MainBottomTab(label: String, icon: ImageVector, selectedIcon: ImageV
                 Text(label, color = TabutColors.Blue, fontWeight = FontWeight.W700, fontSize = AppDimens.TextBody)
             }
         }
+    }
     }
 }

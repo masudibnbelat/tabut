@@ -137,7 +137,9 @@ fun ShareScreen(
     val viewerCount by engine.viewerCount.collectAsState()
     val webViewerCount by engine.webViewerCount.collectAsState()
     val error by engine.error.collectAsState()
-    var kind by remember(autoStart) { mutableStateOf(autoStart ?: "screen") }
+    // Reopening Share during a live session shows that
+    // session's kind (camera controls for a camera share).
+    var kind by remember(autoStart) { mutableStateOf(autoStart ?: share?.kind ?: "screen") }
     var pendingScreenStart by remember { mutableStateOf(false) }
     var joining by remember { mutableStateOf(initialLink.isNotBlank()) }
     var link by remember { mutableStateOf(initialLink) }

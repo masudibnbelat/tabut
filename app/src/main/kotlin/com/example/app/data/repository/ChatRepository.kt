@@ -112,7 +112,10 @@ class ChatRepository(
             socket.events.collect { event ->
               runCatching {
                 when (event) {
-                    SocketEvent.Connected -> flushOutbox()
+                    SocketEvent.Connected -> {
+                        flushOutbox()
+                        retryPendingDeletes()
+                    }
                     is SocketEvent.Incoming -> receive(event.message)
                     is SocketEvent.Ack -> {
                         sentOutboxIds.remove(event.id)
@@ -642,10 +645,13 @@ class ChatRepository(
 
     /** Decrypted avatar bitmap for [username], or null when
      * there is no photo or its key has not arrived yet. */
-    suspend fun loadAvatarBitmap(username: String): android.graphics.Bitmap? {
+    suspend fun loadAvatarBitmap(username: String, maxDim: Int = 256): android.graphics.Bitmap? {
         val user = username.lowercase()
         if (user.isBlank()) return null
-        cachedPhoto("avatar-$user")?.let { return it }
+        // The full-screen viewer asks for a large decode; the
+        // small avatar decode stays cached separately.
+        val cacheKey = if (maxDim <= 256) "avatar-$user" else "avatar-full-$user"
+        cachedPhoto(cacheKey)?.let { return it }
         val token = activeToken ?: return null
         val bytes = runCatching { api.authenticatedBytes(token, "/users/${android.net.Uri.encode(user)}/avatar") }.getOrNull() ?: return null
         val plain = decryptPhotoBytes(bytes, "avatar_key_$user", mine = user == _owner.value.lowercase())
@@ -653,16 +659,17 @@ class ChatRepository(
             if (isTpe1(bytes)) requestAvatarKey(user)
             return null
         }
-        val bitmap = decodeSampledBitmap(plain) ?: return null
-        cachePhoto("avatar-$user", bitmap)
+        val bitmap = decodeSampledBitmap(plain, maxDim) ?: return null
+        cachePhoto(cacheKey, bitmap)
         return bitmap
     }
 
     /** Decrypted group photo bitmap, or null when absent or
      * its key has not arrived yet. */
-    suspend fun loadGroupPhotoBitmap(groupId: String): android.graphics.Bitmap? {
+    suspend fun loadGroupPhotoBitmap(groupId: String, maxDim: Int = 256): android.graphics.Bitmap? {
         if (groupId.isBlank()) return null
-        cachedPhoto("group-$groupId")?.let { return it }
+        val cacheKey = if (maxDim <= 256) "group-$groupId" else "group-full-$groupId"
+        cachedPhoto(cacheKey)?.let { return it }
         val token = activeToken ?: return null
         val bytes = runCatching { api.authenticatedBytes(token, "/groups/${android.net.Uri.encode(groupId)}/photo") }.getOrNull() ?: return null
         val plain = decryptPhotoBytes(bytes, "group_photo_key_$groupId", mine = false)
@@ -670,8 +677,8 @@ class ChatRepository(
             if (isTpe1(bytes)) requestGroupPhotoKey(groupId)
             return null
         }
-        val bitmap = decodeSampledBitmap(plain) ?: return null
-        cachePhoto("group-$groupId", bitmap)
+        val bitmap = decodeSampledBitmap(plain, maxDim) ?: return null
+        cachePhoto(cacheKey, bitmap)
         return bitmap
     }
 
@@ -891,8 +898,8 @@ class ChatRepository(
      * encrypted in groups exactly like message text. If any
      * member cannot be encrypted for, nothing is sent.
      */
-    private suspend fun sendGroupControl(groupId: String, payload: JSONObject) {
-        val token = activeToken ?: return
+    private suspend fun sendGroupControl(groupId: String, payload: JSONObject): Boolean {
+        val token = activeToken ?: return false
         val existing = dao.contact(_owner.value, "group-$groupId")?.toContact()
         val members = freshGroupMembers(groupId, existing)
         members.forEach { e2ee.warmPeerKey(it) }
@@ -902,12 +909,13 @@ class ChatRepository(
                 if (blockedBy != null) "Could not encrypt for @$blockedBy — the change was not sent."
                 else "Could not encrypt — the change was not sent.",
             )
-            return
+            return false
         }
         val sent = runCatching {
             api.sendGroupMessage(token = token, groupId = groupId, text = cipher, mediaKind = "control")
         }.isSuccess
         if (!sent) _warnings.tryEmit("Could not send — saved on this phone only.")
+        return sent
     }
 
     suspend fun react(to: String, chatId: String, targetId: String, emoji: String) {
@@ -945,35 +953,108 @@ class ChatRepository(
         syncContactPreview(chatId)
     }
 
-    suspend fun deleteForBoth(to: String, chatId: String, targetId: String) {
-        val owner = _owner.value
-        val row = dao.message(owner, targetId) ?: return
-        val message = MessageCodec.decode(row.json)
-        if (!message.mine) return
-        putMessage(message.copy(text = "You deleted this message", deletedBy = owner, reactions = emptyMap()))
-        if (chatId.startsWith("group-")) {
+    /** The deleted-for-everyone replacement: only the tombstone
+     * line remains. Media fields are cleared and the local
+     * media file removed, so a deleted photo or voice note
+     * cannot still render or play. */
+    private fun tombstoneOf(message: ChatMessage, text: String, by: String): ChatMessage {
+        message.mediaPath?.let { path -> runCatching { java.io.File(path).delete() } }
+        return message.copy(
+            text = text,
+            deletedBy = by,
+            reactions = emptyMap(),
+            mediaId = null,
+            mediaPath = null,
+            mediaKey = null,
+            fileName = null,
+            durationSec = 0,
+            waveform = emptyList(),
+            replyTo = null,
+            replyId = null,
+            viewOnce = false,
+            uploadProgress = -1,
+            downloadProgress = -1,
+        )
+    }
+
+    private suspend fun sendDeleteControl(to: String, chatId: String, targetId: String): Boolean {
+        return if (chatId.startsWith("group-")) {
             val payload = JSONObject().put("tabut_control", "delete").put("id", targetId)
             sendGroupControl(chatId.removePrefix("group-"), payload)
         } else if (chatId == "live-$to") {
             val payload = JSONObject().put("id", targetId)
             sendControl(to, MessageKind.DELETE, payload.toString(), encrypt = true)
+        } else {
+            // Note-to-self and other local-only chats have no
+            // peer to notify; the local tombstone is the delete.
+            true
         }
-        syncContactPreview(chatId)
     }
 
-    suspend fun deleteForMe(chatId: String, targetId: String) {
-        dao.deleteMessage(_owner.value, targetId)
-        syncContactPreview(chatId)
+    // Delete-for-everyone sends that could not go out yet
+    // (encryption not ready, socket down). They retry on
+    // reconnect and on key warm-up, so a delete is never
+    // silently lost.
+    private fun pendingDeleteSends(): MutableList<JSONObject> {
+        val raw = settingsPrefs.getString("pending_delete_sends_v1", null) ?: return mutableListOf()
+        val arr = runCatching { org.json.JSONArray(raw) }.getOrNull() ?: return mutableListOf()
+        return MutableList(arr.length()) { arr.optJSONObject(it) ?: JSONObject() }
     }
 
-    private suspend fun sendControl(to: String, kind: MessageKind, text: String, encrypt: Boolean = true) {
+    private fun savePendingDeleteSends(list: List<JSONObject>) {
+        val arr = org.json.JSONArray()
+        list.forEach { arr.put(it) }
+        settingsPrefs.edit().putString("pending_delete_sends_v1", arr.toString()).apply()
+    }
+
+    private suspend fun retryPendingDeletes() {
+        val pending = pendingDeleteSends()
+        if (pending.isEmpty()) return
+        val remaining = mutableListOf<JSONObject>()
+        for (item in pending) {
+            val sent = sendDeleteControl(item.optString("to"), item.optString("chatId"), item.optString("targetId"))
+            if (!sent) remaining += item
+        }
+        savePendingDeleteSends(remaining)
+    }
+
+    suspend fun deleteForBoth(to: String, chatId: String, targetId: String): Boolean {
+        val owner = _owner.value
+        val row = dao.message(owner, targetId) ?: return false
+        val message = MessageCodec.decode(row.json)
+        if (!message.mine) return false
+        putMessage(tombstoneOf(message, "You deleted this message", owner))
+        syncContactPreview(chatId)
+        if (!sendDeleteControl(to, chatId, targetId)) {
+            val pending = pendingDeleteSends()
+            if (pending.none { it.optString("targetId") == targetId }) {
+                pending += JSONObject().put("to", to).put("chatId", chatId).put("targetId", targetId)
+                savePendingDeleteSends(pending)
+            }
+            _warnings.tryEmit("Delete saved — it will reach the other side when the connection is ready.")
+        }
+        return true
+    }
+
+    suspend fun deleteForMe(chatId: String, targetId: String): Boolean {
+        val owner = _owner.value
+        val existed = dao.message(owner, targetId) != null
+        if (existed) {
+            dao.deleteMessage(owner, targetId)
+            syncContactPreview(chatId)
+        }
+        return existed
+    }
+
+    private suspend fun sendControl(to: String, kind: MessageKind, text: String, encrypt: Boolean = true): Boolean {
         // Control payloads (reactions, edits, deletes, timers) are
         // encrypted like message text; if that fails the change is
-        // kept local instead of leaking readable.
+        // kept local instead of leaking readable. Returns true
+        // when the encrypted control is queued for delivery.
         val wire = if (encrypt) {
             encryptTextWithRetry(to, text)?.text ?: run {
                 _warnings.tryEmit("Could not encrypt — the change was not sent.")
-                return
+                return false
             }
         } else text
         val outgoing = OutgoingMessage(
@@ -985,6 +1066,7 @@ class ChatRepository(
         dao.enqueue(OutboxEntity(outgoing.id, _owner.value, MessageCodec.encodeOutgoing(outgoing), System.currentTimeMillis()))
         socket.send(outgoing)
         if (socket.connected.value) flushOutbox()
+        return true
     }
 
     private suspend fun currentTokenOrThrow(): String {
@@ -1011,6 +1093,49 @@ class ChatRepository(
             }
             if (!socket.send(message)) return
             sentOutboxIds += row.id
+        }
+        recoverStrandedPending(owner)
+    }
+
+    private var lastStrandedRecoveryAt = 0L
+
+    /**
+     * Messages stuck on the clock forever: still PENDING but
+     * their outbox row is gone (dropped as unreadable, or a
+     * build died between saving the message and queueing it).
+     * Re-encrypt the stored text and queue it again under the
+     * same message id, so the clock finally clears on ack.
+     */
+    private suspend fun recoverStrandedPending(owner: String) {
+        val now = System.currentTimeMillis()
+        if (now - lastStrandedRecoveryAt < 2 * 60 * 1000L) return
+        lastStrandedRecoveryAt = now
+        val queued = dao.outbox(owner).map { it.id }.toHashSet()
+        val stranded = dao.allMessages(owner)
+            .mapNotNull { MessageCodec.decodeOrNull(it.json) }
+            .filter { message ->
+                message.mine && message.status == DeliveryStatus.PENDING && !message.localOnly &&
+                    message.deletedBy == null && message.kind in setOf(MessageKind.TEXT, MessageKind.STICKER) &&
+                    message.chatId.startsWith("live-") && message.id !in queued && message.id !in sentOutboxIds &&
+                    now - message.timestamp > 60_000L && message.text.isNotBlank()
+            }
+        for (message in stranded) {
+            val to = message.chatId.removePrefix("live-")
+            if (to.isBlank()) continue
+            val cipher = encryptTextWithRetry(to, message.text, message.replyTo) ?: continue
+            val outgoing = OutgoingMessage(
+                id = message.id,
+                to = to,
+                text = cipher.text,
+                kind = message.kind,
+                replyTo = cipher.replyTo,
+                replySender = message.replySender,
+                replyMine = message.replyMine,
+                replyKind = message.replyKind,
+                replyId = message.replyId,
+            )
+            dao.enqueue(OutboxEntity(outgoing.id, owner, MessageCodec.encodeOutgoing(outgoing), now))
+            if (socket.send(outgoing)) sentOutboxIds += outgoing.id
         }
     }
 
@@ -1106,8 +1231,14 @@ class ChatRepository(
                 waveform = extras.waveform.ifEmpty { base.waveform },
             )
         }
-        putMessage(displayed)
-        val preview = if (message.groupId != null) "@${message.fromUsername}: ${displayed.preview}" else displayed.preview
+        // A delete that arrived before this message applies
+        // now, so the original content never shows.
+        val tombstoneSender = takePendingTombstone(displayed.id)
+        val stored = if (tombstoneSender != null) {
+            tombstoneOf(displayed, "@$tombstoneSender deleted this message", tombstoneSender)
+        } else displayed
+        putMessage(stored)
+        val preview = if (message.groupId != null) "@${message.fromUsername}: ${stored.preview}" else stored.preview
         val contact = existing?.copy(
             kind = when {
                 isNewRequest -> "request"
@@ -1132,17 +1263,17 @@ class ChatRepository(
         // Audible system notification for a message in a chat that
         // is not open. Muted chats stay silent and hidden (Black
         // Hole) chats never surface a notification.
-        if (currentOpenChatId != chatId && !contact.muted && !contact.hidden) {
+        if (currentOpenChatId != chatId && !contact.muted && !contact.hidden && tombstoneSender == null) {
             val title = contact.name.ifBlank { message.fromUsername }
             val body = when {
-                displayed.decryptFailed -> "New message"
+                stored.decryptFailed -> "New message"
                 isNewRequest -> "Sent you a message request"
                 else -> preview
             }
             com.example.app.notify.MessageNotifier.notifyMessage(appContext, chatId, title, body)
         }
-        if (displayed.mediaId != null && !displayed.mediaUnavailable) {
-            scope.launch { downloadAndDecryptMedia(displayed, mediaMaterial) }
+        if (stored.mediaId != null && !stored.mediaUnavailable) {
+            scope.launch { downloadAndDecryptMedia(stored, mediaMaterial) }
         }
         socket.sendAck(message.id)
         if (message.fromUsername.isNotBlank()) socket.sendReceipt(message.id, "delivered", message.fromUsername)
@@ -1175,9 +1306,37 @@ class ChatRepository(
         // Control payloads must arrive encrypted; a readable one
         // is ignored instead of applied.
         if (!message.encrypted) return
-        val payloadText = runCatching { e2ee.decryptText(message.fromUsername, message.rawText) }.getOrNull()
+        var payloadText = runCatching { e2ee.decryptText(message.fromUsername, message.rawText) }.getOrNull()
+        if (payloadText == null) {
+            // One retry after a forced key refresh, so a stale
+            // cached key cannot silently swallow a delete.
+            runCatching { e2ee.peerPublicKey(message.fromUsername, force = true) }
+            payloadText = runCatching { e2ee.decryptText(message.fromUsername, message.rawText) }.getOrNull()
+        }
         val payload = runCatching { JSONObject(payloadText ?: return) }.getOrNull() ?: return
         applyControlPayload(payload, message.fromUsername, chatId, message.kind)
+    }
+
+    // Deletes that arrived before their message (out-of-order
+    // delivery). Applied the moment the message lands, so the
+    // original never flashes on screen.
+    private fun pendingTombstones(): MutableList<JSONObject> {
+        val raw = settingsPrefs.getString("pending_tombstones_v1", null) ?: return mutableListOf()
+        val arr = runCatching { org.json.JSONArray(raw) }.getOrNull() ?: return mutableListOf()
+        return MutableList(arr.length()) { arr.optJSONObject(it) ?: JSONObject() }
+    }
+
+    private fun savePendingTombstones(list: List<JSONObject>) {
+        val arr = org.json.JSONArray()
+        list.forEach { arr.put(it) }
+        settingsPrefs.edit().putString("pending_tombstones_v1", arr.toString()).apply()
+    }
+
+    private fun takePendingTombstone(messageId: String): String? {
+        val pending = pendingTombstones()
+        val hit = pending.firstOrNull { it.optString("id") == messageId } ?: return null
+        savePendingTombstones(pending.filter { it.optString("id") != messageId })
+        return hit.optString("sender").ifBlank { "Someone" }
     }
 
     private suspend fun applyControlPayload(payload: JSONObject, sender: String, chatId: String, kindHint: MessageKind?) {
@@ -1197,6 +1356,7 @@ class ChatRepository(
                 val material = payload.optString("material").takeIf { it.isNotBlank() } ?: return
                 storePhotoKey("avatar_key_${sender.lowercase()}", material, payload.optLong("version", 0L))
                 photoBitmapCache.remove("avatar-${sender.lowercase()}")
+                photoBitmapCache.remove("avatar-full-${sender.lowercase()}")
                 _photoKeyVersion.value++
                 return
             }
@@ -1209,6 +1369,7 @@ class ChatRepository(
                 val material = payload.optString("material").takeIf { it.isNotBlank() } ?: return
                 storePhotoKey("group_photo_key_$groupId", material, payload.optLong("version", 0L))
                 photoBitmapCache.remove("group-$groupId")
+                photoBitmapCache.remove("group-full-$groupId")
                 _photoKeyVersion.value++
                 return
             }
@@ -1224,7 +1385,19 @@ class ChatRepository(
         }
         val targetId = payload.optString("id").takeIf { it.isNotBlank() } ?: return
         val owner = _owner.value
-        val row = dao.message(owner, targetId) ?: return
+        val row = dao.message(owner, targetId)
+        if (row == null) {
+            // The delete beat its message here: remember it and
+            // apply the tombstone when the message arrives.
+            if (control == "delete") {
+                val pending = pendingTombstones()
+                if (pending.none { it.optString("id") == targetId }) {
+                    pending += JSONObject().put("id", targetId).put("sender", sender)
+                    savePendingTombstones(pending)
+                }
+            }
+            return
+        }
         val target = MessageCodec.decode(row.json)
         when (control) {
             "react" -> {
@@ -1234,7 +1407,7 @@ class ChatRepository(
                 putMessage(target.copy(reactions = reactions))
             }
             "delete" -> {
-                putMessage(target.copy(text = "@$sender deleted this message", deletedBy = sender, reactions = emptyMap()))
+                putMessage(tombstoneOf(target, "@$sender deleted this message", sender))
                 syncContactPreview(chatId)
             }
             "edit" -> {
@@ -1350,7 +1523,11 @@ class ChatRepository(
     fun sendCallSignal(to: String, payload: org.json.JSONObject) = socket.sendSignal(to, payload)
 
     suspend fun sendTyping(to: String) = socket.sendTyping(to)
-    suspend fun warmPeerKey(username: String) = e2ee.warmPeerKey(username)
+    suspend fun warmPeerKey(username: String) {
+        e2ee.warmPeerKey(username)
+        // A delete that was waiting on this peer's key can go now.
+        retryPendingDeletes()
+    }
 
     suspend fun searchUser(username: String): Contact {
         val clean = username.lowercase()

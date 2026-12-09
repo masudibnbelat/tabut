@@ -54,8 +54,8 @@ class TabutApplication : Application() {
     /**
      * The live share engine, owned by the app — not by the
      * Share screen. Leaving the Share screen with Back keeps
-     * the broadcast running (a floating bar brings it back);
-     * only the Stop button ends it.
+     * the broadcast running (the eye button, dotted red while
+     * live, brings it back); only the Stop button ends it.
      */
     private var shareEngineRef: com.example.app.share.ShareEngine? = null
     private var shareEngineToken: String = ""

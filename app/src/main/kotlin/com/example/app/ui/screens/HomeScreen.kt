@@ -6,6 +6,7 @@ import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.combinedClickable
@@ -25,10 +26,19 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.background
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.outlined.Create
 import androidx.compose.material.icons.outlined.GroupAdd
 import androidx.compose.material.icons.outlined.Image
@@ -44,8 +54,6 @@ import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
@@ -62,6 +70,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -132,25 +141,30 @@ fun HomeScreen(
     onOpenSettings: () -> Unit,
     /** "screen" or "camera" — opens Share preselected to that kind. */
     onOpenShare: () -> Unit = {},
+    /** A share is live: the eye button carries a red dot, and
+     * every share control stays inside the Share screen. */
+    shareLive: Boolean = false,
 ) {
     val scope = rememberCoroutineScope()
-    // The three tabs live in a pager with every page kept
-    // composed, so switching is instant — no page is rebuilt or
-    // reloaded on a tap. Swiping is off here (Story has its own
-    // Story/Buddies swipe); taps animate to the page.
-    val pagerState = androidx.compose.foundation.pager.rememberPagerState(
-        initialPage = homeTab.coerceIn(0, 3),
-        pageCount = { 4 },
-    )
-    val tab = pagerState.targetPage
+    // The four tabs switch directly on this one value: the
+    // highlight, the page on screen, the parent state and Back
+    // all read it, so they can never disagree. (The tabs used
+    // to live in a pager; its scroll races kept landing taps
+    // on the wrong tab, so the pager is gone — tabs were never
+    // swipeable here anyway, Story has its own swipe.)
+    var requestedTab by remember { mutableIntStateOf(homeTab.coerceIn(0, 3)) }
+    val tab = requestedTab
     fun setTab(value: Int) {
-        onHomeTabChange(value)
-        scope.launch { pagerState.animateScrollToPage(value) }
+        val target = value.coerceIn(0, 3)
+        requestedTab = target
+        onHomeTabChange(target)
     }
+    // Tab changes that come from outside (leaving Black Hole,
+    // the minimize/reopen reset) arrive through homeTab.
     LaunchedEffect(homeTab) {
-        if (homeTab != pagerState.currentPage) pagerState.scrollToPage(homeTab.coerceIn(0, 3))
+        val target = homeTab.coerceIn(0, 3)
+        if (target != requestedTab) requestedTab = target
     }
-    LaunchedEffect(pagerState.currentPage) { onHomeTabChange(pagerState.currentPage) }
     // Back from Story/Settings returns to Chats instead of leaving the app.
     androidx.activity.compose.BackHandler(enabled = tab != 0) { setTab(0) }
     var filter by remember { mutableStateOf(ChatFilter.ALL) }
@@ -161,7 +175,7 @@ fun HomeScreen(
         if (resetNonce > 0) {
             filter = ChatFilter.ALL
             search = ""
-            pagerState.scrollToPage(0)
+            requestedTab = 0
         }
     }
     val eyeTaps = remember { mutableListOf<Long>() }
@@ -224,11 +238,16 @@ fun HomeScreen(
             com.example.app.ui.components.MainBottomNav(tab) { setTab(it) }
         },
     ) { padding ->
-        androidx.compose.foundation.pager.HorizontalPager(
-            state = pagerState,
+        // One tab on screen at a time, swapped the instant the
+        // navbar is tapped — a short fade, no pager to race.
+        androidx.compose.animation.AnimatedContent(
+            targetState = tab,
             modifier = Modifier.fillMaxSize(),
-            userScrollEnabled = false,
-            beyondViewportPageCount = 0,
+            transitionSpec = {
+                androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(120)) togetherWith
+                    androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(90))
+            },
+            label = "homeTab",
         ) { page ->
         when (page) {
             0 -> Column(Modifier.fillMaxSize().padding(padding)) {
@@ -260,6 +279,16 @@ fun HomeScreen(
                         ) {
                             Icon(Icons.Outlined.Visibility, "Share", Modifier.size(27.dp))
                         }
+                        // Live share: a red dot on the eye itself.
+                        // Everything else about the share stays
+                        // inside the Share screen.
+                        if (shareLive) {
+                            Box(
+                                Modifier.align(Alignment.TopEnd).padding(top = 5.dp, end = 5.dp)
+                                    .size(11.dp).clip(CircleShape).background(TabutColors.CallRed)
+                                    .border(1.5.dp, MaterialTheme.colorScheme.surface, CircleShape),
+                            )
+                        }
                     }
                 }
                 SearchPill(
@@ -282,6 +311,7 @@ fun HomeScreen(
                                 .onFailure { TabutToast.show("Could not load @$name") }
                         }
                     },
+                    onOpenProfile = onOpenProfile,
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -329,11 +359,13 @@ fun HomeScreen(
         ModalBottomSheet(
             onDismissRequest = { newSheetOpen = false },
             sheetState = sheetState,
-            containerColor = MaterialTheme.colorScheme.surface,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            tonalElevation = 6.dp,
+            scrimColor = Color.Black.copy(alpha = 0.55f),
             shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
             contentWindowInsets = { androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0) },
         ) {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp).navigationBarsPadding().padding(bottom = 24.dp)) {
+            Column(Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f), RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)).padding(horizontal = 4.dp).navigationBarsPadding().padding(bottom = 24.dp)) {
                 NewSheetTile("New chat", "Start a 1-1 chat with anyone", ChatRoundIcon) {
                     newSheetOpen = false
                     newChatSheetOpen = true
@@ -374,6 +406,7 @@ private fun ChatList(
     repository: ChatRepository,
     onOpen: (Contact) -> Unit,
     onSuggest: (String) -> Unit,
+    onOpenProfile: (Contact) -> Unit = onOpen,
     modifier: Modifier = Modifier,
 ) {
     val scope = rememberCoroutineScope()
@@ -468,37 +501,70 @@ private fun ChatList(
         }
     }
 
+    // Long-press menu: a full-width sheet rising from the
+    // bottom — who it is at the top, then the actions as
+    // modern icon rows in one card.
     menuFor?.let { contact ->
-        DropdownMenu(expanded = true, onDismissRequest = { menuFor = null }) {
-            if (contact.kind == "request") {
-                DropdownMenuItem(
-                    text = { Text("Accept request") },
-                    onClick = { scope.launch { repository.acceptRequest(contact.username) }; menuFor = null },
-                )
-                DropdownMenuItem(
-                    text = { Text("Decline request") },
-                    onClick = { scope.launch { repository.declineRequest(contact.username) }; menuFor = null },
-                )
+        TabutBottomSheet(onDismiss = { menuFor = null }) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                AvatarImage(contact.username, contact.name, size = 52.dp, kind = contact.kind)
+                Column(Modifier.weight(1f).padding(start = 13.dp)) {
+                    Text(contact.name, fontSize = 17.sp, fontWeight = FontWeight.W700, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        when {
+                            contact.kind == "group" -> if (contact.members.size == 1) "Group · 1 member" else "Group · ${contact.members.size} members"
+                            contact.kind == "note" -> "Private notes"
+                            contact.username.isNotBlank() -> "@${contact.username}"
+                            else -> ""
+                        },
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
-            DropdownMenuItem(
-                text = { Text(if (contact.pinned) "Unpin chat" else "Pin chat") },
-                leadingIcon = { Icon(Icons.Outlined.PushPin, null) },
-                onClick = { scope.launch { repository.setPinned(contact.chatId, !contact.pinned) }; menuFor = null },
-            )
-            DropdownMenuItem(
-                text = { Text(if (contact.muted) "Unmute" else "Mute") },
-                leadingIcon = { Icon(Icons.Outlined.NotificationsOff, null) },
-                onClick = { scope.launch { repository.setMuted(contact.chatId, !contact.muted) }; menuFor = null },
-            )
-            if (contact.kind != "note") {
-                DropdownMenuItem(
-                    text = { Text(if (contact.hidden) "Unhide chat" else "Hide chat") },
-                    onClick = { scope.launch { repository.setHidden(contact.chatId, !contact.hidden) }; menuFor = null },
-                )
-                DropdownMenuItem(
-                    text = { Text("Delete chat", color = TabutColors.DeleteRed) },
-                    onClick = { confirmDelete = contact; menuFor = null },
-                )
+            Spacer(Modifier.height(16.dp))
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                shape = RoundedCornerShape(24.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(Modifier.padding(vertical = 6.dp)) {
+                    if (contact.kind == "request") {
+                        ChatMenuRow(Icons.Outlined.Check, "Accept request") {
+                            scope.launch { repository.acceptRequest(contact.username) }; menuFor = null
+                        }
+                        ChatMenuRow(Icons.Outlined.Close, "Decline request") {
+                            scope.launch { repository.declineRequest(contact.username) }; menuFor = null
+                        }
+                    }
+                    if (contact.kind != "group" && contact.kind != "note" && contact.username.isNotBlank()) {
+                        ChatMenuRow(Icons.Outlined.Person, "View profile") {
+                            menuFor = null; onOpenProfile(contact)
+                        }
+                    }
+                    ChatMenuRow(Icons.Outlined.PushPin, if (contact.pinned) "Unpin chat" else "Pin chat") {
+                        scope.launch { repository.setPinned(contact.chatId, !contact.pinned) }; menuFor = null
+                    }
+                    ChatMenuRow(
+                        if (contact.muted) Icons.Outlined.Notifications else Icons.Outlined.NotificationsOff,
+                        if (contact.muted) "Unmute" else "Mute",
+                    ) {
+                        scope.launch { repository.setMuted(contact.chatId, !contact.muted) }; menuFor = null
+                    }
+                    if (contact.kind != "note") {
+                        ChatMenuRow(
+                            if (contact.hidden) Icons.Outlined.Visibility else Icons.Outlined.VisibilityOff,
+                            if (contact.hidden) "Unhide chat" else "Hide chat",
+                        ) {
+                            scope.launch { repository.setHidden(contact.chatId, !contact.hidden) }; menuFor = null
+                        }
+                        ChatMenuRow(Icons.Outlined.Delete, "Delete chat", destructive = true) {
+                            confirmDelete = contact; menuFor = null
+                        }
+                    }
+                }
             }
         }
     }
@@ -520,6 +586,36 @@ private fun ChatList(
             }
             TextButton(onClick = { confirmDelete = null }, modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 6.dp)) { Text("Cancel") }
         }
+    }
+}
+
+/** One action row in the chat long-press sheet: a round icon
+ * tile and a label, red for the destructive action. */
+@Composable
+private fun ChatMenuRow(icon: ImageVector, label: String, destructive: Boolean = false, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickableScale(0.98f, onClick).padding(horizontal = 14.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier.size(42.dp).clip(CircleShape)
+                .background(if (destructive) TabutColors.DeleteRed.copy(alpha = 0.14f) else MaterialTheme.colorScheme.primaryContainer),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                icon,
+                label,
+                Modifier.size(21.dp),
+                tint = if (destructive) TabutColors.DeleteRed else TabutColors.Blue,
+            )
+        }
+        Text(
+            label,
+            color = if (destructive) TabutColors.DeleteRed else MaterialTheme.colorScheme.onSurface,
+            fontSize = 16.sp,
+            fontWeight = FontWeight.W600,
+            modifier = Modifier.padding(start = 14.dp),
+        )
     }
 }
 

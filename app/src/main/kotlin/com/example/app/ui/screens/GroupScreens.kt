@@ -97,6 +97,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import com.example.app.ui.components.ChatRoundIconFilled
+import com.example.app.ui.components.ProfilePhotoViewer
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -238,6 +239,7 @@ fun GroupInfoScreen(
     var confirmLeave by remember { mutableStateOf(false) }
     var pinnedOpen by remember { mutableStateOf(false) }
     var photoOptionsOpen by remember { mutableStateOf(false) }
+    var photoOpen by remember { mutableStateOf(false) }
     var nicknameFor by remember { mutableStateOf<String?>(null) }
     var removeFor by remember { mutableStateOf<String?>(null) }
     var menuFor by remember { mutableStateOf<String?>(null) }
@@ -300,7 +302,14 @@ fun GroupInfoScreen(
             if (busy) LinearProgressIndicatorCompat()
             Spacer(Modifier.height(10.dp))
             Box(Modifier.align(Alignment.CenterHorizontally)) {
-                AvatarImage(shown.username, shown.name, size = 160.dp, kind = "group", photoVersion = details.photoVersion)
+                AvatarImage(
+                    shown.username,
+                    shown.name,
+                    modifier = Modifier.clickableScale(0.97f) { photoOpen = true },
+                    size = 160.dp,
+                    kind = "group",
+                    photoVersion = details.photoVersion,
+                )
                 Box(
                     Modifier.align(Alignment.BottomEnd).size(44.dp).clip(CircleShape)
                         .background(TabutColors.Blue).clickableScale(0.92f) { photoOptionsOpen = true },
@@ -455,10 +464,64 @@ fun GroupInfoScreen(
         var draft by remember { mutableStateOf("") }
         com.example.app.ui.components.TabutBottomSheet(onDismiss = { addMember = null }) {
             com.example.app.ui.components.SheetTitle("Add member")
-            OutlinedTextField(draft, { draft = it }, label = { Text("Username") }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant, unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant))
+            OutlinedTextField(draft, { draft = it }, label = { Text("Search buddies or type a username") }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant, unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant))
+            // Friend list: buddies can be added with one tap;
+            // the field above also searches this list, and Add
+            // still works for a username that is not a buddy.
+            val query = draft.trim().removePrefix("@").lowercase()
+            val memberNames = shown.members.map { it.lowercase() }.toSet()
+            val buddies = current.filter { it.kind == "chat" && it.username.isNotBlank() && it.username.lowercase() != owner.lowercase() }
+            val shownBuddies = buddies.filter {
+                query.isBlank() || it.name.lowercase().contains(query) || it.username.lowercase().contains(query)
+            }
+            Spacer(Modifier.height(14.dp))
+            Text("Your buddies", fontSize = 15.sp, fontWeight = FontWeight.W700)
+            Spacer(Modifier.height(6.dp))
+            when {
+                buddies.isEmpty() -> Text(
+                    "No buddies yet — type a username above and tap Add.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 14.sp,
+                )
+                shownBuddies.isEmpty() -> Text(
+                    "No buddy matches — tap Add to add @${draft.trim().removePrefix("@")} by username.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 14.sp,
+                )
+                else -> Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
+                    shownBuddies.forEach { buddy ->
+                        val inGroup = buddy.username.lowercase() in memberNames
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .then(if (inGroup) Modifier else Modifier.clickableScale(0.98f) {
+                                    addMember = null
+                                    action { repository.addGroupMember(groupId, buddy.username) }
+                                })
+                                .padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            AvatarImage(buddy.username, buddy.name, size = 46.dp, kind = buddy.kind)
+                            Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                                Text(buddy.name, fontSize = 16.sp, fontWeight = FontWeight.W600, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("@${buddy.username}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            if (inGroup) {
+                                Text("In group", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp, fontWeight = FontWeight.W600)
+                            } else {
+                                Box(
+                                    Modifier.size(38.dp).clip(CircleShape).background(TabutColors.Blue),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(Icons.Filled.PersonAdd, "Add ${buddy.name}", tint = Color.White, modifier = Modifier.size(20.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             Spacer(Modifier.height(16.dp))
             com.example.app.ui.components.PillButton("Add", {
-                val text = draft.trim(); addMember = null; if (text.isNotEmpty()) action { repository.addGroupMember(groupId, text) }
+                val text = draft.trim().removePrefix("@"); addMember = null; if (text.isNotEmpty()) action { repository.addGroupMember(groupId, text) }
             }, Modifier.fillMaxWidth())
             TextButton(onClick = { addMember = null }, modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 6.dp)) { Text("Cancel") }
         }
@@ -530,6 +593,9 @@ fun GroupInfoScreen(
             }
             TextButton(onClick = { pinnedOpen = false }, modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 6.dp)) { Text("Close") }
         }
+    }
+    if (photoOpen) {
+        ProfilePhotoViewer(shown.username, shown.name, "group") { photoOpen = false }
     }
     if (photoOptionsOpen) {
         com.example.app.ui.components.TabutBottomSheet(onDismiss = { photoOptionsOpen = false }) {
