@@ -1263,13 +1263,11 @@ private fun MessageBubble(
     val mine = message.mine
     // Bubbles hug their content: a short message stays narrow,
     // a long one grows up to two-thirds of the screen width.
-    // Voice bubbles run wider: their wave alone spans 2/3 of
-    // the screen, with the play button and padding around it.
-    val maxBubbleWidth = if (message.kind == MessageKind.VOICE) {
-        (androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp * 2 / 3 + 64).dp
-    } else {
+    // Voice bubbles stay inside the same 2/3 cap — the whole
+    // voice area (play button + wave) fits within it; wider
+    // than that looked bad.
+    val maxBubbleWidth =
         (androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp * 2 / 3).dp
-    }
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     // A deleted message keeps only a thin, quiet background —
     // never the full bright bubble it had while alive.
@@ -2217,10 +2215,14 @@ private fun VoiceBubble(message: ChatMessage, token: String, mine: Boolean, text
             startPlayer(f)
         }
     }
-    // The wave spans 2/3 of the screen width; the play
-    // button sits beside it.
-    val waveWidthDp = (androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp * 2 / 3).coerceAtLeast(180)
-    val voiceWidth = (waveWidthDp + 40).dp
+    // The whole voice area — play button, wave and the
+    // time row under it — spans 2/3 of the screen width
+    // (minus the bubble's own side padding). The wave
+    // takes what is left after the play button; a wider
+    // voice bubble looked bad.
+    val voiceWidthDp = (androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp * 2 / 3 - 24).coerceAtLeast(210)
+    val waveWidthDp = (voiceWidthDp - 50).coerceAtLeast(140)
+    val voiceWidth = voiceWidthDp.dp
     Column(Modifier.width(voiceWidth)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(

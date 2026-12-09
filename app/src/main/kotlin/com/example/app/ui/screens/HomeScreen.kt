@@ -317,9 +317,11 @@ fun HomeScreen(
                                     eyeTapSignal++
                                 }
                             },
-                            modifier = Modifier.size(52.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                            // No circle behind the eye: it sits
+                            // on the plain page background so
+                            // it is not highlighted. The touch
+                            // area is a little larger instead.
+                            modifier = Modifier.size(60.dp)
                                 .pressScale(remember { MutableInteractionSource() }, 0.9f),
                         ) {
                             Icon(Icons.Outlined.Visibility, "Share", Modifier.size(30.dp))
@@ -333,7 +335,7 @@ fun HomeScreen(
                             Box(
                                 Modifier.align(Alignment.Center)
                                     .size(11.dp).clip(CircleShape).background(TabutColors.CallRed)
-                                    .border(1.5.dp, MaterialTheme.colorScheme.surfaceContainerHigh, CircleShape),
+                                    .border(1.5.dp, MaterialTheme.colorScheme.background, CircleShape),
                             )
                         }
                     }
