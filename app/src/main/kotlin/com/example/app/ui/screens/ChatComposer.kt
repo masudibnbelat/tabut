@@ -27,8 +27,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import android.net.Uri
-import androidx.compose.foundation.content.consume
-import androidx.compose.foundation.content.receiveContent
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
@@ -66,7 +64,6 @@ import com.example.app.data.model.ChatMessage
 import com.example.app.ui.components.clickableScale
 import com.example.app.ui.theme.TabutColors
 
-@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun ChatComposer(
     kind: String,
@@ -110,9 +107,7 @@ fun ChatComposer(
         }
     }
     // Copied image/GIF support: watch the clipboard and offer
-    // a one-tap paste chip while it holds an image. The text
-    // field also receives rich content directly (paste menu
-    // and keyboard GIFs) through receiveContent below.
+    // a one-tap paste chip while it holds an image.
     val pasteContext = androidx.compose.ui.platform.LocalContext.current
     var pasteUri by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<Uri?>(null) }
     var dismissedPaste by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<String?>(null) }
@@ -260,23 +255,7 @@ fun ChatComposer(
                             BasicTextField(
                                 value = input,
                                 onValueChange = { input = it; onInputActivity() },
-                                modifier = Modifier.weight(1f).padding(vertical = 8.dp)
-                                    // Rich content: images and GIFs
-                                    // pasted from the clipboard or
-                                    // inserted by the keyboard are
-                                    // sent as media; plain text
-                                    // passes through untouched.
-                                    .receiveContent { transferable ->
-                                        val uri = transferable.clipData
-                                            .takeIf { it.itemCount > 0 }
-                                            ?.getItemAt(0)?.uri
-                                        if (uri != null) {
-                                            onPasteImage(uri)
-                                            transferable.consume { item -> item.uri != null }
-                                        } else {
-                                            transferable
-                                        }
-                                    },
+                                modifier = Modifier.weight(1f).padding(vertical = 8.dp),
                                 textStyle = TextStyle(color = MaterialTheme.colorScheme.onSurface, fontSize = 16.sp),
                                 maxLines = 5,
                                 decorationBox = { inner ->
