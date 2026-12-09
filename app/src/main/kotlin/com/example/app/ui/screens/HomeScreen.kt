@@ -28,7 +28,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.background
 import androidx.compose.ui.draw.clip
@@ -155,6 +158,18 @@ fun HomeScreen(
     shareLive: Boolean = false,
 ) {
     val scope = rememberCoroutineScope()
+    // Each tab's list state lives here, above the tab
+    // switch, so it survives leaving and returning to that
+    // tab. Tapping a tab bumps its signal below and its
+    // list smoothly scrolls back to the top.
+    val chatListState = rememberLazyListState()
+    var chatScrollTopSignal by remember { mutableIntStateOf(0) }
+    val buddiesListState = rememberLazyListState()
+    var buddiesScrollTopSignal by remember { mutableIntStateOf(0) }
+    val storyGridState = rememberLazyGridState()
+    var storyScrollTopSignal by remember { mutableIntStateOf(0) }
+    val settingsListState = rememberLazyListState()
+    var settingsScrollTopSignal by remember { mutableIntStateOf(0) }
     // The four tabs switch directly on this one value: the
     // highlight, the page on screen, the parent state and Back
     // all read it, so they can never disagree. (The tabs used
@@ -250,7 +265,19 @@ fun HomeScreen(
             }
         },
         bottomBar = {
-            com.example.app.ui.components.MainBottomNav(tab) { setTab(it) }
+            com.example.app.ui.components.MainBottomNav(tab) { target ->
+                setTab(target)
+                // Tapping any tab always lands at the top of
+                // its list: from another tab it navigates
+                // there and scrolls up, and tapping it again
+                // while already on that tab just scrolls up.
+                when (target) {
+                    0 -> chatScrollTopSignal++
+                    1 -> buddiesScrollTopSignal++
+                    2 -> storyScrollTopSignal++
+                    3 -> settingsScrollTopSignal++
+                }
+            }
         },
     ) { padding ->
         // One tab on screen at a time, swapped the instant the
@@ -332,6 +359,8 @@ fun HomeScreen(
                         }
                     },
                     onOpenProfile = onOpenProfile,
+                    listState = chatListState,
+                    scrollToTopSignal = chatScrollTopSignal,
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -341,9 +370,9 @@ fun HomeScreen(
             // zero content insets — together the status-bar space is
             // applied exactly once, with no blank strip on top.
             1 -> Box(Modifier.fillMaxSize().padding(top = padding.calculateTopPadding(), bottom = padding.calculateBottomPadding())) {
-                BuddiesScreen(session, repository, onOpenChat, onOpenProfile)
+                BuddiesScreen(session, repository, onOpenChat, onOpenProfile, listState = buddiesListState, scrollToTopSignal = buddiesScrollTopSignal)
             }
-            2 -> Box(Modifier.fillMaxSize().padding(top = padding.calculateTopPadding(), bottom = padding.calculateBottomPadding())) { StoriesScreen(session, api, repository, onOpenChat) }
+            2 -> Box(Modifier.fillMaxSize().padding(top = padding.calculateTopPadding(), bottom = padding.calculateBottomPadding())) { StoriesScreen(session, api, repository, onOpenChat, gridState = storyGridState, scrollToTopSignal = storyScrollTopSignal) }
             3 -> SettingsScreen(
                 session = session,
                 themeStore = themeStore,
@@ -356,6 +385,8 @@ fun HomeScreen(
                 onScanDeviceCode = onScanDeviceCode,
                 onAccountDeleted = onAccountDeleted,
                 onLogout = onLogout,
+                listState = settingsListState,
+                scrollToTopSignal = settingsScrollTopSignal,
                 modifier = Modifier.padding(top = padding.calculateTopPadding(), bottom = padding.calculateBottomPadding()),
             )
         }
@@ -427,9 +458,20 @@ private fun ChatList(
     onOpen: (Contact) -> Unit,
     onSuggest: (String) -> Unit,
     onOpenProfile: (Contact) -> Unit = onOpen,
+    listState: LazyListState,
+    scrollToTopSignal: Int,
     modifier: Modifier = Modifier,
 ) {
     val scope = rememberCoroutineScope()
+    // The Chats tab was tapped: smoothly scroll back to the
+    // very top of the list. Already at the top does nothing.
+    LaunchedEffect(scrollToTopSignal) {
+        if (scrollToTopSignal > 0 &&
+            (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0)
+        ) {
+            listState.animateScrollToItem(0)
+        }
+    }
     var menuFor by remember { mutableStateOf<Contact?>(null) }
     var confirmDelete by remember { mutableStateOf<Contact?>(null) }
     val searching = search.isNotBlank()
@@ -545,7 +587,7 @@ private fun ChatList(
                     )
                 }
             }
-            else -> LazyColumn(modifier = Modifier.fillMaxSize()) {
+            else -> LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
                 if (showSections) {
                     if (pinned.isNotEmpty()) {
                         item { BlueSectionLabel("Pinned") }

@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -40,6 +41,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -85,8 +87,19 @@ fun BuddiesScreen(
     repository: ChatRepository,
     onOpenChat: (Contact) -> Unit,
     onOpenProfile: (Contact) -> Unit,
+    listState: LazyListState,
+    scrollToTopSignal: Int,
 ) {
     val scope = rememberCoroutineScope()
+    // The Buddies tab was tapped: smoothly scroll back to
+    // the very top of the list. Already at the top does nothing.
+    LaunchedEffect(scrollToTopSignal) {
+        if (scrollToTopSignal > 0 &&
+            (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0)
+        ) {
+            listState.animateScrollToItem(0)
+        }
+    }
     var filter by remember { mutableStateOf(BuddiesFilter.BUDDIES) }
     // One search for the whole tab: the bar stays put under the
     // title, the text survives filter switches, and it filters
@@ -240,6 +253,7 @@ fun BuddiesScreen(
         } else {
             LazyColumn(
                 Modifier.fillMaxSize(),
+                state = listState,
                 contentPadding = PaddingValues(vertical = 6.dp),
             ) {
                 items(shown, key = { it.chatId }) { contact ->

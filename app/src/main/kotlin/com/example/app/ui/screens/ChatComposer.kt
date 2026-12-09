@@ -11,8 +11,13 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.content.MediaType
+import androidx.compose.foundation.content.consume
+import androidx.compose.foundation.content.contentReceiver
+import androidx.compose.foundation.content.hasMediaType
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,6 +33,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import android.net.Uri
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Add
@@ -55,6 +62,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -64,6 +73,7 @@ import com.example.app.data.model.ChatMessage
 import com.example.app.ui.components.clickableScale
 import com.example.app.ui.theme.TabutColors
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ChatComposer(
     kind: String,
@@ -98,13 +108,22 @@ fun ChatComposer(
     // The draft lives here, not in ChatScreen: typing then recomposes
     // only the composer, never the message list above it.
     // Saveable so the draft survives the composer being swapped
-    // out for the selection action bar and back.
-    var input by androidx.compose.runtime.saveable.rememberSaveable(username) { androidx.compose.runtime.mutableStateOf("") }
+    // out for the selection action bar and back. The state-based
+    // field is also what lets the keyboard insert GIFs and
+    // stickers (rich content) instead of refusing them.
+    val inputState = androidx.compose.runtime.saveable.rememberSaveable(username, saver = TextFieldState.Saver) { TextFieldState() }
     androidx.compose.runtime.LaunchedEffect(restoreDraft) {
         if (restoreDraft != null) {
-            input = restoreDraft
+            inputState.edit {
+                replace(0, length, restoreDraft)
+                selection = TextRange(restoreDraft.length)
+            }
             onDraftRestored()
         }
+    }
+    androidx.compose.runtime.LaunchedEffect(inputState) {
+        androidx.compose.runtime.snapshotFlow { inputState.text.toString() }
+            .collect { onInputActivity() }
     }
     // Copied image/GIF support: watch the clipboard and offer
     // a one-tap paste chip while it holds an image.
@@ -252,28 +271,51 @@ fun ChatComposer(
                             Modifier.padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            BasicTextField(
-                                value = input,
-                                onValueChange = { input = it; onInputActivity() },
-                                modifier = Modifier.weight(1f).padding(vertical = 8.dp),
-                                textStyle = TextStyle(color = MaterialTheme.colorScheme.onSurface, fontSize = 16.sp),
-                                maxLines = 5,
-                                decorationBox = { inner ->
-                                    if (input.isEmpty()) {
-                                        Text(
-                                            if (kind == "note") "Private note" else "Message",
+                            Box(
+                                Modifier.weight(1f).padding(vertical = 8.dp),
+                                contentAlignment = Alignment.CenterStart,
+                            ) {
+                                if (inputState.text.isEmpty()) {
+                                    Text(
+                                        if (kind == "note") "Private note" else "Message",
+                                        style = TextStyle(
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             fontSize = 16.sp,
-                                        )
-                                    }
-                                    inner()
-                                },
-                            )
+                                        ),
+                                    )
+                                }
+                                BasicTextField(
+                                    state = inputState,
+                                    modifier = Modifier.fillMaxWidth()
+                                        // Keyboard GIFs, stickers and copied
+                                        // images arrive here as rich content
+                                        // and send through the same path as
+                                        // the paste chip above.
+                                        .contentReceiver { content ->
+                                            if (!content.hasMediaType(MediaType.Image)) {
+                                                content
+                                            } else {
+                                                content.consume { item ->
+                                                    val uri = item.uri
+                                                    if (uri != null) {
+                                                        onPasteImage(uri)
+                                                        true
+                                                    } else {
+                                                        false
+                                                    }
+                                                }
+                                            }
+                                        },
+                                    textStyle = TextStyle(color = MaterialTheme.colorScheme.onSurface, fontSize = 16.sp),
+                                    cursorBrush = SolidColor(TabutColors.Blue),
+                                    lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 5),
+                                )
+                            }
                             if (kind != "note") {
                                 IconButton(onClick = onCamera, enabled = !sending, modifier = Modifier.size(40.dp)) {
                                     Icon(Icons.Rounded.PhotoCamera, "Take a photo", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(23.dp))
                                 }
-                                if (input.isBlank()) {
+                                if (inputState.text.isBlank()) {
                                     IconButton(onClick = onVoice, enabled = !sending, modifier = Modifier.size(40.dp)) {
                                         Icon(Icons.Rounded.Mic, "Record voice message", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(23.dp))
                                     }
@@ -286,15 +328,18 @@ fun ChatComposer(
                             CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
                         }
                     } else {
-                        val hasText = input.isNotBlank()
+                        val hasText = inputState.text.isNotBlank()
                         val showSend = hasText || kind == "note"
                         Box(
                             Modifier.size(48.dp).clip(CircleShape).background(TabutColors.Blue)
                                 .clickableScale(0.9f) {
                                     if (showSend) {
-                                        val text = input.trim()
+                                        val text = inputState.text.toString().trim()
                                         if (text.isNotEmpty()) {
-                                            input = ""
+                                            inputState.edit {
+                                                replace(0, length, "")
+                                                selection = TextRange(0)
+                                            }
                                             onSend(text)
                                         }
                                     } else onAttach()

@@ -1482,25 +1482,133 @@ class ChatRepository(
         )
     }
 
-    suspend fun ensureMedia(message: ChatMessage) {
-        if (message.mediaPath != null || message.mediaId == null) return
-        downloadAndDecryptMedia(message, message.mediaKey)
+    // Media ids with a download already running, so the chat
+    // sweep and the arrival download never fetch twice.
+    private val mediaDownloadsInFlight =
+        java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
+    /**
+     * Makes sure a media message's file is on this phone,
+     * downloading and decrypting it if needed. Returns the
+     * up-to-date message. A network failure leaves the message
+     * pending so the next attempt retries; only a decrypt
+     * failure (bad key material) marks it unavailable for good.
+     */
+    suspend fun ensureMedia(message: ChatMessage): ChatMessage {
+        val path = message.mediaPath
+        if (path != null && java.io.File(path).exists()) return message
+        if (message.mediaId == null || message.mediaUnavailable) return message
+        return downloadAndDecryptMedia(message, message.mediaKey)
     }
 
-    private suspend fun downloadAndDecryptMedia(message: ChatMessage, mediaMaterial: String?) {
-        val token = activeToken ?: return
-        val mediaId = message.mediaId ?: return
-        runCatching {
-            var bytes = api.downloadMedia(token, mediaId)
-            if (mediaMaterial != null) bytes = e2ee.decryptMediaBytes(bytes, mediaMaterial)
+    private suspend fun downloadAndDecryptMedia(message: ChatMessage, mediaMaterial: String?): ChatMessage {
+        val token = activeToken ?: return message
+        val mediaId = message.mediaId ?: return message
+        // Encrypted media without its key can never be opened;
+        // never write the raw ciphertext down as if it were the
+        // file.
+        if (message.encrypted && mediaMaterial == null) return message
+        if (!mediaDownloadsInFlight.add(message.id)) return message
+        try {
+            val downloaded = runCatching { api.downloadMedia(token, mediaId) }.getOrNull()
+                ?: return message
+            val bytes = if (mediaMaterial != null) {
+                runCatching { e2ee.decryptMediaBytes(downloaded, mediaMaterial) }.getOrNull()
+                    ?: run {
+                        val failed = message.copy(mediaUnavailable = true)
+                        putMessage(failed)
+                        return failed
+                    }
+            } else {
+                downloaded
+            }
             val dir = java.io.File(appContext.cacheDir, "media")
             dir.mkdirs()
             val extension = message.fileName?.substringAfterLast('.', "bin") ?: "bin"
             val file = java.io.File(dir, "${message.id}.$extension")
             file.writeBytes(bytes)
-            putMessage(message.copy(mediaPath = file.absolutePath))
-        }.onFailure {
-            putMessage(message.copy(mediaUnavailable = true))
+            val updated = message.copy(mediaPath = file.absolutePath)
+            putMessage(updated)
+            return updated
+        } finally {
+            mediaDownloadsInFlight.remove(message.id)
+        }
+    }
+
+    /**
+     * Forwards a message to another chat. Media is re-sent from
+     * the local decrypted file, so it is encrypted fresh for the
+     * new chat — the original chat's keys never travel. Deleted,
+     * undecryptable and view-once messages never forward.
+     */
+    suspend fun forwardMessage(message: ChatMessage, target: Contact): Boolean {
+        if (message.deletedBy != null || message.decryptFailed || message.viewOnce) return false
+        return runCatching {
+            when (message.kind) {
+                MessageKind.TEXT -> {
+                    if (message.text.isBlank()) return false
+                    val sent = sendText(target.username, message.text, target.chatId)
+                    !sent.localOnly
+                }
+                MessageKind.STICKER -> {
+                    val sticker = com.example.app.ui.components.StickerCatalog.parse(message.text)
+                        ?: return false
+                    val sent = sendSticker(
+                        target.username,
+                        target.chatId,
+                        com.example.app.ui.components.StickerCatalog.reference(sticker.first, sticker.second),
+                    )
+                    !sent.localOnly
+                }
+                MessageKind.IMAGE, MessageKind.VIDEO, MessageKind.VOICE,
+                MessageKind.DOCUMENT, MessageKind.DRAWING -> {
+                    val ready = ensureMedia(message)
+                    val file = ready.mediaPath?.let { java.io.File(it) }?.takeIf { it.exists() }
+                        ?: return false
+                    val sent = sendMedia(
+                        to = target.username,
+                        chatId = target.chatId,
+                        bytes = file.readBytes(),
+                        mime = mimeForFile(ready.fileName ?: file.name, ready.kind),
+                        fileName = ready.fileName ?: file.name,
+                        kind = ready.kind,
+                        durationSec = ready.durationSec,
+                        waveform = ready.waveform,
+                    ) { }
+                    if (!sent.localOnly && ready.text.isNotBlank()) {
+                        sendText(target.username, ready.text, target.chatId)
+                    }
+                    !sent.localOnly
+                }
+                MessageKind.SYSTEM -> false
+            }
+        }.getOrDefault(false)
+    }
+
+    private fun mimeForFile(name: String, kind: MessageKind): String {
+        val extension = name.substringAfterLast('.', "").lowercase()
+        return when (extension) {
+            "gif" -> "image/gif"
+            "webp" -> "image/webp"
+            "png" -> "image/png"
+            "jpg", "jpeg" -> "image/jpeg"
+            "mp4" -> "video/mp4"
+            "mov" -> "video/quicktime"
+            "mkv" -> "video/x-matroska"
+            "m4a" -> "audio/mp4"
+            "aac" -> "audio/aac"
+            "ogg" -> "audio/ogg"
+            "mp3" -> "audio/mpeg"
+            "wav" -> "audio/wav"
+            "pdf" -> "application/pdf"
+            else -> android.webkit.MimeTypeMap.getSingleton()
+                .getMimeTypeFromExtension(extension)
+                ?: when (kind) {
+                    MessageKind.IMAGE, MessageKind.DRAWING -> "image/jpeg"
+                    MessageKind.VIDEO -> "video/mp4"
+                    MessageKind.VOICE -> "audio/mp4"
+                    else -> "application/octet-stream"
+                }
         }
     }
 

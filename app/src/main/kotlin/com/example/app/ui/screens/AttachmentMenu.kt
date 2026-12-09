@@ -17,7 +17,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Brush
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.EmojiEmotions
-import androidx.compose.material.icons.outlined.GifBox
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -39,7 +38,7 @@ import androidx.compose.ui.unit.sp
 import com.example.app.ui.components.clickableScale
 import com.example.app.ui.theme.TabutColors
 
-enum class AttachmentChoice { PHOTO, VIDEO, DRAWING, DOCUMENT, STICKER, GIF }
+enum class AttachmentChoice { PHOTO, VIDEO, DRAWING, DOCUMENT, STICKER }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -54,28 +53,30 @@ fun AttachmentMenu(onDismiss: () -> Unit, onChoice: (AttachmentChoice) -> Unit) 
         contentWindowInsets = { androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0) },
     ) {
         Column(Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f), RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)).padding(horizontal = 20.dp).navigationBarsPadding().padding(bottom = 24.dp)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                AttachmentTile(Icons.Outlined.Image, "Photo", AttachmentChoice.PHOTO, onChoice)
-                AttachmentTile(Icons.Outlined.Videocam, "Video", AttachmentChoice.VIDEO, onChoice)
-                AttachmentTile(Icons.Outlined.Brush, "Drawing", AttachmentChoice.DRAWING, onChoice)
+            // GIFs need no tile of their own: they come through
+            // Photo, the paste chip and the keyboard.
+            Row(Modifier.fillMaxWidth()) {
+                AttachmentTile(Icons.Outlined.Image, "Photo", AttachmentChoice.PHOTO, onChoice, Modifier.weight(1f))
+                AttachmentTile(Icons.Outlined.Videocam, "Video", AttachmentChoice.VIDEO, onChoice, Modifier.weight(1f))
+                AttachmentTile(Icons.Outlined.Brush, "Drawing", AttachmentChoice.DRAWING, onChoice, Modifier.weight(1f))
             }
-            Spacer(Modifier.padding(top = 18.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                AttachmentTile(Icons.Outlined.Description, "Document", AttachmentChoice.DOCUMENT, onChoice)
-                AttachmentTile(Icons.Outlined.EmojiEmotions, "Sticker", AttachmentChoice.STICKER, onChoice)
-                AttachmentTile(Icons.Outlined.GifBox, "GIF", AttachmentChoice.GIF, onChoice)
+            Spacer(Modifier.padding(top = 20.dp))
+            Row(Modifier.fillMaxWidth()) {
+                AttachmentTile(Icons.Outlined.Description, "Document", AttachmentChoice.DOCUMENT, onChoice, Modifier.weight(1f))
+                AttachmentTile(Icons.Outlined.EmojiEmotions, "Sticker", AttachmentChoice.STICKER, onChoice, Modifier.weight(1f))
+                Spacer(Modifier.weight(1f))
             }
         }
     }
 }
 
 @Composable
-private fun AttachmentTile(icon: ImageVector, label: String, choice: AttachmentChoice, onChoice: (AttachmentChoice) -> Unit) {
-    Column(Modifier.width(92.dp).clickableScale(0.94f) { onChoice(choice) }, horizontalAlignment = Alignment.CenterHorizontally) {
+private fun AttachmentTile(icon: ImageVector, label: String, choice: AttachmentChoice, onChoice: (AttachmentChoice) -> Unit, modifier: Modifier = Modifier) {
+    Column(modifier.clickableScale(0.94f) { onChoice(choice) }, horizontalAlignment = Alignment.CenterHorizontally) {
         Box(
-            Modifier.size(76.dp).clip(RoundedCornerShape(20.dp)).background(MaterialTheme.colorScheme.primaryContainer),
+            Modifier.size(66.dp).clip(androidx.compose.foundation.shape.CircleShape).background(MaterialTheme.colorScheme.primaryContainer),
             contentAlignment = Alignment.Center,
-        ) { Icon(icon, label, Modifier.size(30.dp), tint = TabutColors.Blue) }
-        Text(label, fontSize = 14.sp, fontWeight = FontWeight.W600, modifier = Modifier.padding(top = 8.dp))
+        ) { Icon(icon, label, Modifier.size(28.dp), tint = TabutColors.Blue) }
+        Text(label, fontSize = 13.sp, fontWeight = FontWeight.W600, modifier = Modifier.padding(top = 7.dp))
     }
 }

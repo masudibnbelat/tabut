@@ -1,6 +1,8 @@
 package com.example.app.ui.components
 
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -10,19 +12,18 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
-import androidx.compose.material.icons.outlined.Download
-import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
@@ -33,6 +34,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -116,12 +119,18 @@ fun AboutUpdateCard(manager: UpdateManager) {
                     )
                 }
                 when (state.phase) {
-                    UpdatePhase.READY -> Icon(
-                        Icons.Outlined.CheckCircle,
-                        null,
-                        Modifier.size(26.dp),
-                        tint = TabutColors.Success,
-                    )
+                    UpdatePhase.READY -> Surface(
+                        shape = RoundedCornerShape(AppDimens.RadiusPill),
+                        color = TabutColors.Blue,
+                    ) {
+                        Text(
+                            "Install",
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.W700,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                        )
+                    }
                     UpdatePhase.CHECKING, UpdatePhase.VERIFYING -> CircularProgressIndicator(
                         Modifier.size(22.dp),
                         strokeWidth = 2.5.dp,
@@ -170,95 +179,162 @@ private fun aboutStatusText(state: UpdateState, canInstall: Boolean): String {
 
 /**
  * Install sheet shown as soon as a downloaded update is ready,
- * wherever the user is in the app.
+ * wherever the user is in the app. One glance tells the whole
+ * story: logo, version jump, size — no paragraphs.
  */
 @Composable
 fun UpdateInstallSheet(manager: UpdateManager, onDismiss: () -> Unit) {
     val state by manager.state.collectAsState()
     val canInstall = rememberCanInstall(manager)
+    var notesExpanded by remember { mutableStateOf(false) }
     TabutBottomSheet(onDismiss = onDismiss) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            IconTile(Icons.Outlined.Download, size = 52.dp)
-            Spacer(Modifier.width(14.dp))
-            Column(Modifier.weight(1f)) {
-                SheetTitle("Update ready")
-                Text(
-                    "Tabut v${state.currentVersion} → v${state.latestVersion ?: ""}",
-                    color = TabutColors.Blue,
-                    fontSize = AppDimens.TextBodyLg,
-                    fontWeight = FontWeight.W700,
-                )
+        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+            // Logo in a soft halo, with a green tick: downloaded,
+            // verified, ready.
+            Box(contentAlignment = Alignment.Center) {
+                Box(
+                    Modifier.size(92.dp).clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primaryContainer),
+                    contentAlignment = Alignment.Center,
+                ) { TabutLogo(size = 56.dp) }
+                Box(
+                    Modifier.align(Alignment.BottomEnd).size(28.dp).clip(CircleShape)
+                        .background(TabutColors.Success)
+                        .border(2.dp, MaterialTheme.colorScheme.surfaceContainerHigh, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Rounded.Check, null, Modifier.size(17.dp), tint = Color.White)
+                }
             }
-        }
-        Spacer(Modifier.height(12.dp))
-        Text(
-            "The new version is downloaded and verified. Install it now — your chats, settings and keys stay on this phone.",
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            fontSize = AppDimens.TextBody,
-        )
-        if (state.totalBytes > 0L) {
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(16.dp))
             Text(
-                "Download size: ${formatBytes(state.totalBytes)}",
+                "Update ready",
+                fontSize = 23.sp,
+                fontWeight = FontWeight.W800,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Spacer(Modifier.height(10.dp))
+            Surface(
+                shape = RoundedCornerShape(AppDimens.RadiusPill),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+            ) {
+                Row(
+                    Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "v${state.currentVersion} → v${state.latestVersion ?: ""}",
+                        color = TabutColors.Blue,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.W700,
+                    )
+                    if (state.totalBytes > 0L) {
+                        Text(
+                            "  ·  ${formatBytes(state.totalBytes)}",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 13.sp,
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "Downloaded and verified. Your chats stay on this phone.",
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = AppDimens.TextCaption,
+                fontSize = 13.sp,
+                textAlign = TextAlign.Center,
             )
         }
         val notes = state.releaseNotes.trim()
         if (notes.isNotBlank()) {
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(18.dp))
             Surface(
-                shape = RoundedCornerShape(AppDimens.RadiusMd),
+                shape = RoundedCornerShape(AppDimens.RadiusLg),
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Column(Modifier.padding(14.dp)) {
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
                     Text(
                         "What's new",
-                        fontSize = AppDimens.TextBody,
+                        fontSize = 14.sp,
                         fontWeight = FontWeight.W700,
+                        color = MaterialTheme.colorScheme.onSurface,
                     )
-                    Spacer(Modifier.height(6.dp))
+                    Spacer(Modifier.height(5.dp))
                     Text(
-                        notes.take(900),
+                        notes.take(1200),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = AppDimens.TextCaption,
-                        maxLines = 10,
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                        maxLines = if (notesExpanded) Int.MAX_VALUE else 3,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    if (notes.length > 160) {
+                        Text(
+                            if (notesExpanded) "Show less" else "Show more",
+                            color = TabutColors.Blue,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.W700,
+                            modifier = Modifier.padding(top = 6.dp)
+                                .clickableScale(0.95f) { notesExpanded = !notesExpanded },
+                        )
+                    }
                 }
             }
         }
         if (!canInstall) {
             Spacer(Modifier.height(14.dp))
-            InstallPermissionHint()
+            Surface(
+                shape = RoundedCornerShape(AppDimens.RadiusPill),
+                color = MaterialTheme.colorScheme.primaryContainer,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        Icons.Outlined.Lock,
+                        null,
+                        Modifier.size(16.dp),
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
+                    Text(
+                        "  Allow Tabut to install apps to continue.",
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.W600,
+                    )
+                }
+            }
         }
-        Spacer(Modifier.height(18.dp))
-        PillButton(
-            if (canInstall) "Install update" else "Allow install permission",
-            { manager.launchInstaller() },
+        Spacer(Modifier.height(20.dp))
+        Row(
             Modifier.fillMaxWidth(),
-        )
-        TextButton(
-            onDismiss,
-            modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 6.dp),
-        ) { Text("Later") }
-    }
-}
-
-@Composable
-private fun InstallPermissionHint() {
-    Surface(
-        shape = RoundedCornerShape(AppDimens.RadiusMd),
-        color = MaterialTheme.colorScheme.primaryContainer,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Text(
-            "Android needs your permission first: allow Tabut to install apps, then come back and tap Install update.",
-            color = MaterialTheme.colorScheme.onPrimaryContainer,
-            fontSize = AppDimens.TextCaption,
-            modifier = Modifier.padding(12.dp),
-        )
+            horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Surface(
+                shape = RoundedCornerShape(AppDimens.RadiusPill),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                modifier = Modifier.weight(1f).height(AppDimens.ButtonHeight)
+                    .clickableScale(0.97f) { onDismiss() },
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Text(
+                        "Later",
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.W700,
+                    )
+                }
+            }
+            PillButton(
+                if (canInstall) "Install update" else "Allow install",
+                { manager.launchInstaller() },
+                Modifier.weight(1.5f),
+            )
+        }
     }
 }
 

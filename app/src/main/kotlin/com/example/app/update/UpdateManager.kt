@@ -21,6 +21,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -122,9 +123,34 @@ class UpdateManager(context: Context) {
 
     private var pending: ReleaseInfo? = restorePending()
 
-    /** Cold start: restore a finished download, then check GitHub. */
+    private var periodicJob: Job? = null
+
+    /**
+     * Cold start: a known newer release whose download was
+     * interrupted resumes right away; otherwise GitHub is
+     * checked. While the app stays open, the check repeats
+     * every 30 minutes, so an update published mid-session
+     * still downloads on its own.
+     */
     fun start() {
-        check(auto = true)
+        val current = _state.value
+        if (current.phase == UpdatePhase.AVAILABLE && current.autoDownload) {
+            downloadNow()
+        } else {
+            check(auto = true)
+        }
+        if (periodicJob?.isActive == true) return
+        periodicJob = scope.launch {
+            while (true) {
+                delay(FOREGROUND_RECHECK_MS)
+                val state = _state.value
+                val busy = job?.isActive == true ||
+                    state.phase == UpdatePhase.DOWNLOADING ||
+                    state.phase == UpdatePhase.VERIFYING ||
+                    state.phase == UpdatePhase.READY
+                if (!busy) check(auto = true)
+            }
+        }
     }
 
     /**

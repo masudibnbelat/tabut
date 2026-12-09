@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -141,6 +142,8 @@ fun SettingsScreen(
     onLogout: () -> Unit,
     onScanDeviceCode: () -> Unit,
     onAccountDeleted: () -> Unit,
+    listState: LazyListState,
+    scrollToTopSignal: Int,
     modifier: Modifier = Modifier,
 ) {
     val mode by themeStore.mode.collectAsState(initial = AppThemeMode.LIGHT)
@@ -149,6 +152,15 @@ fun SettingsScreen(
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
+    // The Settings tab was tapped: smoothly scroll back to
+    // the very top of the list. Already at the top does nothing.
+    LaunchedEffect(scrollToTopSignal) {
+        if (scrollToTopSignal > 0 &&
+            (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0)
+        ) {
+            listState.animateScrollToItem(0)
+        }
+    }
     val prefs = remember(session.username) { context.getSharedPreferences("tabut_profiles", android.content.Context.MODE_PRIVATE) }
     var displayName by rememberSaveable(session.username) { mutableStateOf(session.username) }
     var editName by remember { mutableStateOf(false) }
@@ -274,7 +286,7 @@ fun SettingsScreen(
         }
     }
 
-    LazyColumn(modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 28.dp)) {
+    LazyColumn(modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(bottom = 28.dp)) {
         item {
             Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 8.dp, top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("Settings", fontSize = 24.sp, fontWeight = FontWeight.W800, modifier = Modifier.weight(1f))

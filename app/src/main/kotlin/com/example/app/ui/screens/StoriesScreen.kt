@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
@@ -136,9 +137,18 @@ private fun audienceLabel(visibility: String) = if (visibility == "specific") "S
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun StoriesScreen(session: Session, api: ApiClient, repository: ChatRepository, onOpenChat: (Contact) -> Unit) {
+fun StoriesScreen(session: Session, api: ApiClient, repository: ChatRepository, onOpenChat: (Contact) -> Unit, gridState: LazyGridState, scrollToTopSignal: Int) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    // The Story tab was tapped: smoothly scroll back to
+    // the very top of the grid. Already at the top does nothing.
+    LaunchedEffect(scrollToTopSignal) {
+        if (scrollToTopSignal > 0 &&
+            (gridState.firstVisibleItemIndex > 0 || gridState.firstVisibleItemScrollOffset > 0)
+        ) {
+            gridState.animateScrollToItem(0)
+        }
+    }
     var stories by remember { mutableStateOf(listOf<Story>()) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -282,6 +292,7 @@ fun StoriesScreen(session: Session, api: ApiClient, repository: ChatRepository, 
                     )
                     else -> LazyVerticalGrid(
                         GridCells.Fixed(2),
+                        state = gridState,
                         contentPadding = PaddingValues(12.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),

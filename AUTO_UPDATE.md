@@ -6,7 +6,9 @@ No app store, no manual APK hunting.
 ## How it works on the phone
 
 1. When Tabut opens, it checks GitHub Releases in the background
-   (and again when the app returns to the front after 30 minutes).
+   (again when the app returns to the front after 30 minutes,
+   and every 30 minutes while the app stays open). An
+   interrupted download resumes immediately on open.
    Since 3.1.0 the check reads the ordinary github.com release
    pages instead of the GitHub API: the unauthenticated API
    allows only 60 requests an hour per network address, which

@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.animation.AnimatedContent
@@ -91,6 +92,8 @@ import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.ui.graphics.graphicsLayer
 import android.media.MediaPlayer
 import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material.icons.automirrored.outlined.Forward
+import androidx.compose.material.icons.outlined.BrokenImage
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -151,6 +154,7 @@ import com.example.app.data.model.Session
 import com.example.app.data.remote.ApiConfig
 import com.example.app.data.repository.ChatRepository
 import com.example.app.ui.components.AvatarImage
+import com.example.app.ui.components.SearchPill
 import com.example.app.ui.components.SystemPill
 import com.example.app.ui.components.TabutAvatar
 import com.example.app.ui.components.formatLastSeen
@@ -198,6 +202,11 @@ fun ChatScreen(
     var selectedRect by remember { mutableStateOf<Rect?>(null) }
     LaunchedEffect(selectedMessage?.id) { if (selectedMessage == null) selectedRect = null }
     var viewingMedia by remember { mutableStateOf<ChatMessage?>(null) }
+    // The message waiting for a forward destination, and the
+    // chat list the forward sheet picks from.
+    var forwardTarget by remember { mutableStateOf<ChatMessage?>(null) }
+    var forwardSearch by remember { mutableStateOf("") }
+    val allContacts by remember(owner) { repository.contacts() }.collectAsState(initial = emptyList())
     var showEditDialog by remember { mutableStateOf(false) }
     var showDeleteDialog by remember { mutableStateOf(false) }
     var editText by remember { mutableStateOf("") }
@@ -286,6 +295,20 @@ fun ChatScreen(
         }
     }
 
+    // Media arrives ready to open: anything whose file is not
+    // on this phone yet (arrived while the app was closed, or
+    // an earlier download dropped) downloads now, in the
+    // background, so a tap always opens it.
+    LaunchedEffect(messages) {
+        messages.forEach { message ->
+            if (message.mediaId != null && message.deletedBy == null && !message.mediaUnavailable &&
+                (message.mediaPath == null || !java.io.File(message.mediaPath).exists())
+            ) {
+                scope.launch { repository.ensureMedia(message) }
+            }
+        }
+    }
+
     var attachOpen by remember { mutableStateOf(false) }
     var stickerOpen by remember { mutableStateOf(false) }
     var drawingOpen by remember { mutableStateOf(false) }
@@ -298,7 +321,7 @@ fun ChatScreen(
     // media viewer, editor, pickers, camera, panels, selection,
     // then the reply quote — only then does back leave the chat.
     androidx.activity.compose.BackHandler(
-        enabled = viewingMedia != null || cameraOpen || drawingOpen || stickerOpen || attachOpen || groupInfoOpen || photoManagerOpen || videoManagerOpen || editorUri != null || selectedMessage != null || reply != null,
+        enabled = viewingMedia != null || cameraOpen || drawingOpen || stickerOpen || attachOpen || groupInfoOpen || photoManagerOpen || videoManagerOpen || editorUri != null || selectedMessage != null || reply != null || forwardTarget != null,
     ) {
         when {
             viewingMedia != null -> viewingMedia = null
@@ -309,6 +332,7 @@ fun ChatScreen(
             drawingOpen -> drawingOpen = false
             stickerOpen -> stickerOpen = false
             attachOpen -> attachOpen = false
+            forwardTarget != null -> forwardTarget = null
             groupInfoOpen -> groupInfoOpen = false
             selectedMessage != null -> selectedMessage = null
             reply != null -> reply = null
@@ -397,7 +421,6 @@ fun ChatScreen(
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri -> if (uri != null) sendUri(uri) }
     val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri -> if (uri != null) sendUri(uri) }
     val documentPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) sendUri(uri) }
-    val gifPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri -> if (uri != null) sendUri(uri) }
     fun launchCamera() { cameraOpen = true }
     val cameraPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) launchCamera() else error = "Camera permission is required."
@@ -721,9 +744,6 @@ fun ChatScreen(
                             error = if (added) "Message pinned." else "Message unpinned."
                             selectedMessage = null
                         }
-                        SelectionAction(Icons.Outlined.Delete, "Delete", destructive = true, enabled = true) {
-                            showDeleteDialog = true
-                        }
                         SelectionAction(
                             Icons.Outlined.Edit,
                             "Edit",
@@ -732,6 +752,15 @@ fun ChatScreen(
                         ) {
                             editText = selectedForBar.text
                             showEditDialog = true
+                        }
+                        SelectionAction(
+                            Icons.AutoMirrored.Outlined.Forward,
+                            "Forward",
+                            destructive = false,
+                            enabled = selectedForBar.deletedBy == null && !selectedForBar.decryptFailed && !selectedForBar.viewOnce,
+                        ) {
+                            forwardTarget = selectedForBar
+                            selectedMessage = null
                         }
                         SelectionAction(Icons.Outlined.ContentCopy, "Copy", destructive = false, enabled = true) {
                             // Photos and GIFs copy as images (the
@@ -748,6 +777,9 @@ fun ChatScreen(
                                 clipboard.setText(AnnotatedString(selectedForBar.text.ifBlank { selectedForBar.fileName ?: "" }))
                             }
                             selectedMessage = null
+                        }
+                        SelectionAction(Icons.Outlined.Delete, "Delete", destructive = true, enabled = true) {
+                            showDeleteDialog = true
                         }
                     }
                     }
@@ -854,6 +886,7 @@ fun ChatScreen(
                         selected = isSelectedItem,
                         onSelect = { selectedMessage = it },
                         onOpenMedia = { viewingMedia = it },
+                        onForward = { forwardTarget = it },
                     )
                 }
             }
@@ -864,7 +897,6 @@ fun ChatScreen(
         attachOpen = false
         when (choice) {
             AttachmentChoice.PHOTO -> photoManagerOpen = true
-            AttachmentChoice.GIF -> gifPicker.launch("image/gif")
             AttachmentChoice.VIDEO -> videoManagerOpen = true
             AttachmentChoice.DOCUMENT -> onOpenDocuments()
             AttachmentChoice.DRAWING -> drawingOpen = true
@@ -875,6 +907,91 @@ fun ChatScreen(
         stickerOpen = false
         scope.launch { runCatching { repository.sendSticker(contact.username, contact.chatId, com.example.app.ui.components.StickerCatalog.reference(pack, name)) }.onFailure { error = it.message } }
     })
+
+    // Forward: pick a chat and the message goes there,
+    // re-encrypted for that chat. One tap sends.
+    forwardTarget?.let { message ->
+        val query = forwardSearch.trim().lowercase()
+        val targets = allContacts
+            .filter { (it.kind == "chat" || it.kind == "group") && !it.hidden }
+            .filter {
+                query.isBlank() || it.name.lowercase().contains(query) ||
+                    it.username.lowercase().contains(query)
+            }
+            .sortedByDescending { it.lastTime }
+        com.example.app.ui.components.TabutBottomSheet(
+            onDismiss = { forwardTarget = null; forwardSearch = "" },
+        ) {
+            com.example.app.ui.components.SheetTitle("Forward to")
+            SearchPill(
+                value = forwardSearch,
+                onValueChange = { forwardSearch = it },
+                placeholder = "Search chats",
+            )
+            Spacer(Modifier.height(10.dp))
+            if (targets.isEmpty()) {
+                Text(
+                    "No chats found.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 14.sp,
+                    modifier = Modifier.padding(vertical = 14.dp),
+                )
+            } else {
+                LazyColumn(Modifier.heightIn(max = 420.dp)) {
+                    items(targets, key = { it.chatId }) { target ->
+                        Row(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                                .clickableScale(0.98f) {
+                                    forwardTarget = null
+                                    forwardSearch = ""
+                                    scope.launch {
+                                        val ok = repository.forwardMessage(message, target)
+                                        com.example.app.ui.components.TabutToast.show(
+                                            if (ok) "Forwarded to ${target.name}" else "Could not forward this message",
+                                        )
+                                    }
+                                }
+                                .padding(horizontal = 8.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            AvatarImage(
+                                username = target.username,
+                                name = target.name,
+                                size = 52.dp,
+                                kind = target.kind,
+                            )
+                            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                                Text(
+                                    target.name,
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.W600,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    if (target.kind == "group") {
+                                        "${target.members.size} members"
+                                    } else {
+                                        "@${target.username}"
+                                    },
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontSize = 13.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Icon(
+                                Icons.AutoMirrored.Outlined.Forward,
+                                null,
+                                Modifier.size(20.dp),
+                                tint = TabutColors.Blue,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     // Message selection: the selected bubble stays sharp in
     // its place while everything else blurs (see selectionBlur
@@ -979,6 +1096,7 @@ fun ChatScreen(
                 if (item.mine) "You" else item.senderUsername?.takeIf { it.isNotBlank() } ?: contact.name
             },
             onClose = { viewingMedia = null },
+            onForward = { viewingMedia = null; forwardTarget = it },
         )
     }
     if (cameraOpen) {
@@ -1106,6 +1224,7 @@ private fun MessageBubble(
     onReply: (ChatMessage) -> Unit,
     onSelect: (ChatMessage) -> Unit,
     onOpenMedia: (ChatMessage) -> Unit,
+    onForward: (ChatMessage) -> Unit,
 ) {
     if (message.kind == MessageKind.SYSTEM) {
         if (message.text.startsWith("📞") || message.text.startsWith("📹")) {
@@ -1156,11 +1275,16 @@ private fun MessageBubble(
         label = "swipeReply",
     )
     val swipeProgress = (kotlin.math.abs(animatedDragX) / replyThresholdPx).coerceIn(0f, 1f)
+    // Every message carries its own forward button beside the
+    // bubble — except deleted, undecryptable and view-once
+    // messages, which must never travel further.
+    val canForward = message.deletedBy == null && !message.decryptFailed && !message.viewOnce
     Row(
         Modifier.fillMaxWidth().padding(top = 2.dp, bottom = if (message.reactions.isNotEmpty() && message.deletedBy == null) 25.dp else 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start,
     ) {
+        if (mine && canForward) ForwardButton { onForward(message) }
         Box(
             Modifier.pointerInput(message.id, message.deletedBy) {
                 if (message.deletedBy != null) return@pointerInput
@@ -1250,22 +1374,15 @@ private fun MessageBubble(
                     onOpen = { onOpenMedia(message) },
                     onLongPress = { onSelect(message) },
                 )
-                message.kind == MessageKind.DOCUMENT -> {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Outlined.Description, null, Modifier.size(20.dp), tint = textColor)
-                        Text(
-                            message.fileName ?: "Document",
-                            color = textColor,
-                            fontSize = 15.sp,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(start = 8.dp),
-                        )
-                    }
-                }
+                message.kind == MessageKind.DOCUMENT -> DocumentRow(message, mine, textColor) { onSelect(message) }
                 else -> if (message.text.isNotBlank()) Text(message.text, color = textColor, fontSize = 16.sp, lineHeight = 21.sp)
             }
-            BubbleMeta(message, mine, textColor, Modifier.align(Alignment.End))
+            // A voice bubble carries its lock, time and ticks in
+            // its own single row, so no second meta row under it.
+            val voiceRendered = message.kind == MessageKind.VOICE && message.deletedBy == null && !message.decryptFailed
+            if (!voiceRendered) {
+                BubbleMeta(message, mine, textColor, Modifier.align(Alignment.End))
+            }
         }
         // Reaction badge attached right below the bubble's
         // bottom corner, outside the bubble background
@@ -1307,7 +1424,117 @@ private fun MessageBubble(
         }
             }
         }
+        if (!mine && canForward) ForwardButton { onForward(message) }
     }
+}
+
+/** The small round forward button beside every message. */
+@Composable
+private fun ForwardButton(onClick: () -> Unit) {
+    Box(
+        Modifier.padding(horizontal = 5.dp).size(34.dp).clip(CircleShape)
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .clickableScale(0.88f) { onClick() },
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            Icons.AutoMirrored.Outlined.Forward,
+            "Forward message",
+            Modifier.size(18.dp),
+            tint = TabutColors.Blue,
+        )
+    }
+}
+
+/**
+ * A document inside its bubble: icon tile, name, type and
+ * size. The file auto-downloads, so a tap opens it in
+ * whichever app handles its type.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun DocumentRow(message: ChatMessage, mine: Boolean, textColor: Color, onLongPress: () -> Unit) {
+    val context = LocalContext.current
+    val file = message.mediaPath?.let { java.io.File(it) }?.takeIf { it.exists() }
+    val downloading = file == null && message.mediaId != null && !message.mediaUnavailable
+    val extension = (message.fileName ?: file?.name ?: "")
+        .substringAfterLast('.', "").uppercase()
+    val meta = when {
+        message.mediaUnavailable -> "Unavailable"
+        downloading -> "Downloading…"
+        file != null -> listOf(extension, formatFileSize(file.length()))
+            .filter { it.isNotBlank() }.joinToString(" · ")
+        else -> extension
+    }
+    Row(
+        Modifier.clip(RoundedCornerShape(14.dp))
+            .combinedClickable(
+                onClick = { if (file != null) openDocument(context, file) },
+                onLongClick = onLongPress,
+            )
+            .padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier.size(46.dp).clip(RoundedCornerShape(14.dp))
+                .background(if (mine) Color.White.copy(alpha = 0.18f) else MaterialTheme.colorScheme.primaryContainer),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (downloading) {
+                CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = textColor)
+            } else {
+                Icon(
+                    Icons.Outlined.Description,
+                    null,
+                    Modifier.size(24.dp),
+                    tint = if (mine) Color.White else TabutColors.Blue,
+                )
+            }
+        }
+        Column(Modifier.padding(start = 10.dp)) {
+            Text(
+                message.fileName ?: "Document",
+                color = textColor,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.W600,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (meta.isNotBlank()) {
+                Text(
+                    meta,
+                    color = textColor.copy(alpha = 0.75f),
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(top = 1.dp),
+                )
+            }
+        }
+    }
+}
+
+private fun openDocument(context: android.content.Context, file: java.io.File) {
+    val mime = android.webkit.MimeTypeMap.getSingleton()
+        .getMimeTypeFromExtension(file.extension.lowercase())
+        ?: "application/octet-stream"
+    val uri = androidx.core.content.FileProvider.getUriForFile(
+        context,
+        "${context.packageName}.fileprovider",
+        file,
+    )
+    val intent = Intent(Intent.ACTION_VIEW).apply {
+        setDataAndType(uri, mime)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    runCatching { context.startActivity(intent) }.onFailure {
+        com.example.app.ui.components.TabutToast.show("No app can open this file")
+    }
+}
+
+private fun formatFileSize(bytes: Long): String = when {
+    bytes <= 0L -> ""
+    bytes < 1024L -> "$bytes B"
+    bytes < 1024L * 1024L -> "${bytes / 1024} KB"
+    else -> String.format(java.util.Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
 }
 
 @Composable
@@ -1427,36 +1654,57 @@ private fun MediaBubble(
         message.encrypted && message.mediaPath == null -> null
         else -> message.mediaPath ?: message.mediaId?.let { "${ApiConfig.BASE_URL}/media/$it?token=${Uri.encode(token)}" }
     }
-    if (model == null) {
-        Text(
-            when {
-                message.mediaUnavailable -> "Encrypted media unavailable"
-                else -> "Decrypting media…"
-            },
-            color = textColor,
-            fontSize = 14.sp,
-        )
-        return
-    }
     // Tapping the photo/video itself opens it full-screen; the
     // bubble's own tap (reply) only applies outside the media.
     // Media stays inside the bubble's two-thirds-screen cap.
     val maxMediaWidth = ((androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp * 2 / 3) - 24).dp
+    if (model == null) {
+        // Still downloading (auto-download is already running)
+        // or gone for good: a quiet placeholder tile, sized
+        // like the media it will become.
+        Box(
+            Modifier.widthIn(max = maxMediaWidth).width(240.dp).height(170.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(if (mine) Color.White.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceContainer),
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                if (message.mediaUnavailable) {
+                    Icon(Icons.Outlined.BrokenImage, null, Modifier.size(28.dp), tint = textColor.copy(alpha = 0.7f))
+                    Text(
+                        "Media unavailable",
+                        color = textColor.copy(alpha = 0.8f),
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
+                } else {
+                    CircularProgressIndicator(Modifier.size(26.dp), strokeWidth = 2.5.dp, color = textColor)
+                    Text(
+                        "Downloading…",
+                        color = textColor.copy(alpha = 0.8f),
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
+                }
+            }
+        }
+        return
+    }
     Box(
-        Modifier.clip(RoundedCornerShape(12.dp))
+        Modifier.clip(RoundedCornerShape(16.dp))
             .combinedClickable(onClick = onOpen, onLongClick = onLongPress),
     ) {
         if (message.kind == MessageKind.VIDEO) {
             ChatVideoThumbnail(
                 model,
-                Modifier.widthIn(max = maxMediaWidth).height(190.dp).clip(RoundedCornerShape(12.dp)),
+                Modifier.widthIn(max = maxMediaWidth).height(190.dp).clip(RoundedCornerShape(16.dp)),
             )
         } else {
             AsyncImage(
                 model = model,
                 contentDescription = message.fileName ?: "Media",
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.widthIn(max = maxMediaWidth).height(190.dp).clip(RoundedCornerShape(12.dp)),
+                modifier = Modifier.widthIn(max = maxMediaWidth).height(190.dp).clip(RoundedCornerShape(16.dp)),
             )
         }
         if (message.kind == MessageKind.VIDEO) {
@@ -1475,22 +1723,6 @@ private fun MediaBubble(
                     color = Color.White,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.W700,
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                )
-            }
-        }
-        val file = message.mediaPath?.let { java.io.File(it) }
-        val size = file?.takeIf { it.exists() }?.length() ?: 0L
-        if (size > 0) {
-            Surface(
-                Modifier.align(Alignment.BottomStart).padding(6.dp),
-                shape = RoundedCornerShape(6.dp),
-                color = Color.Black.copy(alpha = 0.55f),
-            ) {
-                Text(
-                    if (size >= 1024 * 1024) "%.1f MB".format(size / 1024.0 / 1024.0) else "%.1f KB".format(size / 1024.0),
-                    color = Color.White,
-                    fontSize = 11.sp,
                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                 )
             }
@@ -1622,6 +1854,7 @@ private fun MediaViewer(
     token: String,
     titleFor: (ChatMessage) -> String,
     onClose: () -> Unit,
+    onForward: (ChatMessage) -> Unit,
 ) {
     if (mediaMessages.isEmpty()) return
     var index by remember(initialMessageId) {
@@ -1631,10 +1864,22 @@ private fun MediaViewer(
     val model = current.mediaPath
         ?: current.mediaId?.let { "${ApiConfig.BASE_URL}/media/$it?token=${Uri.encode(token)}" }
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        // Truly full screen: the system bars hide while media
+        // is open and return with an edge swipe.
+        val viewerView = androidx.compose.ui.platform.LocalView.current
+        androidx.compose.runtime.SideEffect {
+            val window = (viewerView.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window
+            if (window != null) {
+                val controller = androidx.core.view.WindowCompat.getInsetsController(window, viewerView)
+                controller.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+                controller.systemBarsBehavior =
+                    androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            }
+        }
         Surface(Modifier.fillMaxSize(), color = Color.Black) {
             Column(Modifier.fillMaxSize()) {
                 Row(
-                    Modifier.fillMaxWidth().statusBarsPadding().padding(start = 4.dp, end = 16.dp, top = 4.dp),
+                    Modifier.fillMaxWidth().statusBarsPadding().padding(start = 4.dp, end = 16.dp, top = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     IconButton(onClick = onClose) {
@@ -1711,6 +1956,19 @@ private fun MediaViewer(
                         ) {
                             Icon(Icons.Outlined.ContentCopy, null, Modifier.size(17.dp), tint = Color.White)
                             Text(" Copy", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.W700)
+                        }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(24.dp),
+                        color = Color.White.copy(alpha = 0.14f),
+                        modifier = Modifier.clickableScale(0.95f) { onForward(current) },
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Icons.AutoMirrored.Outlined.Forward, null, Modifier.size(17.dp), tint = Color.White)
+                            Text(" Forward", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.W700)
                         }
                     }
                     Surface(
@@ -1846,11 +2104,18 @@ private fun VoiceBubble(message: ChatMessage, token: String, mine: Boolean, text
             delay(120)
         }
     }
+    // Auto-download keeps the file ready; until it lands the
+    // play button shows progress instead of trying to stream
+    // ciphertext it could never play.
+    val downloading = message.encrypted && message.mediaPath == null &&
+        message.mediaId != null && !message.mediaUnavailable
     fun startPlayer(seekFraction: Float = 0f) {
-        val source = message.mediaPath?.takeIf { java.io.File(it).exists() }
-            ?: message.mediaId?.let { "${ApiConfig.BASE_URL}/media/$it?token=${Uri.encode(token)}" }
+        val localFile = message.mediaPath?.takeIf { java.io.File(it).exists() }
+        val source = localFile
+            ?: if (message.encrypted) null
+            else message.mediaId?.let { "${ApiConfig.BASE_URL}/media/$it?token=${Uri.encode(token)}" }
         if (source == null) {
-            error = "Voice message unavailable"
+            if (!downloading) error = "Voice message unavailable"
             return
         }
         runCatching {
@@ -1908,13 +2173,24 @@ private fun VoiceBubble(message: ChatMessage, token: String, mine: Boolean, text
     val voiceWidth = (waveWidthDp + 40).dp
     Column(Modifier.width(voiceWidth)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(
-                if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                if (playing) "Pause voice message" else "Play voice message",
-                tint = textColor,
-                modifier = Modifier.size(34.dp).clickableScale(0.88f) { toggle() },
-            )
-            Spacer(Modifier.width(6.dp))
+            Box(
+                Modifier.size(42.dp).clip(CircleShape)
+                    .background(if (mine) Color.White.copy(alpha = 0.18f) else MaterialTheme.colorScheme.primaryContainer)
+                    .clickableScale(0.88f) { toggle() },
+                contentAlignment = Alignment.Center,
+            ) {
+                if (downloading) {
+                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = textColor)
+                } else {
+                    Icon(
+                        if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        if (playing) "Pause voice message" else "Play voice message",
+                        tint = textColor,
+                        modifier = Modifier.size(24.dp),
+                    )
+                }
+            }
+            Spacer(Modifier.width(8.dp))
             Column(Modifier.weight(1f)) {
             // A real waveform: every bar is the peak level of
             // its slice of the recording, so loud parts stand
@@ -2002,19 +2278,30 @@ private fun VoiceBubble(message: ChatMessage, token: String, mine: Boolean, text
             scrubbing || playing || progress > 0f -> "%d:%02d".format(shownSec / 60, shownSec % 60)
             else -> duration
         }
-        if (timeLabel.isNotBlank() || message.encrypted) {
-            Row(
-                Modifier.padding(top = 1.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                // End-to-end encrypted voice notes carry the lock.
-                if (message.encrypted) {
-                    Icon(Icons.Outlined.Lock, "End-to-end encrypted", Modifier.size(12.dp), tint = textColor.copy(alpha = 0.85f))
-                    Spacer(Modifier.width(4.dp))
-                }
-                if (timeLabel.isNotBlank()) {
-                    Text(timeLabel, color = textColor.copy(alpha = 0.85f), fontSize = 11.sp, fontWeight = FontWeight.W600)
-                }
+        // One single row under the wave: lock and voice length
+        // on the left, the message's clock time and delivery
+        // ticks on the right — never two stacked rows.
+        Row(
+            Modifier.fillMaxWidth().padding(top = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            // End-to-end encrypted voice notes carry the lock.
+            if (message.encrypted) {
+                Icon(Icons.Outlined.Lock, "End-to-end encrypted", Modifier.size(12.dp), tint = textColor.copy(alpha = 0.85f))
+                Spacer(Modifier.width(4.dp))
+            }
+            if (timeLabel.isNotBlank()) {
+                Text(timeLabel, color = textColor.copy(alpha = 0.85f), fontSize = 11.sp, fontWeight = FontWeight.W600)
+            }
+            Spacer(Modifier.weight(1f))
+            Text(formatTime(message.timestamp), color = textColor.copy(alpha = 0.75f), fontSize = 11.sp)
+            if (mine) {
+                DeliveryTicks(
+                    message.status,
+                    Modifier.padding(start = 3.dp),
+                    tickColor = Color.White.copy(alpha = 0.95f),
+                    discColor = TabutColors.Blue,
+                )
             }
         }
         error?.let { Text(it, color = textColor, fontSize = 11.sp, modifier = Modifier.padding(top = 2.dp)) }
