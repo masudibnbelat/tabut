@@ -45,6 +45,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Create
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
@@ -110,6 +111,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -152,14 +154,15 @@ fun ChatScreen(
     initialJumpMessageId: String? = null,
 ) {
     val owner by repository.owner.collectAsState()
-    val liveContact by remember(owner, initialContact.chatId) { repository.contacts() }.collectAsState(initial = listOf(initialContact))
-    val contact = liveContact.firstOrNull { it.chatId == initialContact.chatId } ?: initialContact
+    val liveContact by remember(owner, initialContact.chatId) { repository.contactFlow(initialContact.chatId) }.collectAsState(initial = initialContact)
+    val contact = liveContact ?: initialContact
     var groupInfoOpen by remember { mutableStateOf(false) }
     var photoManagerOpen by remember { mutableStateOf(false) }
     var videoManagerOpen by remember { mutableStateOf(false) }
     var editorUri by remember { mutableStateOf<Uri?>(null) }
     val messages by remember(owner, contact.chatId) { repository.messages(contact.chatId) }
         .collectAsState(initial = emptyList())
+    val reversedMessages = remember(messages) { messages.asReversed() }
     val typing by repository.typingFrom.collectAsState()
     val presence by repository.presence.collectAsState()
     var restoreDraft by remember { mutableStateOf<String?>(null) }
@@ -263,7 +266,7 @@ fun ChatScreen(
     var cameraOpen by remember { mutableStateOf(false) }
 
     // System back closes the open panel first, then leaves the chat.
-    androidx.activity.compose.BackHandler(enabled = cameraOpen || drawingOpen || stickerOpen || attachOpen || groupInfoOpen || photoManagerOpen || videoManagerOpen || editorUri != null) {
+    androidx.activity.compose.BackHandler(enabled = cameraOpen || drawingOpen || stickerOpen || attachOpen || groupInfoOpen || photoManagerOpen || videoManagerOpen || editorUri != null || selectedMessage != null) {
         cameraOpen = false
         drawingOpen = false
         stickerOpen = false
@@ -272,6 +275,7 @@ fun ChatScreen(
         photoManagerOpen = false
         videoManagerOpen = false
         editorUri = null
+        selectedMessage = null
     }
 
     fun sendBytes(bytes: ByteArray, mime: String, name: String, kind: MessageKind) {
@@ -460,20 +464,16 @@ fun ChatScreen(
     }
     if (showDeleteDialog) {
         val target = selectedMessage
-        com.example.app.ui.components.TabutBottomSheet(onDismiss = { showDeleteDialog = false }) {
+        com.example.app.ui.components.TabutBottomSheet(onDismiss = { showDeleteDialog = false; selectedMessage = null }) {
             com.example.app.ui.components.SheetTitle("Delete message?")
-            Text("Delete it on this phone, or for everyone in this chat.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Delete it for everyone in this chat, or only on this phone.", color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(18.dp))
-            com.example.app.ui.components.PillButton("Delete for me", {
-                val id = target?.id
-                showDeleteDialog = false
-                selectedMessage = null
-                if (id != null) scope.launch { repository.deleteForMe(contact.chatId, id) }
-            }, Modifier.fillMaxWidth())
-            if (target?.mine == true && contact.chatId == "live-${contact.username}") {
-                Spacer(Modifier.height(10.dp))
+            // 1) Delete for everyone — red button, white text.
+            // Works in groups too: the delete travels over the
+            // group-encrypted control channel.
+            if (target?.mine == true) {
                 Surface(
-                    color = MaterialTheme.colorScheme.error,
+                    color = TabutColors.DeleteRed,
                     shape = RoundedCornerShape(com.example.app.ui.theme.AppDimens.RadiusPill),
                     modifier = Modifier.fillMaxWidth().clickableScale(0.97f) {
                         val id = target?.id
@@ -482,10 +482,26 @@ fun ChatScreen(
                         if (id != null) scope.launch { repository.deleteForBoth(contact.username, contact.chatId, id) }
                     },
                 ) {
-                    Text("Delete for everyone", color = androidx.compose.ui.graphics.Color.White, fontWeight = androidx.compose.ui.text.font.FontWeight.W700, modifier = Modifier.padding(vertical = 15.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                    Row(
+                        Modifier.padding(vertical = 15.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(Icons.Outlined.Delete, null, tint = Color.White, modifier = Modifier.size(19.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Delete for everyone", color = Color.White, fontWeight = FontWeight.W700, fontSize = 16.sp)
+                    }
                 }
+                Spacer(Modifier.height(10.dp))
             }
-            TextButton(onClick = { showDeleteDialog = false }, modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 6.dp)) { Text("Cancel") }
+            // 2) Delete for me.
+            com.example.app.ui.components.PillButton("Delete for me", {
+                val id = target?.id
+                showDeleteDialog = false
+                selectedMessage = null
+                if (id != null) scope.launch { repository.deleteForMe(contact.chatId, id) }
+            }, Modifier.fillMaxWidth())
+            TextButton(onClick = { showDeleteDialog = false; selectedMessage = null }, modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 6.dp)) { Text("Cancel") }
         }
     }
 
@@ -544,8 +560,6 @@ fun ChatScreen(
         },
         bottomBar = {
             Column(Modifier.navigationBarsPadding()) {
-            val selected = selectedMessage
-            if (selected == null) {
                 ChatComposer(
                     kind = currentKind,
                     contactName = contact.name,
@@ -581,43 +595,8 @@ fun ChatScreen(
                     onAccept = { scope.launch { repository.acceptRequest(contact.username); currentKind = "chat" } },
                     onDecline = { scope.launch { repository.declineRequest(contact.username); onBack() } },
                 )
-            } else {
-                Surface(color = MaterialTheme.colorScheme.surface, shadowElevation = 6.dp) {
-                    Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text("Selected message", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
-                            IconButton(onClick = { selectedMessage = null }) { Icon(Icons.Rounded.Close, "Clear selection") }
-                        }
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceAround, verticalAlignment = Alignment.CenterVertically) {
-                            listOf("❤️", "😂", "👍", "😮", "😢", "🙏").forEach { emoji ->
-                                TextButton(onClick = {
-                                    if (contact.kind == "group") error = "Group reactions are not available yet."
-                                    else scope.launch { repository.react(contact.username, contact.chatId, selected.id, emoji) }
-                                    selectedMessage = null
-                                }) { Text(emoji, fontSize = 20.sp) }
-                            }
-                        }
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                            TextButton(onClick = {
-                                clipboard.setText(AnnotatedString(selected.text))
-                                selectedMessage = null
-                            }) { Icon(Icons.Outlined.Create, null); Spacer(Modifier.width(4.dp)); Text("Copy") }
-                            TextButton(onClick = {
-                                val added = repository.togglePin(contact.chatId, selected)
-                                error = if (added) "Message pinned." else "Message unpinned."
-                                selectedMessage = null
-                            }) { Icon(Icons.Outlined.PushPin, null); Spacer(Modifier.width(4.dp)); Text("Pin") }
-                            TextButton(
-                                enabled = selected.mine && selected.kind == MessageKind.TEXT && selected.deletedBy == null,
-                                onClick = { editText = selected.text; showEditDialog = true },
-                            ) { Icon(Icons.Outlined.Edit, null); Spacer(Modifier.width(4.dp)); Text("Edit") }
-                            TextButton(onClick = { showDeleteDialog = true }) { Icon(Icons.Outlined.Delete, null); Spacer(Modifier.width(4.dp)); Text("Delete") }
-                        }
-                    }
-                }
             }
-        }
-    },
+        },
         containerColor = if (MaterialTheme.colorScheme.background.luminance() < 0.5f) TabutColors.ChatBackgroundDark else TabutColors.ChatBackgroundLight,
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
@@ -658,19 +637,9 @@ fun ChatScreen(
                     }
                 }
             }
-            items(messages.asReversed(), key = { it.id }, contentType = { it.kind }) { message ->
-                Box(
-                    Modifier.animateItem(
-                        fadeInSpec = androidx.compose.animation.core.tween(220),
-                        placementSpec = androidx.compose.animation.core.spring(
-                            dampingRatio = androidx.compose.animation.core.Spring.DampingRatioMediumBouncy,
-                            stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow,
-                        ),
-                        fadeOutSpec = androidx.compose.animation.core.tween(120),
-                    ),
-                ) {
+            items(reversedMessages, key = { it.id }, contentType = { it.kind }) { message ->
                 MessageBubble(
-                    message = message.copy(status = repository.statusFor(message.id, message.status)),
+                    message = message,
                     contact = contact,
                     nicknames = groupNicknames,
                     token = session.token,
@@ -679,7 +648,6 @@ fun ChatScreen(
                     onSelect = { selectedMessage = it },
                     onOpenMedia = { viewingMedia = it },
                 )
-                }
             }
         }
         }
@@ -698,6 +666,99 @@ fun ChatScreen(
         stickerOpen = false
         scope.launch { runCatching { repository.sendSticker(contact.username, contact.chatId, com.example.app.ui.components.StickerCatalog.reference(pack, name)) }.onFailure { error = it.message } }
     })
+
+    // Message selection: reactions sit in the centre of the
+    // screen over a dim backdrop; tapping anywhere outside the
+    // reactions or buttons closes. Button order: Pin, Delete,
+    // Edit, Copy. Delete is red with white icon and text.
+    val selectedForOverlay = selectedMessage
+    androidx.compose.animation.AnimatedVisibility(
+        visible = selectedForOverlay != null && !showDeleteDialog && !showEditDialog,
+        enter = androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(160)),
+        exit = androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(140)),
+    ) {
+        if (selectedForOverlay != null) {
+            val selected = selectedForOverlay
+            Box(
+                Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f))
+                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { selectedMessage = null },
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier
+                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { }
+                        .padding(horizontal = 24.dp),
+                ) {
+                    // What is selected, so the actions have context.
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface,
+                        shape = RoundedCornerShape(18.dp),
+                        shadowElevation = 8.dp,
+                        modifier = Modifier.fillMaxWidth(0.86f),
+                    ) {
+                        Text(
+                            selected.text.ifBlank { selected.preview },
+                            fontSize = 15.sp,
+                            maxLines = 4,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                        )
+                    }
+                    Spacer(Modifier.height(16.dp))
+                    // Reaction bar, centred on screen.
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface,
+                        shape = RoundedCornerShape(50),
+                        shadowElevation = 10.dp,
+                    ) {
+                        Row(Modifier.padding(horizontal = 10.dp, vertical = 7.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                            listOf("❤️", "😂", "👍", "😮", "😢", "🙏").forEach { emoji ->
+                                val mine = selected.reactions[session.username] == emoji || selected.reactions["me"] == emoji
+                                Box(
+                                    Modifier.size(46.dp)
+                                        .clip(androidx.compose.foundation.shape.CircleShape)
+                                        .background(if (mine) TabutColors.Blue.copy(alpha = 0.18f) else Color.Transparent)
+                                        .clickableScale(0.82f) {
+                                            scope.launch { repository.react(contact.username, contact.chatId, selected.id, emoji) }
+                                            selectedMessage = null
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(emoji, fontSize = 24.sp)
+                                }
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(22.dp))
+                    // Actions: Pin, Delete, Edit, Copy.
+                    Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+                        SelectionAction(Icons.Outlined.PushPin, "Pin", destructive = false, enabled = true) {
+                            val added = repository.togglePin(contact.chatId, selected)
+                            error = if (added) "Message pinned." else "Message unpinned."
+                            selectedMessage = null
+                        }
+                        SelectionAction(Icons.Outlined.Delete, "Delete", destructive = true, enabled = true) {
+                            showDeleteDialog = true
+                        }
+                        SelectionAction(
+                            Icons.Outlined.Edit,
+                            "Edit",
+                            destructive = false,
+                            enabled = selected.mine && selected.kind == MessageKind.TEXT && selected.deletedBy == null,
+                        ) {
+                            editText = selected.text
+                            showEditDialog = true
+                        }
+                        SelectionAction(Icons.Outlined.ContentCopy, "Copy", destructive = false, enabled = true) {
+                            clipboard.setText(AnnotatedString(selected.text.ifBlank { selected.fileName ?: "" }))
+                            selectedMessage = null
+                        }
+                    }
+                }
+            }
+        }
+    }
     if (groupInfoOpen) {
         Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
             GroupInfoScreen(
@@ -762,6 +823,83 @@ fun ChatScreen(
     })
 }
 
+/** One round action under the centred reaction bar. Delete is
+ * red with a white icon; the label sits under the circle. */
+@Composable
+private fun SelectionAction(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    destructive: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Surface(
+            color = when {
+                destructive -> TabutColors.DeleteRed
+                else -> MaterialTheme.colorScheme.surface
+            },
+            shape = androidx.compose.foundation.shape.CircleShape,
+            shadowElevation = 8.dp,
+            modifier = Modifier.size(58.dp)
+                .graphicsLayer { alpha = if (enabled) 1f else 0.4f }
+                .clickableScale(0.9f) { if (enabled) onClick() },
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    icon,
+                    label,
+                    Modifier.size(25.dp),
+                    tint = if (destructive) Color.White else MaterialTheme.colorScheme.onSurface,
+                )
+            }
+        }
+        Text(
+            label,
+            color = Color.White,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.W600,
+            modifier = Modifier.padding(top = 6.dp).graphicsLayer { alpha = if (enabled) 1f else 0.5f },
+        )
+    }
+}
+
+/**
+ * One call-history entry in the chat (missed call, call
+ * duration, declined, no answer) — a centred pill with a call
+ * icon and the time, accumulating in the history like messages.
+ * Missed calls are red so they stand out.
+ */
+@Composable
+private fun CallRecordPill(message: ChatMessage) {
+    val missed = message.text.contains("Missed")
+    val video = message.text.startsWith("📹")
+    val label = message.text.removePrefix("📞").removePrefix("📹").trim()
+    val accent = if (missed) TabutColors.DeleteRed else MaterialTheme.colorScheme.onSurfaceVariant
+    Box(Modifier.fillMaxWidth().padding(vertical = 3.dp), contentAlignment = Alignment.Center) {
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = if (missed) TabutColors.DeleteRed.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f),
+        ) {
+            Row(
+                Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    if (video) Icons.Outlined.Videocam else Icons.Outlined.Phone,
+                    null,
+                    Modifier.size(15.dp),
+                    tint = accent,
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(label, color = accent, fontSize = 13.sp, fontWeight = FontWeight.W600)
+                Spacer(Modifier.width(8.dp))
+                Text(formatTime(message.timestamp), color = accent.copy(alpha = 0.75f), fontSize = 11.sp)
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MessageBubble(
@@ -775,7 +913,11 @@ private fun MessageBubble(
     onOpenMedia: (ChatMessage) -> Unit,
 ) {
     if (message.kind == MessageKind.SYSTEM) {
-        SystemPill(message.text.ifBlank { message.preview })
+        if (message.text.startsWith("📞") || message.text.startsWith("📹")) {
+            CallRecordPill(message)
+        } else {
+            SystemPill(message.text.ifBlank { message.preview })
+        }
         return
     }
     val mine = message.mine

@@ -4,6 +4,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import java.util.UUID
 
+@Serializable
 enum class MessageKind(val wire: String) {
     TEXT("message"), IMAGE("image"), VIDEO("video"), VOICE("voice"),
     DRAWING("drawing"), DOCUMENT("document"), SYSTEM("system"), STICKER("sticker"), REQUEST("request"), GROUP("group"),
@@ -16,6 +17,7 @@ enum class MessageKind(val wire: String) {
     }
 }
 
+@Serializable
 enum class DeliveryStatus(val wire: String) {
     PENDING("pending"), SENT("sent"), DELIVERED("delivered"), READ("read");
 
@@ -172,6 +174,7 @@ data class IncomingMessage(
     val waveform: List<Double> = emptyList(),
 )
 
+@Serializable
 data class OutgoingMessage(
     val id: String,
     val to: String,

@@ -115,15 +115,20 @@ private data class Story(
     val id: String, val author: String, val authorName: String, val hasAvatar: Boolean,
     val kind: String, val text: String, val mediaUrl: String, val createdAt: Long,
     val expiresAt: Long, val visibility: String, val viewCount: Int, val viewed: Boolean,
+    /** End-to-end encryption envelope; empty for old stories. */
+    val keyEnvelope: String = "",
 ) {
     fun toJson() = JSONObject().put("id", id).put("author_username", author).put("author_display_name", authorName)
         .put("author_has_avatar", hasAvatar).put("kind", kind).put("text", text).put("media_url", mediaUrl)
         .put("created_at", createdAt / 1000).put("expires_at", expiresAt / 1000).put("visibility", visibility)
-        .put("view_count", viewCount).put("viewed_by_me", viewed)
+        .put("view_count", viewCount).put("viewed_by_me", viewed).put("key_envelope", keyEnvelope)
     companion object {
         fun from(j: JSONObject) = Story(j.optString("id"), j.optString("author_username"), j.optString("author_display_name").ifBlank { j.optString("author_username") },
             j.optBoolean("author_has_avatar"), j.optString("kind", "text"), j.optString("text"), j.optString("media_url"),
-            j.optLong("created_at") * 1000, j.optLong("expires_at") * 1000, j.optString("visibility", "friends"), j.optInt("view_count"), j.optBoolean("viewed_by_me"))
+            j.optLong("created_at") * 1000, j.optLong("expires_at") * 1000, j.optString("visibility", "friends"), j.optInt("view_count"), j.optBoolean("viewed_by_me"),
+            // A JSON null envelope reads back as the text "null";
+            // only a real e2eeg1 envelope counts.
+            j.optString("key_envelope").takeIf { it.startsWith("e2eeg1.") } ?: "")
     }
 }
 
@@ -134,10 +139,6 @@ private fun audienceLabel(visibility: String) = if (visibility == "specific") "S
 fun StoriesScreen(session: Session, api: ApiClient, repository: ChatRepository, onOpenChat: (Contact) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    // Story and Buddies are swipeable pages: swiping sideways
-    // moves between them with the pager animation, and the tab
-    // indicator slides along with the swipe.
-    val pagerState = androidx.compose.foundation.pager.rememberPagerState(pageCount = { 2 })
     var stories by remember { mutableStateOf(listOf<Story>()) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -177,14 +178,26 @@ fun StoriesScreen(session: Session, api: ApiClient, repository: ChatRepository, 
     }
     LaunchedEffect(Unit) { load() }
 
-    fun post(kind: String, text: String, mediaId: String?) {
-        scope.launch {
-            val visibility = visibilityFor(kind)
-            val visibleTo = if (visibility == "specific") specificFor(kind).toList() else friends.map { it.username }
-            runCatching { api.createStory(session.token, kind, text, visibility, visibleTo, mediaId) }
-                .onSuccess { load() }
-                .onFailure { error = it.message }
+    // Stories are end-to-end encrypted: the text and the media
+    // key are wrapped for every viewer (and for me) and the
+    // media bytes are uploaded as ciphertext. If anyone in the
+    // audience cannot be encrypted for, nothing is posted.
+    suspend fun postEncrypted(kind: String, text: String, mediaId: String?, mediaMaterial: String?) {
+        val visibility = visibilityFor(kind)
+        val visibleTo = if (visibility == "specific") specificFor(kind).toList() else friends.map { it.username }
+        val (envelope, blockedBy) = repository.encryptStoryEnvelope(visibleTo, text, mediaMaterial)
+        if (envelope == null) {
+            error = if (blockedBy != null) "Could not encrypt for @$blockedBy — ask them to open Tabut once, then try again. Story not posted."
+            else "This story could not be encrypted, so it was not posted."
+            return
         }
+        runCatching { api.createStory(session.token, kind, "", visibility, visibleTo, mediaId, envelope) }
+            .onSuccess { load() }
+            .onFailure { error = it.message }
+    }
+
+    fun post(kind: String, text: String, mediaId: String?) {
+        scope.launch { postEncrypted(kind, text, mediaId, null) }
     }
 
     var mediaBusy by remember { mutableStateOf(false) }
@@ -196,8 +209,19 @@ fun StoriesScreen(session: Session, api: ApiClient, repository: ChatRepository, 
         scope.launch {
             mediaBusy = true
             runCatching {
-                api.uploadMedia(session.token, if (kind == "photo") "image" else "video", bytes)
-            }.onSuccess { mediaId -> post(kind, "", mediaId) }
+                // Convert first (photo -> WebP, video -> MP4),
+                // then encrypt, then upload ciphertext.
+                val converted = if (kind == "photo") {
+                    com.example.app.data.media.MediaConverter.imageToWebP(bytes)
+                } else {
+                    com.example.app.data.media.MediaConverter.videoToMp4(context, bytes)
+                        ?: if (com.example.app.data.media.MediaConverter.isMp4(bytes)) bytes
+                        else error("This video could not be converted to MP4.")
+                }
+                val material = repository.newStoryMaterial()
+                val mediaId = api.uploadMedia(session.token, if (kind == "photo") "image" else "video", repository.encryptStoryMedia(converted, material))
+                mediaId to material
+            }.onSuccess { (mediaId, material) -> postEncrypted(kind, "", mediaId, material) }
                 .onFailure { error = it.message }
             mediaBusy = false
         }
@@ -208,8 +232,13 @@ fun StoriesScreen(session: Session, api: ApiClient, repository: ChatRepository, 
             mediaBusy = true
             runCatching {
                 val bytes = withContext(Dispatchers.IO) { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("Could not read media") }
-                api.uploadMedia(session.token, "video", bytes)
-            }.onSuccess { mediaId -> post("video", "", mediaId) }
+                val converted = com.example.app.data.media.MediaConverter.videoToMp4(context, bytes)
+                    ?: if (com.example.app.data.media.MediaConverter.isMp4(bytes)) bytes
+                    else error("This video could not be converted to MP4.")
+                val material = repository.newStoryMaterial()
+                val mediaId = api.uploadMedia(session.token, "video", repository.encryptStoryMedia(converted, material))
+                mediaId to material
+            }.onSuccess { (mediaId, material) -> postEncrypted("video", "", mediaId, material) }
                 .onFailure { error = it.message }
             mediaBusy = false
         }
@@ -233,24 +262,10 @@ fun StoriesScreen(session: Session, api: ApiClient, repository: ChatRepository, 
                 // intermediate dropdown menu.
                 IconButton({ settingsOpen = true }) { Icon(Icons.Outlined.MoreVert, "Story settings", Modifier.size(24.dp)) }
             }
-            StoryTabs(pagerState) { index -> scope.launch { pagerState.animateScrollToPage(index) } }
             if (mediaBusy) LinearProgressIndicator(Modifier.fillMaxWidth(), color = TabutColors.Blue)
-            androidx.compose.foundation.pager.HorizontalPager(
-                state = pagerState,
-                modifier = Modifier.weight(1f),
-                beyondViewportPageCount = 1,
-            ) { page ->
-                val pageOffset = (pagerState.currentPage - page) + pagerState.currentPageOffsetFraction
-                Box(
-                    Modifier.fillMaxSize().graphicsLayer {
-                        val distance = kotlin.math.abs(pageOffset).coerceIn(0f, 1f)
-                        alpha = 1f - distance * 0.35f
-                        val scale = 1f - distance * 0.04f
-                        scaleX = scale
-                        scaleY = scale
-                    },
-                ) {
-                    if (page == 0) Box(Modifier.fillMaxSize()) {
+            // Buddies live in the Request tab now; Story is just
+            // stories, with bigger tiles (2 columns).
+            Box(Modifier.fillMaxSize()) {
                 when {
                     loading && stories.isEmpty() -> CircularProgressIndicator(Modifier.align(Alignment.Center))
                     stories.isEmpty() -> EmptyIllustration(
@@ -262,17 +277,17 @@ fun StoriesScreen(session: Session, api: ApiClient, repository: ChatRepository, 
                         modifier = Modifier.align(Alignment.Center),
                     )
                     else -> LazyVerticalGrid(
-                        GridCells.Fixed(3),
+                        GridCells.Fixed(2),
                         contentPadding = PaddingValues(12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         item { AddStoryTile { createOpen = true } }
                         items(ownStories, key = { "own-${it.id}" }) { story ->
-                            Box(Modifier.animateItem()) { StoryTile(story, api, session.token, context, true) { viewing = ownStories; viewIndex = ownStories.indexOf(story) } }
+                            Box(Modifier.animateItem()) { StoryTile(story, api, session.token, context, repository, true) { viewing = ownStories; viewIndex = ownStories.indexOf(story) } }
                         }
                         items(otherStories, key = { it.id }) { story ->
-                            Box(Modifier.animateItem()) { StoryTile(story, api, session.token, context, false) { viewing = otherStories; viewIndex = otherStories.indexOf(story) } }
+                            Box(Modifier.animateItem()) { StoryTile(story, api, session.token, context, repository, false) { viewing = otherStories; viewIndex = otherStories.indexOf(story) } }
                         }
                     }
                 }
@@ -280,8 +295,6 @@ fun StoriesScreen(session: Session, api: ApiClient, repository: ChatRepository, 
                     Surface(Modifier.align(Alignment.BottomCenter).padding(12.dp), color = MaterialTheme.colorScheme.errorContainer, shape = RoundedCornerShape(12.dp)) {
                         Text(msg, Modifier.padding(12.dp), color = MaterialTheme.colorScheme.onErrorContainer)
                     }
-                }
-                    } else BuddiesTab(friends, onOpenChat)
                 }
             }
         }
@@ -321,7 +334,7 @@ fun StoriesScreen(session: Session, api: ApiClient, repository: ChatRepository, 
     }
 
     viewing?.let { list ->
-        if (list.isNotEmpty()) StoryViewer(list, viewIndex, session, api, context, onIndex = { viewIndex = it }, onClose = { viewing = null; scope.launch { load() } })
+        if (list.isNotEmpty()) StoryViewer(list, viewIndex, session, api, context, repository, onIndex = { viewIndex = it }, onClose = { viewing = null; scope.launch { load() } })
     }
 
     // Photo/Video manager, same as in chat: gallery grid, then
@@ -347,49 +360,6 @@ fun StoriesScreen(session: Session, api: ApiClient, repository: ChatRepository, 
     }
 }
 
-@Composable
-private fun StoryTabs(pagerState: androidx.compose.foundation.pager.PagerState, onSelect: (Int) -> Unit) {
-    val selected = pagerState.targetPage
-    Column(Modifier.fillMaxWidth().padding(top = 6.dp)) {
-        Row(Modifier.fillMaxWidth()) {
-            listOf("Story", "Buddies").forEachIndexed { index, label ->
-                val labelColor by androidx.compose.animation.animateColorAsState(
-                    targetValue = if (selected == index) TabutColors.Blue else MaterialTheme.colorScheme.onSurfaceVariant,
-                    animationSpec = androidx.compose.animation.core.tween(250),
-                    label = "storyTabColor",
-                )
-                Column(
-                    Modifier.weight(1f).clickable { onSelect(index) }.padding(top = 8.dp, bottom = 11.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Text(
-                        label,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.W600,
-                        color = labelColor,
-                    )
-                }
-            }
-        }
-        // The indicator slides with the swipe, following the
-        // pager's page offset frame by frame.
-        androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val tabWidth = maxWidth / 2
-            val fraction = pagerState.currentPage + pagerState.currentPageOffsetFraction
-            val indicatorOffset = tabWidth * fraction + tabWidth / 2 - 28.dp
-            Box(
-                Modifier
-                    .offset(x = indicatorOffset)
-                    .width(56.dp)
-                    .height(3.dp)
-                    .clip(RoundedCornerShape(2.dp))
-                    .background(TabutColors.Blue),
-            )
-        }
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
-    }
-}
-
 @Composable private fun AddStoryTile(onClick: () -> Unit) {
     Column {
         Box(
@@ -405,18 +375,66 @@ private fun StoryTabs(pagerState: androidx.compose.foundation.pager.PagerState, 
     }
 }
 
-@Composable private fun StoryTile(story: Story, api: ApiClient, token: String, context: android.content.Context, mine: Boolean, onClick: () -> Unit) {
+/** Decrypted story text (falls back to the stored text for
+ * pre-encryption stories). */
+@Composable
+private fun rememberStoryText(story: Story, repository: ChatRepository): String {
+    var text by remember(story.id) { mutableStateOf(story.text) }
+    LaunchedEffect(story.id, story.keyEnvelope) {
+        if (story.keyEnvelope.isNotBlank()) {
+            repository.decryptStoryEnvelope(story.author, story.keyEnvelope)?.let { text = it.text }
+        }
+    }
+    return text
+}
+
+/** Downloads a story's media and decrypts it when the story
+ * carries an envelope. Returns the plain bytes, or null. */
+private suspend fun loadStoryMediaBytes(story: Story, api: ApiClient, token: String, repository: ChatRepository): ByteArray? {
+    val bytes = runCatching { api.authenticatedBytes(token, story.mediaUrl) }.getOrNull() ?: return null
+    if (story.keyEnvelope.isBlank()) return bytes
+    val material = repository.decryptStoryEnvelope(story.author, story.keyEnvelope)?.mediaKey ?: return null
+    return repository.decryptStoryMedia(bytes, material)
+}
+
+@Composable private fun StoryTile(story: Story, api: ApiClient, token: String, context: android.content.Context, repository: ChatRepository, mine: Boolean, onClick: () -> Unit) {
     var image by remember(story.id) { mutableStateOf<android.graphics.Bitmap?>(null) }
-    LaunchedEffect(story.id, story.kind) {
-        if (story.kind != "text") {
-            val file = File(context.cacheDir, "story_${story.id}.jpg")
+    val storyText = rememberStoryText(story, repository)
+    LaunchedEffect(story.id, story.kind, story.keyEnvelope) {
+      // File IO + bitmap decode off the main thread: doing
+      // this in composition made the story grid stutter.
+      kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        if (story.kind == "photo") {
+            val file = File(context.cacheDir, "story_${story.id}.img")
             if (file.exists()) image = BitmapFactory.decodeFile(file.absolutePath)
-            else runCatching {
-                val path = if (story.kind == "video") "/stories/${story.id}/thumb" else story.mediaUrl
-                val bytes = api.authenticatedBytes(token, path)
-                file.writeBytes(bytes); image = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            else loadStoryMediaBytes(story, api, token, repository)?.let { bytes ->
+                file.writeBytes(bytes)
+                image = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            }
+        } else if (story.kind == "video") {
+            val thumbFile = File(context.cacheDir, "story_${story.id}_thumb.jpg")
+            if (thumbFile.exists()) image = BitmapFactory.decodeFile(thumbFile.absolutePath)
+            else {
+                // Encrypted videos have no server thumbnail; take
+                // a frame from the decrypted file instead.
+                val videoFile = File(context.cacheDir, "story_${story.id}.mp4")
+                if (!videoFile.exists()) {
+                    loadStoryMediaBytes(story, api, token, repository)?.let { videoFile.writeBytes(it) }
+                }
+                if (videoFile.exists()) {
+                    val retriever = android.media.MediaMetadataRetriever()
+                    runCatching {
+                        retriever.setDataSource(videoFile.absolutePath)
+                        image = retriever.getFrameAtTime(0)
+                        image?.let { frame ->
+                            thumbFile.outputStream().use { frame.compress(android.graphics.Bitmap.CompressFormat.JPEG, 80, it) }
+                        }
+                    }
+                    retriever.release()
+                }
             }
         }
+      }
     }
     Column {
         Box(
@@ -426,7 +444,7 @@ private fun StoryTabs(pagerState: androidx.compose.foundation.pager.PagerState, 
             contentAlignment = Alignment.Center,
         ) {
             image?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
-            if (story.kind == "text") Text(story.text, color = Color.White, fontSize = 13.sp, maxLines = 6, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(8.dp), lineHeight = 17.sp)
+            if (story.kind == "text") Text(storyText, color = Color.White, fontSize = 15.sp, maxLines = 8, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(10.dp), lineHeight = 20.sp)
             if (story.kind == "video") Icon(Icons.Outlined.PlayCircle, null, Modifier.size(30.dp), tint = Color.White)
             if (mine || story.viewed) Box(Modifier.align(Alignment.BottomEnd).padding(5.dp).size(19.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f)), contentAlignment = Alignment.Center) {
                 Icon(if (mine) Icons.Outlined.Visibility else Icons.Outlined.Check, null, Modifier.size(12.dp), tint = Color.White)
@@ -590,7 +608,7 @@ private fun AudienceOption(title: String, subtitle: String, selected: Boolean, o
 }
 
 @Composable
-private fun StoryViewer(stories: List<Story>, index: Int, session: Session, api: ApiClient, context: android.content.Context, onIndex: (Int) -> Unit, onClose: () -> Unit) {
+private fun StoryViewer(stories: List<Story>, index: Int, session: Session, api: ApiClient, context: android.content.Context, repository: ChatRepository, onIndex: (Int) -> Unit, onClose: () -> Unit) {
     val story = stories[index.coerceIn(0, stories.lastIndex)]
     var bitmap by remember(story.id) { mutableStateOf<android.graphics.Bitmap?>(null) }
     var videoFile by remember(story.id) { mutableStateOf<File?>(null) }
@@ -599,17 +617,29 @@ private fun StoryViewer(stories: List<Story>, index: Int, session: Session, api:
     var viewers by remember { mutableStateOf<JSONArray?>(null) }
     var deleteConfirm by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    LaunchedEffect(story.id) {
+    val storyText = rememberStoryText(story, repository)
+    LaunchedEffect(story.id, story.keyEnvelope) {
+      kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         if (story.kind == "video") {
             val file = File(context.cacheDir, "story_${story.id}.mp4")
-            if (!file.exists()) runCatching { file.writeBytes(api.authenticatedBytes(session.token, story.mediaUrl)) }.onFailure { mediaError = it.message }
+            if (!file.exists()) {
+                val bytes = loadStoryMediaBytes(story, api, session.token, repository)
+                if (bytes != null) file.writeBytes(bytes) else mediaError = "Could not load this story."
+            }
             if (file.exists()) videoFile = file
         } else if (story.kind != "text") {
-            val file = File(context.cacheDir, "story_${story.id}.jpg")
+            val file = File(context.cacheDir, "story_${story.id}.img")
             if (file.exists()) bitmap = BitmapFactory.decodeFile(file.absolutePath)
-            else runCatching { api.authenticatedBytes(session.token, story.mediaUrl) }.onSuccess { file.writeBytes(it); bitmap = BitmapFactory.decodeByteArray(it, 0, it.size) }.onFailure { mediaError = it.message }
+            else {
+                val bytes = loadStoryMediaBytes(story, api, session.token, repository)
+                if (bytes != null) {
+                    file.writeBytes(bytes)
+                    bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                } else mediaError = "Could not load this story."
+            }
         }
         if (!story.author.equals(session.username, true) && !story.viewed) runCatching { api.viewStory(session.token, story.id) }
+      }
     }
     Surface(Modifier.fillMaxSize(), color = AppColors.DarkBackground) {
         Box(Modifier.fillMaxSize()) {
@@ -622,7 +652,7 @@ private fun StoryViewer(stories: List<Story>, index: Int, session: Session, api:
                 )
             }
             if (story.kind == "text") Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(TabutColors.Blue, Color(0xFF0059B8)))), contentAlignment = Alignment.Center) {
-                Text(story.text, color = Color.White, fontSize = 24.sp, modifier = Modifier.padding(28.dp), lineHeight = 32.sp)
+                Text(storyText, color = Color.White, fontSize = 24.sp, modifier = Modifier.padding(28.dp), lineHeight = 32.sp)
             }
             // Tap zones: right half = next story (past the last
             // one closes the viewer), left half = previous story.
@@ -699,43 +729,6 @@ private fun StoryViewer(stories: List<Story>, index: Int, session: Session, api:
                 Text("Delete", color = Color.White, fontWeight = FontWeight.W700, modifier = Modifier.padding(vertical = 15.dp), textAlign = TextAlign.Center)
             }
             TextButton(onClick = { deleteConfirm = false }, modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 6.dp)) { Text("Cancel") }
-        }
-    }
-}
-
-@Composable private fun BuddiesTab(friends: List<Contact>, onOpenChat: (Contact) -> Unit) {
-    if (friends.isEmpty()) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            EmptyIllustration(
-                icon = Icons.Outlined.People,
-                title = "No buddies yet",
-                subtitle = "Friends you accept appear here. Accept a friend request, or send one and wait for them to accept.",
-            )
-        }
-    } else LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 6.dp)) {
-        itemsIndexed(friends.sortedBy { it.name.lowercase() }, key = { _, it -> it.chatId }) { index, friend ->
-            var shown by remember(friend.chatId) { mutableStateOf(false) }
-            LaunchedEffect(friend.chatId) {
-                kotlinx.coroutines.delay(index * 35L)
-                shown = true
-            }
-            AnimatedVisibility(
-                visible = shown,
-                enter = fadeIn(androidx.compose.animation.core.tween(240)) +
-                    slideInVertically(androidx.compose.animation.core.tween(240)) { it / 3 },
-                modifier = Modifier.animateItem(),
-            ) {
-            Row(
-                Modifier.fillMaxWidth().clickable { onOpenChat(friend) }.padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                AvatarImage(friend.username, friend.name.ifBlank { friend.username }, size = 52.dp)
-                Column(Modifier.weight(1f).padding(start = 13.dp)) {
-                    Text(friend.name.ifBlank { friend.username }, fontSize = 17.sp, fontWeight = FontWeight.W600)
-                    Text("@${friend.username}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
-                }
-            }
-            }
         }
     }
 }

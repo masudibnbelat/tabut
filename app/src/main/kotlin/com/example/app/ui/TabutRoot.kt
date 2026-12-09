@@ -8,6 +8,7 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -94,6 +95,8 @@ fun TabutRoot(app: TabutApplication, inPip: Boolean = false) {
     var deviceScanOpen by remember { mutableStateOf(false) }
     var blackHoleOpen by remember { mutableStateOf(false) }
     var shareOpen by remember { mutableStateOf(false) }
+    var wasBackgrounded by remember { mutableStateOf(false) }
+    var homeResetNonce by remember { mutableIntStateOf(0) }
     var shareLink by remember { mutableStateOf("") }
     var shareAutoStart by remember { mutableStateOf<String?>(null) }
     var selectedContact by remember { mutableStateOf<Contact?>(null) }
@@ -162,6 +165,8 @@ fun TabutRoot(app: TabutApplication, inPip: Boolean = false) {
     }
     var groupCreateOpen by remember { mutableStateOf(false) }
     var homeTab by remember { mutableIntStateOf(0) }
+    // Let AvatarImage decrypt profile/group photos anywhere.
+    LaunchedEffect(Unit) { com.example.app.ui.components.PhotoLoader.repository.value = app.chatRepository }
     var searchProfile by remember { mutableStateOf<Contact?>(null) }
     var groupInvite by remember { mutableStateOf("") }
     var initialUsername by remember { mutableStateOf("") }
@@ -192,6 +197,11 @@ fun TabutRoot(app: TabutApplication, inPip: Boolean = false) {
         if (session == null) {
             selectedContact = null
             searchOpen = false
+        } else {
+            // Pre-scan documents/photos/videos in the background
+            // (only when permission was already granted) so the
+            // pickers open with files ready, no loading screen.
+            com.example.app.data.local.DeviceMediaCache.warmUp(app.applicationContext)
         }
     }
 
@@ -203,7 +213,36 @@ fun TabutRoot(app: TabutApplication, inPip: Boolean = false) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 androidx.lifecycle.Lifecycle.Event.ON_PAUSE -> backgroundAt = SystemClock.elapsedRealtime()
+                androidx.lifecycle.Lifecycle.Event.ON_STOP -> wasBackgrounded = true
+                androidx.lifecycle.Lifecycle.Event.ON_START -> {
+                    // Returning after the app was closed or
+                    // minimised from Black Hole or Share: leave
+                    // those surfaces, land on Chats with the All
+                    // filter, and Black Hole is locked again
+                    // (its verified state dies with the route).
+                    // A live share keeps running — the floating
+                    // share bar brings it back; only Stop ends it.
+                    if (wasBackgrounded) {
+                        wasBackgrounded = false
+                        if (blackHoleOpen || shareOpen || selectedContact?.hidden == true) {
+                            blackHoleOpen = false
+                            shareOpen = false
+                            shareLink = ""
+                            shareAutoStart = null
+                            if (selectedContact?.hidden == true) {
+                                selectedContact = null
+                                jumpMessageId = null
+                            }
+                            homeTab = 0
+                            homeResetNonce++
+                        }
+                    }
+                }
                 androidx.lifecycle.Lifecycle.Event.ON_RESUME -> {
+                    // No media re-scan on every resume: the
+                    // cache refreshes on login and when a
+                    // picker opens, so returning to the app
+                    // stays instant.
                     if (session != null && appLockState.enabled) {
                         val elapsed = if (backgroundAt > 0) SystemClock.elapsedRealtime() - backgroundAt else Long.MAX_VALUE
                         if (appLockState.delaySeconds <= 0 || elapsed >= appLockState.delaySeconds * 1000L) locked = true
@@ -412,6 +451,7 @@ fun TabutRoot(app: TabutApplication, inPip: Boolean = false) {
                             session = it,
                             repository = app.chatRepository,
                             api = app.api,
+                            engine = app.shareEngine(it),
                             initialLink = shareLink,
                             autoStart = shareAutoStart,
                             onBack = { shareOpen = false; shareLink = ""; shareAutoStart = null },
@@ -492,6 +532,7 @@ fun TabutRoot(app: TabutApplication, inPip: Boolean = false) {
                         onOpenProfile = { searchProfile = it },
                         homeTab = homeTab,
                         onHomeTabChange = { homeTab = it },
+                        resetNonce = homeResetNonce,
                     ) }
                 }
                 }
@@ -537,8 +578,8 @@ fun TabutRoot(app: TabutApplication, inPip: Boolean = false) {
                                     )
                                 }
                                 Box(
-                                    Modifier.size(38.dp).clip(CircleShape).background(AppColors.DarkSurface)
-                                        .clickableScale(0.9f) { app.callManager.toggleMute() },
+                                    Modifier.size(46.dp).clip(CircleShape).background(AppColors.DarkSurface)
+                                        .clickable { app.callManager.toggleMute() },
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Icon(
@@ -550,8 +591,8 @@ fun TabutRoot(app: TabutApplication, inPip: Boolean = false) {
                                 }
                                 Spacer(Modifier.width(8.dp))
                                 Box(
-                                    Modifier.size(38.dp).clip(CircleShape).background(TabutColors.CallRed)
-                                        .clickableScale(0.9f) { app.callManager.hangUp() },
+                                    Modifier.size(46.dp).clip(CircleShape).background(TabutColors.CallRed)
+                                        .clickable { app.callManager.hangUp() },
                                     contentAlignment = Alignment.Center,
                                 ) { Icon(Icons.Rounded.CallEnd, "End call", Modifier.size(19.dp), tint = Color.White) }
                             }
@@ -566,6 +607,54 @@ fun TabutRoot(app: TabutApplication, inPip: Boolean = false) {
                                 showTimer = showCallTimer,
                                 autoAnswer = callAutoAnswer,
                             )
+                        }
+                    }
+                }
+                // Floating share bar: a live share keeps running
+                // after Back; tap to reopen it, Stop ends it.
+                val shareEngine = app.currentShareEngine()
+                val shareState = shareEngine?.state?.collectAsState()?.value
+                val shareSession = shareEngine?.session?.collectAsState()?.value
+                if (session != null && !shareOpen && shareEngine != null &&
+                    (shareState == com.example.app.share.ShareEngine.State.LIVE ||
+                        shareState == com.example.app.share.ShareEngine.State.STARTING)
+                ) {
+                    Surface(
+                        modifier = Modifier.align(Alignment.BottomCenter)
+                            .padding(bottom = if (callMinimized) 164.dp else 96.dp, start = 14.dp, end = 14.dp).fillMaxWidth()
+                            .clickableScale(0.99f) { shareOpen = true },
+                        shape = RoundedCornerShape(18.dp),
+                        color = AppColors.DarkSurface,
+                        shadowElevation = 8.dp,
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                Modifier.size(38.dp).clip(CircleShape).background(TabutColors.CallRed),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text("LIVE", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.W800)
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            androidx.compose.foundation.layout.Column(Modifier.weight(1f)) {
+                                Text(
+                                    when {
+                                        shareState == com.example.app.share.ShareEngine.State.STARTING -> "Starting share…"
+                                        shareSession?.kind == "camera" -> "Camera share live"
+                                        shareSession?.host == true -> "Screen share live"
+                                        else -> "Watching share"
+                                    },
+                                    color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.W700, maxLines = 1,
+                                )
+                                Text("Tap to open", color = Color(0xFF9A9AA0), fontSize = 13.sp, maxLines = 1)
+                            }
+                            Box(
+                                Modifier.size(44.dp).clip(CircleShape).background(TabutColors.CallRed)
+                                    .clickable { shareEngine.stop() },
+                                contentAlignment = Alignment.Center,
+                            ) { Text("Stop", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.W800) }
                         }
                     }
                 }

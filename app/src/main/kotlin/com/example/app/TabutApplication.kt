@@ -51,6 +51,33 @@ class TabutApplication : Application() {
     lateinit var updateManager: UpdateManager
         private set
 
+    /**
+     * The live share engine, owned by the app — not by the
+     * Share screen. Leaving the Share screen with Back keeps
+     * the broadcast running (a floating bar brings it back);
+     * only the Stop button ends it.
+     */
+    private var shareEngineRef: com.example.app.share.ShareEngine? = null
+    private var shareEngineToken: String = ""
+
+    fun shareEngine(session: com.example.app.data.model.Session): com.example.app.share.ShareEngine {
+        val existing = shareEngineRef
+        if (existing != null && shareEngineToken == session.token) return existing
+        existing?.stop()
+        val created = com.example.app.share.ShareEngine(this, session.token, api, session.username) { peer, payload ->
+            chatRepository.sendShareInvite(peer, payload)
+        }
+        shareEngineRef = created
+        shareEngineToken = session.token
+        return created
+    }
+
+    fun currentShareEngine(): com.example.app.share.ShareEngine? = shareEngineRef
+
+    fun stopShare() {
+        shareEngineRef?.stop()
+    }
+
     private val _deepLink = MutableStateFlow<String?>(null)
     val deepLink: StateFlow<String?> get() = _deepLink
 
@@ -77,11 +104,22 @@ class TabutApplication : Application() {
 
         applicationScope.launch {
             authRepository.session.collect { session ->
-                chatRepository.bindSession(session)
-                chatRepository.setActiveToken(session?.token)
-                if (session != null) {
-                    chatRepository.flushOutboxNow()
-                    e2eeService.ensureOwnKey()
+                runCatching {
+                    chatRepository.bindSession(session)
+                    chatRepository.setActiveToken(session?.token)
+                    if (session != null) {
+                        // Keep the connection alive in the
+                        // background and register for closed-app
+                        // push (FCM activates once
+                        // google-services.json is added).
+                        com.example.app.notify.ConnectionService.start(this@TabutApplication)
+                        com.example.app.notify.PushRegistrar.register(this@TabutApplication, session.token)
+                        chatRepository.flushOutboxNow()
+                        e2eeService.ensureOwnKey()
+                    } else {
+                        com.example.app.notify.ConnectionService.stop(this@TabutApplication)
+                        stopShare()
+                    }
                 }
             }
         }

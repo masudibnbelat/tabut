@@ -237,8 +237,12 @@ fun CallScreen(state: CallState, manager: LiveKitCallManager, onMinimize: () -> 
             // buttons, double tap flips the camera. The mini
             // preview and the buttons sit above this layer, so
             // their own taps win.
+            // The bottom strip is excluded: taps there belong
+            // to the call buttons, never to the show/hide
+            // gesture — an End tap must end the call, not
+            // toggle the controls.
             Box(
-                Modifier.fillMaxSize().pointerInput(Unit) {
+                Modifier.fillMaxSize().padding(bottom = 150.dp).pointerInput(Unit) {
                     detectTapGestures(
                         onTap = { controlsVisible = !controlsVisible },
                         onDoubleTap = {
@@ -502,9 +506,16 @@ private fun StatusPill(text: String) {
 
 @Composable
 private fun CallRoundButton(icon: ImageVector, label: String, bg: Color, size: androidx.compose.ui.unit.Dp, onClick: () -> Unit) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+    // The whole column (circle + label + padding) is the tap
+    // target, with a plain clickable: no press animation in
+    // the way, so End/Decline/Answer respond on the first tap.
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier.clip(RoundedCornerShape(20.dp)).clickable { onClick() }
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+    ) {
         Box(
-            Modifier.size(size).clip(CircleShape).background(bg).clickableScale(0.9f, onClick),
+            Modifier.size(size).clip(CircleShape).background(bg),
             contentAlignment = Alignment.Center,
         ) { Icon(icon, label, Modifier.size(26.dp), tint = Color.White) }
         Text(label, color = Color.White, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))

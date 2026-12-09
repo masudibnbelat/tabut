@@ -115,6 +115,7 @@ fun ShareScreen(
     session: Session,
     repository: ChatRepository,
     api: ApiClient,
+    engine: ShareEngine,
     initialLink: String = "",
     /** "screen" or "camera" from the chat-list eye menu: sharing
      * starts right away, like the reference build. */
@@ -124,7 +125,6 @@ fun ShareScreen(
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
-    val engine = remember { ShareEngine(context, session.token, api, session.username) { peer, payload -> repository.sendShareInvite(peer, payload) } }
     val state by engine.state.collectAsState()
     val share by engine.session.collectAsState()
     val remote by engine.remoteFrame.collectAsState()
@@ -195,7 +195,9 @@ fun ShareScreen(
     LaunchedEffect(state) {
         if (state == ShareEngine.State.LIVE || state == ShareEngine.State.ENDED || state == ShareEngine.State.ERROR) starting = false
     }
-    DisposableEffect(Unit) { onDispose { engine.stop() } }
+    // No dispose-stop: the engine belongs to the app, so Back
+    // leaves this screen but the share keeps running. The
+    // Stop button (and logout) ends it.
 
     val isHost = share?.host == true
     val live = state == ShareEngine.State.LIVE

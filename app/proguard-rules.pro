@@ -26,6 +26,20 @@
 -keepclassmembers class ** {
     @kotlinx.serialization.SerialName <fields>;
 }
+# kotlinx.serialization: the generated $$serializer classes and
+# the serializer() lookups are reflective — without these rules
+# a release build throws "Serializer for class ... is not found"
+# at runtime even though the class is @Serializable.
+-keepattributes RuntimeVisibleAnnotations,AnnotationDefault
+-keepclassmembers class ** {
+    *** Companion;
+}
+-keepclasseswithmembers class ** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
+-keep class **$$serializer { *; }
+-keep class kotlinx.serialization.** { *; }
+-dontwarn kotlinx.serialization.**
 # Tink's KeysDownloader (unused here) references the Google HTTP
 # client and Joda-Time, which are not bundled. Compile-time only.
 -dontwarn com.google.api.client.**
@@ -37,3 +51,8 @@
 -dontwarn com.google.j2objc.**
 -dontwarn org.jspecify.**
 -dontwarn sun.misc.**
+# Media3 Transformer (video -> MP4 conversion).
+-dontwarn androidx.media3.**
+-keep class androidx.media3.transformer.** { *; }
+-keep class androidx.media3.effect.** { *; }
+-keep class androidx.media3.common.** { *; }

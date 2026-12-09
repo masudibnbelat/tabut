@@ -110,6 +110,16 @@ class LiveKitCallManager(
      * cannot decrypt. */
     private var pendingCallKey = ""
     private var outgoing = false
+    /** Call-history bookkeeping: which chat this call belongs to
+     * and whether its entry was already written, so every call
+     * leaves exactly one record (missed / duration / declined)
+     * in that chat, like a message. */
+    private var recordChatId = ""
+    private var recordPeerName = ""
+    private var recordIsGroup = false
+    private var inviteSent = false
+    private var connectedAtMs = 0L
+    private val recordedCallIds = mutableSetOf<String>()
     /** Group call bookkeeping: who was invited, who already said no. */
     private var groupCall = false
     private var invitedMembers: MutableSet<String> = mutableSetOf()
@@ -145,7 +155,9 @@ class LiveKitCallManager(
         }
         scope.launch {
             repository.callEvents.collect { signal ->
-                if (session() != null) handleSignal(signal.payload.optString("from").ifBlank { signal.from }, signal.payload)
+                runCatching {
+                    if (session() != null) handleSignal(signal.payload.optString("from").ifBlank { signal.from }, signal.payload)
+                }
             }
         }
         scope.launch {
@@ -226,6 +238,11 @@ class LiveKitCallManager(
         cleanupJob?.cancel()
         outgoing = true
         groupCall = isGroup
+        recordChatId = if (isGroup) peerKey else "live-$peerKey"
+        recordPeerName = displayName.ifBlank { peerKey }
+        recordIsGroup = isGroup
+        inviteSent = false
+        connectedAtMs = 0L
         invitedMembers = mutableSetOf()
         declinedMembers = mutableSetOf()
         routePickedByUser = false
@@ -279,6 +296,7 @@ class LiveKitCallManager(
                     )
                 }
                 invitedMembers = wires.keys.toMutableSet()
+                inviteSent = true
                 pendingCallKey = callKey
                 val credentials = api.liveKitToken(current.token, callId, video)
                 for ((member, wire) in wires) {
@@ -417,6 +435,7 @@ class LiveKitCallManager(
         ).also { room = it }
         scope.launch {
             newRoom.events.events.collect { event ->
+              runCatching {
                 when (event) {
                     is RoomEvent.Connected, is RoomEvent.Reconnected, is RoomEvent.ParticipantConnected,
                     is RoomEvent.ParticipantDisconnected, is RoomEvent.TrackSubscribed, is RoomEvent.TrackUnsubscribed,
@@ -428,6 +447,7 @@ class LiveKitCallManager(
                     is RoomEvent.FailedToConnect -> fail(event.error.message ?: "LiveKit connection failed.")
                     else -> Unit
                 }
+              }
             }
         }
         scope.launch {
@@ -455,6 +475,7 @@ class LiveKitCallManager(
         if (_state.value.phase in listOf(CallPhase.DIALING, CallPhase.CONNECTING) && current.remoteParticipants.isNotEmpty()) {
             ringJob?.cancel()
             stopRingback()
+            connectedAtMs = System.currentTimeMillis()
             _state.value = _state.value.copy(phase = CallPhase.CONNECTED, elapsedSeconds = 0, e2ee = pendingCallKey.isNotBlank())
             startTimer()
         }
@@ -494,6 +515,30 @@ class LiveKitCallManager(
             "livekit-invite" -> {
                 if (_state.value.phase !in listOf(CallPhase.IDLE, CallPhase.ENDED)) {
                     signal(from, JSONObject().put("kind", "livekit-busy").put("call_id", payload.optString("call_id")).put("from", session()?.username ?: ""))
+                    // Busy on another call still counts as missed.
+                    val busyCallId = payload.optString("call_id")
+                    if (busyCallId.isNotBlank() && recordedCallIds.add(busyCallId)) {
+                        val busyGroup = payload.optBoolean("group", false)
+                        val busyChatId = if (busyGroup) payload.optString("group_id").ifBlank { "live-$from" } else "live-$from"
+                        val busyVideo = payload.optBoolean("isVideo", true)
+                        val busyBase = when {
+                            busyGroup && busyVideo -> "group video call"
+                            busyGroup -> "group audio call"
+                            busyVideo -> "video call"
+                            else -> "audio call"
+                        }
+                        scope.launch {
+                            repository.addCallRecord(
+                                chatId = busyChatId,
+                                text = "${if (busyVideo) "📹" else "📞"} Missed $busyBase",
+                                mine = false,
+                                missed = true,
+                                peerUsername = from,
+                                peerName = if (busyGroup) payload.optString("group_name").ifBlank { from } else payload.optString("from_name").ifBlank { from },
+                                isGroup = busyGroup,
+                            )
+                        }
+                    }
                     return
                 }
                 // Calls are end-to-end encrypted. Without a call
@@ -556,6 +601,10 @@ class LiveKitCallManager(
                 callId = payload.optString("room").ifBlank { payload.optString("call_id") }.ifBlank { return }
                 outgoing = false
                 groupCall = payload.optBoolean("group", false)
+                recordChatId = if (groupCall) payload.optString("group_id").ifBlank { "live-$from" } else "live-$from"
+                recordIsGroup = groupCall
+                inviteSent = true
+                connectedAtMs = 0L
                 invitedMembers = mutableSetOf()
                 declinedMembers = mutableSetOf()
                 routePickedByUser = false
@@ -567,6 +616,7 @@ class LiveKitCallManager(
                 } else {
                     payload.optString("from_name").ifBlank { from }
                 }
+                recordPeerName = peerName
                 _state.value = CallState(
                     phase = CallPhase.INCOMING,
                     peer = from,
@@ -603,9 +653,70 @@ class LiveKitCallManager(
         }
     }
 
+    /**
+     * Writes this call into its chat history, like a message:
+     * connected calls keep their duration, unanswered incoming
+     * calls become missed calls, and declined / no-answer /
+     * cancelled calls say so. Runs once per call, and only for
+     * calls that actually rang (a setup failure before the
+     * invite went out leaves no entry).
+     */
+    private fun recordCallHistory(s: CallState, notifyPeer: Boolean, reason: String) {
+        if (!inviteSent || recordChatId.isBlank()) return
+        if (callId.isNotBlank() && !recordedCallIds.add(callId)) return
+        val wasConnected = s.phase == CallPhase.CONNECTED || connectedAtMs > 0L
+        val durationSec = if (connectedAtMs > 0L) {
+            ((System.currentTimeMillis() - connectedAtMs) / 1000).coerceAtLeast(0L)
+        } else {
+            s.elapsedSeconds
+        }
+        val base = when {
+            recordIsGroup && s.video -> "Group video call"
+            recordIsGroup -> "Group audio call"
+            s.video -> "Video call"
+            else -> "Audio call"
+        }
+        val icon = if (s.video) "📹" else "📞"
+        val declinedByMe = !outgoing && s.phase == CallPhase.INCOMING && notifyPeer && reason == "Call ended"
+        val text = when {
+            wasConnected -> "$icon $base · ${formatCallDuration(durationSec)}"
+            declinedByMe -> "$icon Declined ${base.lowercase()}"
+            !outgoing -> "$icon Missed ${base.lowercase()}"
+            reason == "Call declined" -> "$icon $base · Declined"
+            reason == "User is on another call" -> "$icon $base · Busy"
+            reason == "User is offline" -> "$icon $base · Offline"
+            reason == "No one is online" -> "$icon $base · No one online"
+            reason == "No answer" -> "$icon $base · No answer"
+            notifyPeer -> "$icon $base · Cancelled"
+            else -> "$icon $base · No answer"
+        }
+        val missed = !outgoing && !wasConnected && !declinedByMe
+        val chatId = recordChatId
+        val peerName = recordPeerName
+        val isGroup = recordIsGroup
+        val mine = outgoing
+        val peer = s.peer
+        scope.launch {
+            repository.addCallRecord(
+                chatId = chatId,
+                text = text,
+                mine = mine,
+                missed = missed,
+                peerUsername = peer,
+                peerName = peerName,
+                isGroup = isGroup,
+            )
+        }
+    }
+
     private fun endCall(notifyPeer: Boolean, reason: String = "Call ended") {
         val s = _state.value
-        if (s.phase == CallPhase.IDLE) return
+        if (s.phase == CallPhase.IDLE || s.phase == CallPhase.ENDED) return
+        // Show ENDED immediately so the End button feels instant;
+        // signaling and room teardown follow right after.
+        _state.value = s.copy(phase = CallPhase.ENDED, error = reason, remoteVideo = null, remoteVideos = emptyList(), remoteAudio = null, localVideo = null, localAudio = null, elapsedSeconds = 0)
+        recordCallHistory(s, notifyPeer, reason)
+        elapsedJob?.cancel()
         ringJob?.cancel()
         stopRingback()
         stopIncomingRing()
@@ -629,8 +740,11 @@ class LiveKitCallManager(
         groupCall = false
         invitedMembers = mutableSetOf()
         declinedMembers = mutableSetOf()
-        _state.value = s.copy(phase = CallPhase.ENDED, error = reason, remoteVideo = null, remoteVideos = emptyList(), remoteAudio = null, localVideo = null, localAudio = null, elapsedSeconds = 0)
-        disconnectRoom()
+        val endingRoom = room
+        room = null
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO).launch {
+            disconnectRoomInstance(endingRoom)
+        }
         runCatching {
             if (Build.VERSION.SDK_INT >= 31) audio.clearCommunicationDevice()
             audio.mode = AudioManager.MODE_NORMAL
@@ -663,9 +777,14 @@ class LiveKitCallManager(
     private fun disconnectRoom() {
         val current = room ?: return
         room = null
+        disconnectRoomInstance(current)
+    }
+
+    private fun disconnectRoomInstance(current: Room?) {
+        if (current == null) return
         runCatching { current.remoteParticipants.values.flatMap { it.trackPublications.values }.forEach { it.track?.dispose() } }
-        current.disconnect()
-        current.release()
+        runCatching { current.disconnect() }
+        runCatching { current.release() }
     }
 
     private fun signal(peer: String, payload: JSONObject) = repository.sendCallSignal(peer, payload)

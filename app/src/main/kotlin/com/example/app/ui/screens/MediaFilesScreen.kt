@@ -2,6 +2,7 @@ package com.example.app.ui.screens
 
 import android.content.Intent
 import android.net.Uri
+import com.example.app.data.local.DeviceDoc
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -76,8 +77,12 @@ fun MediaFilesScreen(repository: ChatRepository, chatId: String?, initialTab: In
     // history. MediaStore alone misses files it never indexed or
     // stored with a generic MIME type, so with all-files access
     // the scan also walks shared storage directly.
-    var deviceDocs by remember { mutableStateOf<List<DeviceDoc>>(emptyList()) }
-    var docsLoading by remember { mutableStateOf(chatId == null) }
+    // Pre-scanned cache: documents are ready before this screen
+    // opens (scanned in the background once permission exists),
+    // so entry shows files immediately — no loading screen.
+    val deviceDocs by com.example.app.data.local.DeviceMediaCache.documents.collectAsState()
+    val scanningDocs by com.example.app.data.local.DeviceMediaCache.scanningDocs.collectAsState()
+    val docsLoading = chatId == null && scanningDocs && deviceDocs.isEmpty()
     var scanNonce by remember { mutableIntStateOf(0) }
     var storageGranted by remember {
         mutableStateOf(
@@ -111,10 +116,8 @@ fun MediaFilesScreen(repository: ChatRepository, chatId: String?, initialTab: In
     }
     val canScan = allFilesAccess || storageGranted || android.os.Build.VERSION.SDK_INT >= 33
     LaunchedEffect(chatId, storageGranted, allFilesAccess, scanNonce) {
-        if (chatId == null) {
-            docsLoading = true
-            deviceDocs = if (canScan) loadDeviceDocuments(context) else emptyList()
-            docsLoading = false
+        if (chatId == null && canScan) {
+            com.example.app.data.local.DeviceMediaCache.warmUp(context, force = scanNonce > 0)
         }
     }
     val shownDeviceDocs = deviceDocs.filter { doc ->
@@ -204,7 +207,7 @@ fun MediaFilesScreen(repository: ChatRepository, chatId: String?, initialTab: In
                                 Text("Documents on this phone", fontWeight = FontWeight.W700, fontSize = 16.sp)
                                 Text(
                                     when {
-                                        docsLoading -> "Scanning…"
+                                        scanningDocs && deviceDocs.isEmpty() -> "Scanning…"
                                         deviceDocs.isEmpty() -> "No documents found yet"
                                         deviceDocs.size == 1 -> "1 document found"
                                         else -> "${deviceDocs.size} documents found"
@@ -214,7 +217,7 @@ fun MediaFilesScreen(repository: ChatRepository, chatId: String?, initialTab: In
                                     modifier = Modifier.padding(top = 2.dp),
                                 )
                             }
-                            if (docsLoading) CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.5.dp)
+                            if (scanningDocs) CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.5.dp)
                             else IconButton(onClick = { scanNonce++ }) {
                                 Icon(Icons.Outlined.Refresh, "Rescan documents", tint = TabutColors.Blue)
                             }
@@ -377,125 +380,3 @@ private fun MediaTabs(tabs: List<String>, selected: Int, onSelect: (Int) -> Unit
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
     }
 }
-
-
-private data class DeviceDoc(val uri: Uri, val name: String, val size: Long, val modified: Long, val path: String = "")
-
-private val DOCUMENT_EXTENSIONS = listOf(
-    "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx",
-    "txt", "csv", "rtf", "epub", "odt", "ods", "odp",
-    "zip", "rar", "7z", "md",
-)
-
-private val DOCUMENT_MIMES = listOf(
-    "application/pdf",
-    "application/msword",
-    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-    "application/vnd.ms-excel",
-    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    "application/vnd.ms-powerpoint",
-    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-    "text/plain",
-    "text/csv",
-    "application/zip",
-    "application/rtf",
-    "application/epub+zip",
-    "application/vnd.oasis.opendocument.text",
-    "application/vnd.oasis.opendocument.spreadsheet",
-    "application/vnd.oasis.opendocument.presentation",
-)
-
-/**
- * Scans the phone for documents: MediaStore matched by MIME type
- * AND by file extension (many files carry a generic MIME type),
- * plus — with all-files access — a direct walk of shared storage
- * so unindexed files are found too. Newest first.
- */
-private suspend fun loadDeviceDocuments(context: android.content.Context): List<DeviceDoc> =
-    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-        val byKey = LinkedHashMap<String, DeviceDoc>()
-        fun add(doc: DeviceDoc) {
-            val key = doc.path.ifBlank { "${doc.name.lowercase()}:${doc.size}" }
-            if (key !in byKey) byKey[key] = doc
-        }
-        val collection = android.provider.MediaStore.Files.getContentUri("external")
-        val projection = arrayOf(
-            android.provider.MediaStore.Files.FileColumns._ID,
-            android.provider.MediaStore.Files.FileColumns.DISPLAY_NAME,
-            android.provider.MediaStore.Files.FileColumns.SIZE,
-            android.provider.MediaStore.Files.FileColumns.DATE_MODIFIED,
-            android.provider.MediaStore.Files.FileColumns.MIME_TYPE,
-            android.provider.MediaStore.Files.FileColumns.DATA,
-        )
-        val mimePlaceholders = DOCUMENT_MIMES.joinToString(",") { "?" }
-        val nameClauses = DOCUMENT_EXTENSIONS.joinToString(" OR ") {
-            "${android.provider.MediaStore.Files.FileColumns.DISPLAY_NAME} LIKE ?"
-        }
-        val selection = "(${android.provider.MediaStore.Files.FileColumns.MIME_TYPE} IN ($mimePlaceholders) OR $nameClauses)"
-        val args = (DOCUMENT_MIMES + DOCUMENT_EXTENSIONS.map { "%.$it" }).toTypedArray()
-        runCatching {
-            context.contentResolver.query(
-                collection,
-                projection,
-                selection,
-                args,
-                "${android.provider.MediaStore.Files.FileColumns.DATE_MODIFIED} DESC",
-            )?.use { cursor ->
-                val idCol = cursor.getColumnIndexOrThrow(android.provider.MediaStore.Files.FileColumns._ID)
-                val nameCol = cursor.getColumnIndexOrThrow(android.provider.MediaStore.Files.FileColumns.DISPLAY_NAME)
-                val sizeCol = cursor.getColumnIndexOrThrow(android.provider.MediaStore.Files.FileColumns.SIZE)
-                val dateCol = cursor.getColumnIndexOrThrow(android.provider.MediaStore.Files.FileColumns.DATE_MODIFIED)
-                val dataCol = cursor.getColumnIndex(android.provider.MediaStore.Files.FileColumns.DATA)
-                while (cursor.moveToNext()) {
-                    val id = cursor.getLong(idCol)
-                    val name = cursor.getString(nameCol) ?: continue
-                    add(
-                        DeviceDoc(
-                            uri = android.content.ContentUris.withAppendedId(collection, id),
-                            name = name,
-                            size = cursor.getLong(sizeCol),
-                            modified = cursor.getLong(dateCol) * 1000L,
-                            path = if (dataCol >= 0) cursor.getString(dataCol).orEmpty() else "",
-                        ),
-                    )
-                }
-            }
-        }
-        // Direct storage walk: catches files MediaStore never
-        // indexed. Needs all-files access on Android 11+.
-        val canWalk = android.os.Build.VERSION.SDK_INT < 30 ||
-            android.os.Environment.isExternalStorageManager()
-        if (canWalk) {
-            runCatching {
-                val root = android.os.Environment.getExternalStorageDirectory()
-                val skipDirs = setOf("data", "obb", ".thumbnails", "cache")
-                fun walk(dir: File, depth: Int) {
-                    if (depth > 7) return
-                    val children = dir.listFiles() ?: return
-                    for (child in children) {
-                        if (child.isDirectory) {
-                            val name = child.name
-                            if (name.startsWith(".") || name.lowercase() in skipDirs) continue
-                            if (dir.name == "Android" && (name == "data" || name == "obb")) continue
-                            walk(child, depth + 1)
-                        } else if (child.isFile) {
-                            val ext = child.extension.lowercase()
-                            if (ext in DOCUMENT_EXTENSIONS && child.length() > 0L) {
-                                add(
-                                    DeviceDoc(
-                                        uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", child),
-                                        name = child.name,
-                                        size = child.length(),
-                                        modified = child.lastModified(),
-                                        path = child.absolutePath,
-                                    ),
-                                )
-                            }
-                        }
-                    }
-                }
-                if (root != null && root.exists()) walk(root, 0)
-            }
-        }
-        byKey.values.sortedByDescending { it.modified }
-    }

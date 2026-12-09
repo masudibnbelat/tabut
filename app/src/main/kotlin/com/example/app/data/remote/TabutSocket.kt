@@ -65,6 +65,8 @@ class TabutSocket(
     private var token: String? = null
     private var username: String = ""
     @Volatile private var stopped = true
+    @Volatile private var connecting = false
+    @Volatile private var reconnectDelayMs = 1_000L
 
     // The server sends the recovery warning on every connect;
     // reconnects are frequent, so show it at most once per
@@ -83,14 +85,17 @@ class TabutSocket(
 
     private fun openConnection() {
         val currentToken = token ?: return
-        if (stopped) return
+        if (stopped || connecting || _connected.value) return
+        connecting = true
         val request = Request.Builder().url(ApiConfig.websocketUrl(currentToken)).get().build()
         webSocket = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                connecting = false
                 if (stopped) {
                     webSocket.cancel()
                     return
                 }
+                reconnectDelayMs = 1_000L
                 _connected.value = true
                 scope.launch { _events.emit(SocketEvent.Connected) }
             }
@@ -100,6 +105,7 @@ class TabutSocket(
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                connecting = false
                 if (this@TabutSocket.webSocket === webSocket) this@TabutSocket.webSocket = null
                 _connected.value = false
                 scope.launch { _events.emit(SocketEvent.Disconnected) }
@@ -107,6 +113,7 @@ class TabutSocket(
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                connecting = false
                 if (this@TabutSocket.webSocket === webSocket) this@TabutSocket.webSocket = null
                 _connected.value = false
                 scope.launch { _events.emit(SocketEvent.Disconnected) }
@@ -118,10 +125,22 @@ class TabutSocket(
     private fun scheduleReconnect() {
         if (stopped) return
         connectionJob?.cancel()
+        val wait = reconnectDelayMs
+        reconnectDelayMs = (reconnectDelayMs * 2).coerceAtMost(30_000L)
         connectionJob = scope.launch {
-            delay(1_000)
+            delay(wait)
             if (!stopped && !_connected.value) openConnection()
         }
+    }
+
+    /** Reconnect right away (app returned to foreground, network
+     * came back, or a push woke us) instead of waiting out the
+     * backoff. Safe to call when already connected. */
+    fun reconnectNow() {
+        if (stopped || _connected.value) return
+        reconnectDelayMs = 1_000L
+        connectionJob?.cancel()
+        openConnection()
     }
 
     private suspend fun drainOutbound() {
@@ -260,12 +279,22 @@ class TabutSocket(
         val wireMediaKey = data.optString("media_key").takeIf { it.isNotBlank() }
         val encrypted = wireText.startsWith("e2ee1.") || wireText.startsWith("e2ee2.") || wireText.startsWith("e2ee3.") || wireText.startsWith("e2eeg1.") ||
             wireMediaKey?.startsWith("e2ee1.") == true || wireMediaKey?.startsWith("e2ee2.") == true || wireMediaKey?.startsWith("e2ee3.") == true
+        // The server stores a missed-call envelope for a call
+        // that never reached this phone (app closed/offline).
+        // Map it to a SYSTEM call record so it renders as the
+        // red missed-call pill, not a plain text bubble.
+        val missedCall = data.optString("kind") == "missed-call"
+        val missedText = if (data.optBoolean("is_video", false)) "📹 Missed video call" else "📞 Missed voice call"
         return IncomingMessage(
             id = id.ifBlank { UUID.randomUUID().toString() },
             fromUserId = fromUserId,
             fromUsername = data.optString("from"),
-            kind = MessageKind.fromWire(data.optString("kind")),
-            text = if (encrypted) "This message couldn’t be decrypted yet." else wireText,
+            kind = if (missedCall) MessageKind.SYSTEM else MessageKind.fromWire(data.optString("kind")),
+            text = when {
+                missedCall -> missedText
+                encrypted -> "This message couldn’t be decrypted yet."
+                else -> wireText
+            },
             mediaId = data.optString("media_id").takeIf { it.isNotBlank() },
             mediaKind = data.optString("media_kind").takeIf { it.isNotBlank() },
             fileName = data.optString("file_name").takeIf { it.isNotBlank() },
@@ -287,6 +316,7 @@ class TabutSocket(
 
     fun stop() {
         stopped = true
+        connecting = false
         connectionJob?.cancel()
         connectionJob = null
         sendJob?.cancel()

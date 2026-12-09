@@ -6,6 +6,14 @@ plugins {
     id("com.google.devtools.ksp")
 }
 
+// Closed-app push (FCM) activates when google-services.json is
+// present in this folder (Firebase project buraq-69, Android
+// app registered for package com.example.app). Without the
+// file the build is unchanged and FCM calls fail soft.
+if (file("google-services.json").exists()) {
+    apply(plugin = "com.google.gms.google-services")
+}
+
 // Build-time server config (no Kotlin edit needed to point the app at
 // your own Buraq server): pass -PSERVER_BASE_URL=https://your-domain or
 // set SERVER_BASE_URL in local.properties / gradle.properties. Falls
@@ -27,8 +35,8 @@ android {
         applicationId = "com.example.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 239
-        versionName = "3.3.5"
+        versionCode = 247
+        versionName = "3.4.3"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
@@ -93,6 +101,9 @@ android {
     }
 
     compileOptions {
+        // Media3 AARs declare a desugaring requirement; enable it
+        // so checkAarMetadata cannot fail the build on it.
+        isCoreLibraryDesugaringEnabled = true
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
@@ -138,6 +149,10 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
+    // Closed-app push wake-up (see PushRegistrar). Harmless
+    // without google-services.json: registration fails soft.
+    implementation(platform("com.google.firebase:firebase-bom:33.7.0"))
+    implementation("com.google.firebase:firebase-messaging")
     implementation("androidx.datastore:datastore-preferences:1.1.1")
     implementation("androidx.room:room-runtime:2.6.1")
     implementation("androidx.room:room-ktx:2.6.1")
@@ -148,6 +163,10 @@ dependencies {
     implementation("io.coil-kt:coil-svg:2.7.0")
     implementation("com.google.zxing:core:3.5.3")
     implementation("io.livekit:livekit-android:2.5.0")
+    // Video conversion to lightweight MP4 before upload (chat + story).
+    implementation("androidx.media3:media3-transformer:1.4.1")
+    implementation("androidx.media3:media3-effect:1.4.1")
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
     implementation("androidx.camera:camera-camera2:1.3.4")
     implementation("androidx.camera:camera-lifecycle:1.3.4")
     implementation("androidx.camera:camera-view:1.3.4")

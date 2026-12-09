@@ -26,7 +26,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         val app = application as TabutApplication
-        app.handleDeepLink(intent?.dataString)
+        app.handleDeepLink(intent?.dataString ?: pushDeepLink(intent))
         // Keep the PiP parameters current: a live video call enters
         // picture-in-picture automatically when the user leaves the
         // app, so the camera and the call keep running.
@@ -45,7 +45,27 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         // Back in the app: offer a downloaded update again and
         // refresh a stale update check in the background.
-        (application as TabutApplication).updateManager.onForeground()
+        val app = application as TabutApplication
+        app.updateManager.onForeground()
+        // Returning to the app: reconnect at once instead of
+        // waiting out the socket backoff, and make sure the
+        // background connection service is running.
+        app.socket.reconnectNow()
+        if (app.authRepository.session.value != null) {
+            com.example.app.notify.ConnectionService.start(this)
+        }
+    }
+
+    /** A tapped FCM notification carries its routing in intent
+     * extras (chat_id / type), not in a tabut:// link. */
+    private fun pushDeepLink(intent: android.content.Intent?): String? {
+        val extras = intent?.extras ?: return null
+        val chatId = extras.getString("chat_id")?.takeIf { it.isNotBlank() }
+        return when {
+            extras.getString("type") == "call" -> "tabut://call"
+            chatId != null -> "tabut://chat/${android.net.Uri.encode(chatId)}"
+            else -> null
+        }
     }
 
     override fun onDestroy() {
@@ -56,7 +76,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        (application as TabutApplication).handleDeepLink(intent.dataString)
+        (application as TabutApplication).handleDeepLink(intent.dataString ?: pushDeepLink(intent))
     }
 
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {

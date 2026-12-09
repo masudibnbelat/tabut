@@ -360,38 +360,124 @@ class E2eeService(
         }
     }
 
-    suspend fun encryptGroup(members: List<String>, text: String, replyTo: String? = null, mediaKey: String? = null): String? {
+    /**
+     * Drops a peer's ratchet state so the next encrypt starts a
+     * fresh session. Used only as a recovery step when encrypting
+     * for that peer fails — a stale or damaged state must not
+     * block the chat forever.
+     */
+    fun resetPeerRatchet(peerUsername: String) {
+        val peer = peerUsername.lowercase()
+        states.remove(peer)
+        secure.edit().remove("e2ee_ratchet_v2_$peer").apply()
+    }
+
+    /** Encrypts for one peer, recovering once from a stale key
+     * or damaged ratchet state before giving up. */
+    private suspend fun encryptForWithRecovery(peer: String, plaintext: String): String? {
+        encryptFor(peer, plaintext)?.text?.let { return it }
+        peerPublicKey(peer, force = true)
+        encryptFor(peer, plaintext)?.text?.let { return it }
+        resetPeerRatchet(peer)
+        return encryptFor(peer, plaintext)?.text
+    }
+
+    /**
+     * Group encryption that names the member who blocks the send
+     * (second value) instead of failing silently, so the UI can
+     * say exactly whose key is not ready. Still fail-closed:
+     * one unencryptable member blocks the whole send.
+     */
+    suspend fun encryptGroupDetailed(members: List<String>, text: String, replyTo: String? = null, mediaKey: String? = null): Pair<String?, String?> {
         val entries = JSONObject()
         val expected = members.distinctBy { it.lowercase() }.map { it.lowercase() }.filter { it.isNotBlank() }
-        if (expected.isEmpty()) return null
+        if (expected.isEmpty()) return null to null
+        ensureOwnKey()
         for (member in expected) {
             val entry = JSONObject()
             // Fail closed: if any member cannot be encrypted for,
             // the whole send fails instead of silently leaving
             // that member (or everyone) with plaintext.
             if (text.isNotEmpty()) {
-                val cipher = encryptFor(member, text)?.text ?: return null
+                val cipher = encryptForWithRecovery(member, text) ?: return null to member
                 entry.put("t", cipher)
             }
-            if (!replyTo.isNullOrBlank()) encryptFor(member, replyTo)?.text?.let { entry.put("r", it) }
+            if (!replyTo.isNullOrBlank()) encryptForWithRecovery(member, replyTo)?.let { entry.put("r", it) }
             if (!mediaKey.isNullOrBlank()) {
-                val wrapped = encryptFor(member, mediaKey)?.text ?: return null
+                val wrapped = encryptForWithRecovery(member, mediaKey) ?: return null to member
                 entry.put("m", wrapped)
             }
             if (entry.length() > 0) entries.put(member, entry)
         }
-        if (entries.length() == 0) return null
-        return "e2eeg1." + b64url(entries.toString().toByteArray())
+        if (entries.length() == 0) return null to null
+        return ("e2eeg1." + b64url(entries.toString().toByteArray())) to null
+    }
+
+    suspend fun encryptGroup(members: List<String>, text: String, replyTo: String? = null, mediaKey: String? = null): String? =
+        encryptGroupDetailed(members, text, replyTo, mediaKey).first
+
+    /**
+     * Encrypts for myself only, with a key derived from my own
+     * identity key. Used so my own copies of broadcast content
+     * (my stories) stay readable on my phone without ever being
+     * readable by the server.
+     */
+    suspend fun encryptForSelf(plaintext: String): String? = runCatching {
+        ensureOwnKey()
+        val priv = ownPriv ?: return null
+        val key = hkdf(priv, null, "tabut-self-v1".toByteArray(), 32)
+        val box = aesGcmEncrypt(plaintext.toByteArray(Charsets.UTF_8), key)
+        "e2ees1." + b64url(box.nonce) + "." + b64url(box.ciphertext) + "." + b64url(box.tag)
+    }.getOrNull()
+
+    suspend fun decryptForSelf(wire: String): String? = runCatching {
+        ensureOwnKey()
+        val priv = ownPriv ?: return null
+        val parts = wire.removePrefix("e2ees1.").split(".")
+        if (parts.size != 3) return null
+        val key = hkdf(priv, null, "tabut-self-v1".toByteArray(), 32)
+        String(aesGcmDecrypt(b64urlDecode(parts[1]), b64urlDecode(parts[0]), b64urlDecode(parts[2]), key), Charsets.UTF_8)
+    }.getOrNull()
+
+    /**
+     * Group-style envelope that also carries an entry for the
+     * author, encrypted to the author's own key. Stories use
+     * this: every viewer in the audience gets an entry, and the
+     * author can still read their own story.
+     */
+    suspend fun encryptGroupWithSelf(members: List<String>, myUsername: String, text: String, mediaKey: String? = null): Pair<String?, String?> {
+        val (cipher, blockedBy) = encryptGroupDetailed(members, text, null, mediaKey)
+        if (cipher == null && members.isNotEmpty()) return null to blockedBy
+        val entries = if (cipher != null) {
+            JSONObject(String(b64urlDecode(cipher.removePrefix("e2eeg1.")), Charsets.UTF_8))
+        } else JSONObject()
+        val selfEntry = JSONObject()
+        if (text.isNotEmpty()) encryptForSelf(text)?.let { selfEntry.put("t", it) }
+        if (!mediaKey.isNullOrBlank()) encryptForSelf(mediaKey)?.let { selfEntry.put("m", it) }
+        if (selfEntry.length() > 0) entries.put(myUsername.lowercase(), selfEntry)
+        if (entries.length() == 0) return null to null
+        return ("e2eeg1." + b64url(entries.toString().toByteArray())) to null
     }
 
     suspend fun decryptGroup(myUsername: String, sender: String, wire: String): DecryptedGroupText {
         val map = JSONObject(String(b64urlDecode(wire.removePrefix("e2eeg1.")), Charsets.UTF_8))
         val entry = map.optJSONObject(myUsername.lowercase()) ?: throw IllegalArgumentException("e2ee group: no entry")
+        if (sender.equals(myUsername, true)) {
+            val text = entry.optString("t").takeIf { it.isNotEmpty() }?.let { decryptForSelf(it) }.orEmpty()
+            val media = entry.optString("m").takeIf { it.isNotEmpty() }?.let { decryptForSelf(it) }
+            return DecryptedGroupText(text, null, media)
+        }
         val text = entry.optString("t").takeIf { it.isNotEmpty() }?.let { decryptText(sender, it) }.orEmpty()
         val reply = entry.optString("r").takeIf { it.isNotEmpty() }?.let { runCatching { decryptText(sender, it) }.getOrNull() }
         val media = entry.optString("m").takeIf { it.isNotEmpty() }?.let { runCatching { decryptText(sender, it) }.getOrNull() }
         return DecryptedGroupText(text, reply, media)
     }
+
+    /** Small secure key-value access for photo keys (avatar and
+     * group photo materials live beside the ratchet state). */
+    fun putSecure(key: String, value: String) { secure.edit().putString(key, value).apply() }
+    fun getSecure(key: String): String? = secure.getString(key, null)
+    fun removeSecure(key: String) { secure.edit().remove(key).apply() }
 
     private suspend fun ratchetState(peer: String, staticKey: ByteArray, peerKeyB64: String, forSend: Boolean): RatchetState {
         states[peer]?.let { return it }
@@ -611,11 +697,34 @@ class E2eeService(
         return prefix + b64url(dhPub) + ".$counter." + b64url(box.nonce) + "." + b64url(box.ciphertext) + "." + b64url(box.tag)
     }
 
-    fun generateMediaKeyMaterial(): String {
+    /**
+     * The wrapped media material carries the file's name, voice
+     * length and waveform inside the encrypted key envelope, so
+     * none of that metadata travels readable either — the server
+     * only ever sees ciphertext bytes and a media kind.
+     */
+    fun generateMediaKeyMaterial(fileName: String = "", durationSec: Int = 0, waveform: List<Double> = emptyList()): String {
         val key = Base64.encodeToString(randomBytes(32), Base64.NO_WRAP)
         val nonce = Base64.encodeToString(randomBytes(12), Base64.NO_WRAP)
-        return b64url(JSONObject().put("k", key).put("n", nonce).toString().toByteArray())
+        val json = JSONObject().put("k", key).put("n", nonce)
+        if (fileName.isNotBlank()) json.put("f", fileName)
+        if (durationSec > 0) json.put("d", durationSec)
+        if (waveform.isNotEmpty()) json.put("w", waveform.joinToString("") { ((it.coerceIn(0.0, 1.0) * 9).toInt()).toString() })
+        return b64url(json.toString().toByteArray())
     }
+
+    data class MediaMaterialExtras(val fileName: String, val durationSec: Int, val waveform: List<Double>)
+
+    /** File metadata recovered from a decrypted media material.
+     * Older materials without the extra fields yield blanks. */
+    fun mediaMaterialExtras(material: String): MediaMaterialExtras = runCatching {
+        val j = JSONObject(String(b64urlDecode(material), Charsets.UTF_8))
+        MediaMaterialExtras(
+            fileName = j.optString("f"),
+            durationSec = j.optInt("d", 0),
+            waveform = j.optString("w").map { c -> (c.digitToIntOrNull() ?: 0) / 9.0 },
+        )
+    }.getOrDefault(MediaMaterialExtras("", 0, emptyList()))
 
     fun encryptMediaBytes(bytes: ByteArray, material: String): ByteArray {
         val parsed = parseMediaMaterial(material)

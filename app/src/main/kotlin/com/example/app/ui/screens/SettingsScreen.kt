@@ -44,6 +44,7 @@ import androidx.compose.material.icons.outlined.Face
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.Password
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.QrCode
@@ -131,6 +132,7 @@ fun SettingsScreen(
     themeStore: ThemeStore,
     callPrefsStore: com.example.app.data.local.CallPrefsStore,
     api: ApiClient,
+    repository: com.example.app.data.repository.ChatRepository,
     appLockStore: AppLockStore,
     authRepository: AuthRepository,
     updateManager: UpdateManager,
@@ -150,6 +152,7 @@ fun SettingsScreen(
     var editName by remember { mutableStateOf(false) }
 
     var logoutDialog by remember { mutableStateOf(false) }
+    var deleteConfirm by remember { mutableStateOf(false) }
     var deleteDialog by remember { mutableStateOf(false) }
     var recoveryOpen by remember { mutableStateOf(false) }
     var devicesOpen by remember { mutableStateOf(false) }
@@ -163,6 +166,31 @@ fun SettingsScreen(
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var wordsSet by remember { mutableStateOf<Boolean?>(null) }
+    // Background connection: Android's battery optimizer can
+    // kill Tabut in the background so nothing arrives. The row
+    // below opens the system exemption dialog; refresh its
+    // state whenever Settings comes back to the front.
+    var batteryOk by remember {
+        mutableStateOf(
+            runCatching {
+                (context.getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager)
+                    .isIgnoringBatteryOptimizations(context.packageName)
+            }.getOrDefault(false),
+        )
+    }
+    val settingsLifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(settingsLifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                batteryOk = runCatching {
+                    (context.getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager)
+                        .isIgnoringBatteryOptimizations(context.packageName)
+                }.getOrDefault(false)
+            }
+        }
+        settingsLifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { settingsLifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     var recoveryStatus by remember { mutableStateOf<RecoveryStatus?>(null) }
     var cancelRecoveryOpen by remember { mutableStateOf(false) }
     var localAvatar by remember { mutableStateOf<File?>(null) }
@@ -175,15 +203,12 @@ fun SettingsScreen(
         val file = avatarFile()
         if (file.exists() && BitmapFactory.decodeFile(file.absolutePath) != null) localAvatar = file
         else if (file.exists()) file.delete()
+        // My photo is stored encrypted on the server; fetch and
+        // decrypt it through the repository.
         runCatching {
-            val bytes = withContext(Dispatchers.IO) {
-                okhttp3.OkHttpClient().newCall(okhttp3.Request.Builder().url(api.avatarUrl(session.username)).build()).execute().use {
-                    if (!it.isSuccessful) error("No photo")
-                    it.body?.bytes()
-                }
-            }
-            if (bytes != null && BitmapFactory.decodeByteArray(bytes, 0, bytes.size) != null) {
-                file.writeBytes(bytes)
+            val bitmap = repository.loadAvatarBitmap(session.username)
+            if (bitmap != null) {
+                file.writeBytes(com.example.app.data.media.MediaConverter.bitmapToWebP(bitmap, quality = 85))
                 localAvatar = file
             }
         }
@@ -195,8 +220,9 @@ fun SettingsScreen(
             runCatching {
                 val scale = minOf(1f, 512f / maxOf(bitmap.width, bitmap.height))
                 val bmp = Bitmap.createScaledBitmap(bitmap, (bitmap.width * scale).toInt().coerceAtLeast(1), (bitmap.height * scale).toInt().coerceAtLeast(1), true)
-                val bytes = ByteArrayOutputStream().also { bmp.compress(Bitmap.CompressFormat.JPEG, 88, it) }.toByteArray()
-                api.uploadAvatar(session.token, bytes, "image/jpeg")
+                // Converted to WebP and uploaded encrypted; the
+                // key is shared with buddies over E2EE.
+                val bytes = repository.uploadMyAvatar(bmp)
                 avatarFile().writeBytes(bytes)
                 localAvatar = avatarFile()
             }.onSuccess {
@@ -285,7 +311,7 @@ fun SettingsScreen(
                 // already inside the QR code and invite link.
                 if (hasAvatar) TextButton({
                     scope.launch {
-                        runCatching { api.deleteAvatar(session.token) }.onSuccess {
+                        runCatching { repository.deleteMyAvatar() }.onSuccess {
                             localAvatar = null
                             avatarFile().delete()
                             Toast.makeText(context, "Profile photo removed", Toast.LENGTH_SHORT).show()
@@ -331,6 +357,33 @@ fun SettingsScreen(
                     TabutSwitch(showCallTimer) { scope.launch { callPrefsStore.setShowCallTimer(it) } }
                 },
             ) { scope.launch { callPrefsStore.setShowCallTimer(!showCallTimer) } }
+        }
+        item {
+            SettingRowCard(
+                Icons.Outlined.NotificationsActive, "Background connection",
+                if (batteryOk) "On — messages and calls arrive in the background"
+                else "Tap to allow — stops Android closing Tabut in the background",
+                trailing = {
+                    Text(
+                        if (batteryOk) "On" else "Off",
+                        color = if (batteryOk) com.example.app.ui.theme.AppColors.Success else MaterialTheme.colorScheme.error,
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.W700,
+                    )
+                },
+            ) {
+                if (!batteryOk) {
+                    val request = Intent(
+                        android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                        Uri.parse("package:${context.packageName}"),
+                    )
+                    val opened = runCatching { context.startActivity(request) }.isSuccess
+                    if (!opened) {
+                        runCatching {
+                            context.startActivity(Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                        }
+                    }
+                }
+            }
         }
         item { SectionLabelCaps("Devices") }
         item {
@@ -388,7 +441,7 @@ fun SettingsScreen(
             SettingRowCard(Icons.Outlined.ExitToApp, "Log out", "Sign out of Tabut on this phone", destructive = true, showChevron = false) { logoutDialog = true }
         }
         item {
-            SettingRowCard(Icons.Outlined.DeleteForever, "Delete account", "Permanently delete your account", destructive = true, showChevron = false) { deleteDialog = true }
+            SettingRowCard(Icons.Outlined.DeleteForever, "Delete account", "Permanently delete your account", destructive = true, showChevron = false) { deleteConfirm = true }
         }
     }
 
@@ -520,6 +573,19 @@ fun SettingsScreen(
     if (recoveryOpen) RecoveryWordsSheet(wordsSet == true, api, session.token, onDismiss = { recoveryOpen = false }, onSaved = {
         recoveryOpen = false; wordsSet = true; message = "Recovery words saved."
     })
+    if (deleteConfirm) TabutBottomSheet(onDismiss = { deleteConfirm = false }) {
+        SheetTitle("Delete account?")
+        Text("This is permanent and cannot be undone. Your account, stories and group memberships will be deleted from the server, and this phone's chats and local data will be wiped.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(18.dp))
+        Surface(
+            color = TabutColors.DeleteRed,
+            shape = RoundedCornerShape(AppDimens.RadiusPill),
+            modifier = Modifier.fillMaxWidth().clickableScale(0.97f) { deleteConfirm = false; deleteDialog = true },
+        ) {
+            Text("Delete account", color = Color.White, fontWeight = FontWeight.W700, modifier = Modifier.padding(vertical = 15.dp), textAlign = TextAlign.Center)
+        }
+        TextButton({ deleteConfirm = false }, modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 6.dp)) { Text("Cancel") }
+    }
     if (deleteDialog) DeleteAccountSheet(wordsSet, session.username, api, onSetWords = { deleteDialog = false; recoveryOpen = true }, onDismiss = { deleteDialog = false }, onDeleted = onAccountDeleted)
     if (cancelRecoveryOpen) TabutBottomSheet(onDismiss = { cancelRecoveryOpen = false }) {
         SheetTitle("Cancel password recovery?")

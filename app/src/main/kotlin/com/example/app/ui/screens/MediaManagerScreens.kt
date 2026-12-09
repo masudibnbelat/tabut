@@ -11,6 +11,8 @@ import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
 import android.widget.VideoView
+import com.example.app.data.local.GalleryPhoto
+import com.example.app.data.local.GalleryVideo
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
@@ -58,6 +60,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -122,12 +125,12 @@ private fun rememberMediaPermission(video: Boolean): Pair<Boolean, () -> Unit> {
 @Composable
 private fun ManagerHeader(title: String, onBack: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().statusBarsPadding().padding(start = 6.dp, end = 18.dp, top = 4.dp),
+        Modifier.fillMaxWidth().statusBarsPadding().height(56.dp).padding(start = 4.dp, end = 18.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         IconButton(
             onClick = onBack,
-            modifier = Modifier.size(46.dp).pressScale(remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, 0.9f),
+            modifier = Modifier.size(40.dp).pressScale(remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, 0.9f),
         ) {
             Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back", Modifier.size(AppDimens.IconLg.scaled()))
         }
@@ -157,42 +160,18 @@ private fun PermissionGate(video: Boolean, onAllow: () -> Unit) {
 // Photo manager: gallery grid -> editor
 // ---------------------------------------------------------------------------
 
-private data class GalleryPhoto(val uri: Uri, val name: String)
 
 @Composable
 fun PhotoManagerScreen(onBack: () -> Unit, onPick: (Uri) -> Unit) {
     val context = LocalContext.current
     val (granted, request) = rememberMediaPermission(video = false)
-    var photos by remember { mutableStateOf<List<GalleryPhoto>>(emptyList()) }
-    var loading by remember { mutableStateOf(true) }
+    // Pre-scanned cache: photos appear instantly on entry; a
+    // quiet background refresh keeps the list current.
+    val photos by com.example.app.data.local.DeviceMediaCache.photos.collectAsState()
+    val scanning by com.example.app.data.local.DeviceMediaCache.scanningPhotos.collectAsState()
+    val loading = scanning && photos.isEmpty()
     LaunchedEffect(granted) {
-        if (granted) {
-            loading = true
-            photos = withContext(Dispatchers.IO) {
-                val out = mutableListOf<GalleryPhoto>()
-                val collection = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-                runCatching {
-                    context.contentResolver.query(
-                        collection,
-                        arrayOf(MediaStore.Images.Media._ID, MediaStore.Images.Media.DISPLAY_NAME),
-                        null,
-                        null,
-                        "${MediaStore.Images.Media.DATE_ADDED} DESC",
-                    )?.use { cursor ->
-                        val idCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
-                        val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DISPLAY_NAME)
-                        while (cursor.moveToNext()) {
-                            out += GalleryPhoto(
-                                ContentUris.withAppendedId(collection, cursor.getLong(idCol)),
-                                cursor.getString(nameCol) ?: "photo.jpg",
-                            )
-                        }
-                    }
-                }
-                out
-            }
-            loading = false
-        }
+        if (granted) com.example.app.data.local.DeviceMediaCache.warmUp(context)
     }
 
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -283,19 +262,19 @@ fun PhotoEditorScreen(uri: Uri, onBack: () -> Unit, onSend: (ByteArray, String) 
     Surface(Modifier.fillMaxSize(), color = Color.Black) {
         Column(Modifier.fillMaxSize()) {
             Row(
-                Modifier.fillMaxWidth().statusBarsPadding().padding(start = 6.dp, end = 10.dp, top = 4.dp),
+                Modifier.fillMaxWidth().statusBarsPadding().height(56.dp).padding(start = 4.dp, end = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IconButton(
                     onClick = onBack,
-                    modifier = Modifier.size(46.dp).pressScale(remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, 0.9f),
+                    modifier = Modifier.size(40.dp).pressScale(remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, 0.9f),
                 ) {
                     Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back", Modifier.size(AppDimens.IconLg.scaled()), tint = Color.White)
                 }
                 Text("Edit photo", fontSize = AppDimens.TextTitle.scaled(), fontWeight = FontWeight.W700, color = Color.White, modifier = Modifier.weight(1f))
                 IconButton(
                     onClick = { rotation = (rotation + 90) % 360 },
-                    modifier = Modifier.size(46.dp).pressScale(remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, 0.9f),
+                    modifier = Modifier.size(40.dp).pressScale(remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, 0.9f),
                 ) {
                     Icon(Icons.Outlined.RotateRight, "Rotate", Modifier.size(AppDimens.IconLg.scaled()), tint = Color.White)
                 }
@@ -540,46 +519,18 @@ private fun renderEditedPhoto(
 // Video manager: gallery grid -> preview -> send
 // ---------------------------------------------------------------------------
 
-private data class GalleryVideo(val uri: Uri, val name: String, val durationMs: Long)
 
 @Composable
 fun VideoManagerScreen(onBack: () -> Unit, onSend: (Uri) -> Unit) {
     val context = LocalContext.current
     val (granted, request) = rememberMediaPermission(video = true)
-    var videos by remember { mutableStateOf<List<GalleryVideo>>(emptyList()) }
-    var loading by remember { mutableStateOf(true) }
+    val videos by com.example.app.data.local.DeviceMediaCache.videos.collectAsState()
+    val scanning by com.example.app.data.local.DeviceMediaCache.scanningVideos.collectAsState()
+    val loading = scanning && videos.isEmpty()
     var preview by remember { mutableStateOf<GalleryVideo?>(null) }
 
     LaunchedEffect(granted) {
-        if (granted) {
-            loading = true
-            videos = withContext(Dispatchers.IO) {
-                val out = mutableListOf<GalleryVideo>()
-                val collection = MediaStore.Video.Media.EXTERNAL_CONTENT_URI
-                runCatching {
-                    context.contentResolver.query(
-                        collection,
-                        arrayOf(MediaStore.Video.Media._ID, MediaStore.Video.Media.DISPLAY_NAME, MediaStore.Video.Media.DURATION),
-                        null,
-                        null,
-                        "${MediaStore.Video.Media.DATE_ADDED} DESC",
-                    )?.use { cursor ->
-                        val idCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media._ID)
-                        val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DISPLAY_NAME)
-                        val durCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DURATION)
-                        while (cursor.moveToNext()) {
-                            out += GalleryVideo(
-                                ContentUris.withAppendedId(collection, cursor.getLong(idCol)),
-                                cursor.getString(nameCol) ?: "video.mp4",
-                                cursor.getLong(durCol),
-                            )
-                        }
-                    }
-                }
-                out
-            }
-            loading = false
-        }
+        if (granted) com.example.app.data.local.DeviceMediaCache.warmUp(context)
     }
 
     preview?.let { video ->
@@ -660,12 +611,12 @@ private fun VideoPreviewScreen(video: GalleryVideo, onBack: () -> Unit, onSend: 
     Surface(Modifier.fillMaxSize(), color = Color.Black) {
         Column(Modifier.fillMaxSize()) {
             Row(
-                Modifier.fillMaxWidth().statusBarsPadding().padding(start = 6.dp, end = 18.dp, top = 4.dp),
+                Modifier.fillMaxWidth().statusBarsPadding().height(56.dp).padding(start = 4.dp, end = 18.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IconButton(
                     onClick = onBack,
-                    modifier = Modifier.size(46.dp).pressScale(remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, 0.9f),
+                    modifier = Modifier.size(40.dp).pressScale(remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, 0.9f),
                 ) {
                     Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back", Modifier.size(AppDimens.IconLg.scaled()), tint = Color.White)
                 }

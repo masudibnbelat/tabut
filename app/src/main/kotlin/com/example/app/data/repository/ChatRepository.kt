@@ -42,6 +42,12 @@ class ChatRepository(
     private val dao = database.chatDao()
     private val localStore = com.example.app.data.local.ChatLocalStore(appContext)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    /** Outbox ids already handed to the socket and waiting for
+     * the server ack. Without this every flush re-sent the same
+     * message; cleared on disconnect so unacked rows retry.
+     * Declared before init so the event collector can use it. */
+    private val sentOutboxIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
     private val _owner = MutableStateFlow("")
     val owner: StateFlow<String> = _owner.asStateFlow()
 
@@ -60,16 +66,56 @@ class ChatRepository(
     private val _warnings = MutableSharedFlowExtra<String>()
     val warnings get() = _warnings.flow
     private val settingsPrefs = appContext.getSharedPreferences("tabut_chat_settings", android.content.Context.MODE_PRIVATE)
+
+    /** Bumped whenever an avatar or group-photo key arrives or
+     * changes, so photo composables reload and decrypt afresh. */
+    private val _photoKeyVersion = MutableStateFlow(0)
+    val photoKeyVersion: StateFlow<Int> = _photoKeyVersion.asStateFlow()
+    private val avatarKeyRequested = mutableSetOf<String>()
+    private val groupPhotoKeyRequested = mutableSetOf<String>()
+    private val photoBitmapCache = java.util.concurrent.ConcurrentHashMap<String, android.graphics.Bitmap>()
+    private val photoBitmapFetchedAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    /** Decode off the main thread, downsampled: avatars show
+     * at a few dozen dp, so a full-size bitmap only wastes
+     * memory and frame time. */
+    private suspend fun decodeSampledBitmap(bytes: ByteArray, maxDim: Int = 256): android.graphics.Bitmap? =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            runCatching {
+                val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                var sample = 1
+                while (bounds.outWidth / (sample * 2) >= maxDim && bounds.outHeight / (sample * 2) >= maxDim) sample *= 2
+                val options = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+                android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+            }.getOrNull()
+        }
+
+    private fun cachedPhoto(key: String): android.graphics.Bitmap? {
+        val bitmap = photoBitmapCache[key] ?: return null
+        val fetchedAt = photoBitmapFetchedAt[key] ?: 0L
+        // Photos change rarely; a 15-minute TTL keeps a changed
+        // photo from being stale for the whole session.
+        return if (System.currentTimeMillis() - fetchedAt < 15 * 60 * 1000L) bitmap else null
+    }
+
+    private fun cachePhoto(key: String, bitmap: android.graphics.Bitmap) {
+        photoBitmapCache[key] = bitmap
+        photoBitmapFetchedAt[key] = System.currentTimeMillis()
+    }
+
     private val _disappearing = MutableStateFlow(loadDisappearingTimers())
     val disappearing: StateFlow<Map<String, Int>> = _disappearing.asStateFlow()
 
     init {
         scope.launch {
             socket.events.collect { event ->
+              runCatching {
                 when (event) {
                     SocketEvent.Connected -> flushOutbox()
                     is SocketEvent.Incoming -> receive(event.message)
                     is SocketEvent.Ack -> {
+                        sentOutboxIds.remove(event.id)
                         dao.removeOutbox(event.id)
                         updateMessage(event.id, DeliveryStatus.SENT)
                     }
@@ -93,8 +139,10 @@ class ChatRepository(
                     }
                     is SocketEvent.Warning -> _warnings.tryEmit(event.message)
                     is SocketEvent.PeerOffline -> peerOfflineFlow.tryEmit(event.to)
+                    SocketEvent.Disconnected -> sentOutboxIds.clear()
                     else -> Unit
                 }
+              }
             }
         }
     }
@@ -105,7 +153,7 @@ class ChatRepository(
 
     fun pinned(chatId: String): List<ChatMessage> = localStore.pinned(chatId)
     fun togglePin(chatId: String, message: ChatMessage): Boolean = localStore.togglePin(chatId, message)
-    suspend fun allMessages(): List<ChatMessage> = dao.observeContacts(_owner.value).first().flatMap { contact -> dao.observeMessages(_owner.value, contact.chatId).first().map { MessageCodec.decode(it.json) } }
+    suspend fun allMessages(): List<ChatMessage> = dao.observeContacts(_owner.value).first().flatMap { contact -> dao.observeMessages(_owner.value, contact.chatId).first().mapNotNull { MessageCodec.decodeOrNull(it.json) } }
 
     fun contacts(): Flow<List<Contact>> {
         val current = _owner.value
@@ -114,7 +162,15 @@ class ChatRepository(
 
     fun messages(chatId: String): Flow<List<ChatMessage>> {
         val current = _owner.value
-        return dao.observeMessages(current, chatId).map { rows -> rows.map { MessageCodec.decode(it.json) } }
+        return dao.observeMessages(current, chatId)
+            .map { rows -> rows.mapNotNull { MessageCodec.decodeOrNull(it.json) } }
+    }
+
+    /** One chat's contact only — the chat screen used to collect
+     * every contact just to watch this one row. */
+    fun contactFlow(chatId: String): Flow<Contact?> {
+        val current = _owner.value
+        return dao.observeContact(current, chatId).map { it?.toContact() }
     }
 
     suspend fun contact(chatId: String): Contact? =
@@ -228,9 +284,7 @@ class ChatRepository(
             lastTime = local.timestamp,
         )
         putContact(contact)
-        if (socket.send(outgoing)) {
-            if (socket.connected.value) flushOutbox()
-        }
+        flushOutbox()
         return local
     }
 
@@ -247,24 +301,64 @@ class ChatRepository(
     ): ChatMessage {
         val token = currentTokenOrThrow()
         val id = UUID.randomUUID().toString()
-        val material = e2ee.generateMediaKeyMaterial()
+        // Convert before anything else: photos and drawings
+        // become WebP, videos become lightweight MP4. The
+        // converted bytes are what get encrypted and uploaded.
+        var effBytes = bytes
+        var effName = fileName
+        when (kind) {
+            MessageKind.IMAGE, MessageKind.DRAWING -> {
+                if (!com.example.app.data.media.MediaConverter.isGif(bytes)) {
+                    effBytes = com.example.app.data.media.MediaConverter.imageToWebP(bytes)
+                    if (com.example.app.data.media.MediaConverter.isWebP(effBytes)) {
+                        effName = fileName.substringBeforeLast('.', fileName) + ".webp"
+                    }
+                }
+            }
+            MessageKind.VIDEO -> {
+                val converted = com.example.app.data.media.MediaConverter.videoToMp4(appContext, bytes)
+                if (converted != null) {
+                    effBytes = converted
+                    effName = fileName.substringBeforeLast('.', fileName) + ".mp4"
+                } else if (!com.example.app.data.media.MediaConverter.isMp4(bytes)) {
+                    _warnings.tryEmit("This video could not be converted to MP4, so it was not sent.")
+                    val dir = java.io.File(appContext.cacheDir, "media").apply { mkdirs() }
+                    val localFile = java.io.File(dir, "$id.${fileName.substringAfterLast('.', "bin").take(8)}")
+                    localFile.writeBytes(bytes)
+                    val blocked = ChatMessage(
+                        id = id, chatId = chatId, text = "", mine = true, kind = kind,
+                        status = DeliveryStatus.PENDING, mediaKind = kind.wire, fileName = effName,
+                        mediaPath = localFile.absolutePath, encrypted = false, localOnly = true,
+                        durationSec = durationSec, waveform = waveform,
+                    )
+                    putMessage(blocked)
+                    touchContact(to, chatId, blocked.preview)
+                    return blocked
+                }
+            }
+            else -> Unit
+        }
+        // File name, voice length and waveform ride inside the
+        // wrapped key material — they are never sent readable.
+        val material = e2ee.generateMediaKeyMaterial(effName, durationSec, waveform)
         val groupContact = if (chatId.startsWith("group-")) dao.contact(_owner.value, chatId)?.toContact() else null
+        val groupMembers = groupContact?.let { freshGroupMembers(chatId.removePrefix("group-"), it) }.orEmpty()
         if (groupContact != null) {
-            groupContact.members.forEach { e2ee.warmPeerKey(it) }
+            groupMembers.forEach { e2ee.warmPeerKey(it) }
         } else {
             e2ee.warmPeerKey(to)
         }
         val wrappedKey = if (groupContact != null) null else encryptTextWithRetry(to, material)
-        val groupCipher = groupContact?.let {
-            e2ee.encryptGroup(it.members.filter { member -> !member.equals(_owner.value, true) }, "", null, material)
-        }
+        val (groupCipher, groupBlockedBy) = if (groupContact != null) {
+            e2ee.encryptGroupDetailed(groupMembers, "", null, material)
+        } else null to null
         val encrypted = wrappedKey != null || groupCipher != null
         if (!encrypted) {
             // Fail closed: media is never uploaded readable.
             val dir = java.io.File(appContext.cacheDir, "media").apply { mkdirs() }
-            val extension = fileName.substringAfterLast('.', "bin").take(8)
+            val extension = effName.substringAfterLast('.', "bin").take(8)
             val localFile = java.io.File(dir, "$id.$extension")
-            localFile.writeBytes(bytes)
+            localFile.writeBytes(effBytes)
             val blocked = ChatMessage(
                 id = id,
                 chatId = chatId,
@@ -273,7 +367,7 @@ class ChatRepository(
                 kind = kind,
                 status = DeliveryStatus.PENDING,
                 mediaKind = kind.wire,
-                fileName = fileName,
+                fileName = effName,
                 mediaPath = localFile.absolutePath,
                 encrypted = false,
                 localOnly = true,
@@ -286,21 +380,24 @@ class ChatRepository(
             } else {
                 touchContact(to, chatId, blocked.preview)
             }
-            _warnings.tryEmit("This file could not be encrypted, so it was not sent. Check your connection and try again.")
+            _warnings.tryEmit(
+                if (groupBlockedBy != null) "Could not encrypt for @$groupBlockedBy — ask them to open Tabut once, then try again. File not sent."
+                else "This file could not be encrypted, so it was not sent. Check your connection and try again.",
+            )
             return blocked
         }
         // The key is wrapped for the peer, so the uploaded bytes
         // are always ciphertext.
-        val uploadBytes = e2ee.encryptMediaBytes(bytes, material)
+        val uploadBytes = e2ee.encryptMediaBytes(effBytes, material)
         // The server currently accepts only image|video; the true kind travels in the envelope.
         val uploadKind = if (kind == MessageKind.IMAGE) "image" else "video"
         val mediaId = api.uploadMedia(token, uploadKind, uploadBytes) { sent, total ->
             onProgress(if (total <= 0) 0 else sent * 100 / total)
         }
         val dir = java.io.File(appContext.cacheDir, "media").apply { mkdirs() }
-        val extension = fileName.substringAfterLast('.', "bin").take(8)
+        val extension = effName.substringAfterLast('.', "bin").take(8)
         val localFile = java.io.File(dir, "$id.$extension")
-        localFile.writeBytes(bytes)
+        localFile.writeBytes(effBytes)
         if (groupContact != null) {
             val local = ChatMessage(
                 id = id,
@@ -311,7 +408,7 @@ class ChatRepository(
                 status = DeliveryStatus.SENT,
                 mediaId = mediaId,
                 mediaKind = kind.wire,
-                fileName = fileName,
+                fileName = effName,
                 mediaPath = localFile.absolutePath,
                 mediaKey = material.takeIf { groupCipher != null },
                 encrypted = groupCipher != null,
@@ -326,9 +423,6 @@ class ChatRepository(
                     text = groupCipher ?: "",
                     mediaKind = kind.wire,
                     mediaId = mediaId,
-                    fileName = fileName,
-                    durationSec = durationSec,
-                    waveform = waveform.joinToString("") { ((it.coerceIn(0.0, 1.0) * 9).toInt()).toString() },
                 )
             }.isSuccess
             val displayed = if (sent) local else local.copy(localOnly = true)
@@ -346,10 +440,7 @@ class ChatRepository(
             kind = kind,
             mediaId = mediaId,
             mediaKind = kind.wire,
-            fileName = fileName,
             mediaKeyWire = wrappedKey?.text,
-            durationSec = durationSec,
-            waveform = waveform,
         )
         val local = ChatMessage(
             id = outgoing.id,
@@ -359,7 +450,7 @@ class ChatRepository(
             kind = kind,
             mediaId = mediaId,
             mediaKind = kind.wire,
-            fileName = fileName,
+            fileName = effName,
             mediaPath = localFile.absolutePath,
             mediaKey = material.takeIf { wrappedKey != null },
             encrypted = wrappedKey != null,
@@ -369,8 +460,7 @@ class ChatRepository(
         putMessage(local)
         dao.enqueue(OutboxEntity(outgoing.id, _owner.value, MessageCodec.encodeOutgoing(outgoing), System.currentTimeMillis()))
         touchContact(to, chatId, local.preview)
-        socket.send(outgoing)
-        if (socket.connected.value) flushOutbox()
+        flushOutbox()
         return local
     }
 
@@ -446,14 +536,179 @@ class ChatRepository(
 
     suspend fun uploadGroupPhoto(groupId: String, bytes: ByteArray): GroupDetails {
         val token = currentTokenOrThrow()
-        api.uploadGroupPhoto(token, groupId, bytes, "image/jpeg")
+        // WebP first, then encrypted (TPE1): the server stores
+        // only ciphertext; members get the key over the
+        // group-encrypted control channel.
+        // The server caps photos at 512 KB; step down until the
+        // WebP (plus tiny TPE1 overhead) fits under it.
+        var webp = com.example.app.data.media.MediaConverter.imageToWebP(bytes, maxDim = 1024, quality = 85)
+        if (webp.size > 480_000) webp = com.example.app.data.media.MediaConverter.imageToWebP(bytes, maxDim = 768, quality = 70)
+        if (webp.size > 480_000) webp = com.example.app.data.media.MediaConverter.imageToWebP(bytes, maxDim = 512, quality = 55)
+        val material = e2ee.generateMediaKeyMaterial()
+        val cipher = "TPE1".toByteArray(Charsets.US_ASCII) + e2ee.encryptMediaBytes(webp, material)
+        api.uploadGroupPhoto(token, groupId, cipher, "application/octet-stream")
+        val version = System.currentTimeMillis()
+        storePhotoKey("group_photo_key_$groupId", material, version)
+        photoBitmapCache.remove("group-$groupId")
+        _photoKeyVersion.value++
+        sendGroupControl(
+            groupId,
+            JSONObject().put("tabut_control", "group_photo_key").put("material", material).put("version", version),
+        )
         return groupDetails(groupId)
     }
 
     suspend fun deleteGroupPhoto(groupId: String): GroupDetails {
         val token = currentTokenOrThrow()
         api.deleteGroupPhoto(token, groupId)
+        e2ee.removeSecure("group_photo_key_$groupId")
+        photoBitmapCache.remove("group-$groupId")
+        _photoKeyVersion.value++
         return groupDetails(groupId)
+    }
+
+    // ---- Encrypted photos (profile + group) --------------------
+    // Photos are converted to WebP, encrypted with a fresh key
+    // and uploaded as TPE1 ciphertext. Keys travel only over
+    // the existing end-to-end encrypted control channels, so
+    // the server never sees a readable photo or key.
+
+    private fun storePhotoKey(secureKey: String, material: String, version: Long) {
+        val existing = e2ee.getSecure(secureKey)?.let { runCatching { JSONObject(it) }.getOrNull() }
+        if (existing != null && existing.optLong("version", 0L) > version) return
+        e2ee.putSecure(secureKey, JSONObject().put("material", material).put("version", version).toString())
+    }
+
+    private fun photoKey(secureKey: String): Pair<String, Long>? {
+        val raw = e2ee.getSecure(secureKey) ?: return null
+        val json = runCatching { JSONObject(raw) }.getOrNull() ?: return null
+        val material = json.optString("material").takeIf { it.isNotBlank() } ?: return null
+        return material to json.optLong("version", 0L)
+    }
+
+    /** Uploads my profile photo encrypted and shares its key
+     * with every buddy. Returns the WebP bytes for local use. */
+    suspend fun uploadMyAvatar(bitmap: android.graphics.Bitmap): ByteArray {
+        val token = currentTokenOrThrow()
+        var webp = com.example.app.data.media.MediaConverter.bitmapToWebP(bitmap, quality = 85)
+        if (webp.size > 480_000) webp = com.example.app.data.media.MediaConverter.bitmapToWebP(bitmap, quality = 65)
+        if (webp.size > 480_000) webp = com.example.app.data.media.MediaConverter.bitmapToWebP(bitmap, quality = 45)
+        val material = e2ee.generateMediaKeyMaterial()
+        val cipher = "TPE1".toByteArray(Charsets.US_ASCII) + e2ee.encryptMediaBytes(webp, material)
+        api.uploadAvatar(token, cipher, "application/octet-stream")
+        val version = System.currentTimeMillis()
+        storePhotoKey("my_avatar_key", material, version)
+        photoBitmapCache.remove("avatar-${_owner.value.lowercase()}")
+        _photoKeyVersion.value++
+        val buddies = contacts().first()
+            .filter { it.kind == "chat" && it.username.isNotBlank() }
+        buddies.forEach { sendAvatarKeyTo(it.username) }
+        return webp
+    }
+
+    suspend fun deleteMyAvatar() {
+        val token = currentTokenOrThrow()
+        api.deleteAvatar(token)
+        e2ee.removeSecure("my_avatar_key")
+        photoBitmapCache.remove("avatar-${_owner.value.lowercase()}")
+        _photoKeyVersion.value++
+    }
+
+    private suspend fun sendAvatarKeyTo(username: String) {
+        val key = photoKey("my_avatar_key") ?: return
+        val payload = JSONObject()
+            .put("tabut_control", "avatar_key")
+            .put("material", key.first)
+            .put("version", key.second)
+        sendControl(username.lowercase(), MessageKind.REACT, payload.toString(), encrypt = true)
+    }
+
+    private suspend fun requestAvatarKey(username: String) {
+        val user = username.lowercase()
+        if (user.isBlank() || user == _owner.value.lowercase()) return
+        synchronized(avatarKeyRequested) {
+            if (!avatarKeyRequested.add(user)) return
+        }
+        val payload = JSONObject().put("tabut_control", "avatar_key_request")
+        sendControl(user, MessageKind.REACT, payload.toString(), encrypt = true)
+    }
+
+    private suspend fun requestGroupPhotoKey(groupId: String) {
+        synchronized(groupPhotoKeyRequested) {
+            if (!groupPhotoKeyRequested.add(groupId)) return
+        }
+        sendGroupControl(groupId, JSONObject().put("tabut_control", "group_photo_key_request"))
+    }
+
+    /** Decrypted avatar bitmap for [username], or null when
+     * there is no photo or its key has not arrived yet. */
+    suspend fun loadAvatarBitmap(username: String): android.graphics.Bitmap? {
+        val user = username.lowercase()
+        if (user.isBlank()) return null
+        cachedPhoto("avatar-$user")?.let { return it }
+        val token = activeToken ?: return null
+        val bytes = runCatching { api.authenticatedBytes(token, "/users/${android.net.Uri.encode(user)}/avatar") }.getOrNull() ?: return null
+        val plain = decryptPhotoBytes(bytes, "avatar_key_$user", mine = user == _owner.value.lowercase())
+        if (plain == null) {
+            if (isTpe1(bytes)) requestAvatarKey(user)
+            return null
+        }
+        val bitmap = decodeSampledBitmap(plain) ?: return null
+        cachePhoto("avatar-$user", bitmap)
+        return bitmap
+    }
+
+    /** Decrypted group photo bitmap, or null when absent or
+     * its key has not arrived yet. */
+    suspend fun loadGroupPhotoBitmap(groupId: String): android.graphics.Bitmap? {
+        if (groupId.isBlank()) return null
+        cachedPhoto("group-$groupId")?.let { return it }
+        val token = activeToken ?: return null
+        val bytes = runCatching { api.authenticatedBytes(token, "/groups/${android.net.Uri.encode(groupId)}/photo") }.getOrNull() ?: return null
+        val plain = decryptPhotoBytes(bytes, "group_photo_key_$groupId", mine = false)
+        if (plain == null) {
+            if (isTpe1(bytes)) requestGroupPhotoKey(groupId)
+            return null
+        }
+        val bitmap = decodeSampledBitmap(plain) ?: return null
+        cachePhoto("group-$groupId", bitmap)
+        return bitmap
+    }
+
+    private fun isTpe1(bytes: ByteArray): Boolean =
+        bytes.size >= 4 && bytes[0] == 'T'.code.toByte() && bytes[1] == 'P'.code.toByte() &&
+            bytes[2] == 'E'.code.toByte() && bytes[3] == '1'.code.toByte()
+
+    private fun decryptPhotoBytes(bytes: ByteArray, secureKey: String, mine: Boolean): ByteArray? {
+        if (!isTpe1(bytes)) return bytes
+        val key = photoKey(if (mine) "my_avatar_key" else secureKey) ?: return null
+        return runCatching { e2ee.decryptMediaBytes(bytes.copyOfRange(4, bytes.size), key.first) }.getOrNull()
+    }
+
+    // ---- Story encryption --------------------------------------
+
+    /** Fresh story media key material (also carries no
+     * metadata: story media has no file name to hide). */
+    fun newStoryMaterial(): String = e2ee.generateMediaKeyMaterial()
+
+    fun encryptStoryMedia(bytes: ByteArray, material: String): ByteArray = e2ee.encryptMediaBytes(bytes, material)
+
+    fun decryptStoryMedia(bytes: ByteArray, material: String): ByteArray? =
+        runCatching { e2ee.decryptMediaBytes(bytes, material) }.getOrNull()
+
+    /** Envelope for a story: every audience member plus my own
+     * entry, so the server only stores ciphertext. */
+    suspend fun encryptStoryEnvelope(audience: List<String>, text: String, mediaMaterial: String?): Pair<String?, String?> {
+        val members = audience.map { it.lowercase() }.filter { it.isNotBlank() && it != _owner.value.lowercase() }.distinct()
+        members.forEach { e2ee.warmPeerKey(it) }
+        return e2ee.encryptGroupWithSelf(members, _owner.value, text, mediaMaterial)
+    }
+
+    /** Decrypted story text + media material for a story by
+     * [author]; null when I have no entry or it fails. */
+    suspend fun decryptStoryEnvelope(author: String, envelope: String): com.example.app.data.remote.DecryptedGroupText? {
+        if (!envelope.startsWith("e2eeg1.")) return null
+        return runCatching { e2ee.decryptGroup(_owner.value, author, envelope) }.getOrNull()
     }
 
     private fun parseGroupDetails(json: JSONObject): GroupDetails {
@@ -514,12 +769,32 @@ class ChatRepository(
         dao.putContact(entity)
     }
 
+    /**
+     * The group's current members, refreshed from the server so
+     * encryption targets the real member list — a stale local
+     * list (someone added or removed elsewhere) must not block
+     * or misdirect group encryption. Falls back to the local
+     * list when the refresh fails.
+     */
+    private suspend fun freshGroupMembers(groupId: String, existing: Contact?): List<String> {
+        val owner = _owner.value
+        val refreshed = runCatching {
+            val token = activeToken ?: return@runCatching null
+            val json = api.getGroup(token, groupId)
+            upsertGroup(owner, groupId, json)
+            dao.contact(owner, "group-$groupId")?.toContact()?.members
+        }.getOrNull()
+        return (refreshed ?: existing?.members.orEmpty())
+            .filter { it.isNotBlank() && !it.equals(owner, true) }
+            .distinctBy { it.lowercase() }
+    }
+
     private suspend fun sendGroupText(groupId: String, existing: Contact?, text: String, reply: ChatMessage?, sticker: Boolean = false): ChatMessage {
         val token = currentTokenOrThrow()
         val owner = _owner.value
-        val members = existing?.members.orEmpty().filter { it.lowercase() != owner.lowercase() }
+        val members = freshGroupMembers(groupId, existing)
         members.forEach { e2ee.warmPeerKey(it) }
-        val cipher = e2ee.encryptGroup(members, text, reply?.text)
+        val (cipher, blockedBy) = e2ee.encryptGroupDetailed(members, text, reply?.text)
         if (cipher == null) {
             val blocked = ChatMessage(
                 id = "g${System.currentTimeMillis()}",
@@ -541,7 +816,10 @@ class ChatRepository(
             val contact = existing?.copy(lastMessage = text, lastTime = blocked.timestamp)
                 ?: Contact(owner, "group-$groupId", groupId, "Group", "group", text, blocked.timestamp)
             putContact(contact)
-            _warnings.tryEmit("This message could not be encrypted for every group member, so it was not sent.")
+            _warnings.tryEmit(
+                if (blockedBy != null) "Could not encrypt for @$blockedBy — ask them to open Tabut once, then try again. Message not sent."
+                else "This message could not be encrypted for every group member, so it was not sent.",
+            )
             return blocked
         }
         val now = System.currentTimeMillis()
@@ -606,6 +884,32 @@ class ChatRepository(
         syncContactPreview(chatId)
     }
 
+    /**
+     * Sends a group control payload (reaction, edit, delete) as a
+     * group-encrypted envelope. The payload JSON itself is inside
+     * the group cipher, so reactions and edits are end-to-end
+     * encrypted in groups exactly like message text. If any
+     * member cannot be encrypted for, nothing is sent.
+     */
+    private suspend fun sendGroupControl(groupId: String, payload: JSONObject) {
+        val token = activeToken ?: return
+        val existing = dao.contact(_owner.value, "group-$groupId")?.toContact()
+        val members = freshGroupMembers(groupId, existing)
+        members.forEach { e2ee.warmPeerKey(it) }
+        val (cipher, blockedBy) = e2ee.encryptGroupDetailed(members, payload.toString())
+        if (cipher == null) {
+            _warnings.tryEmit(
+                if (blockedBy != null) "Could not encrypt for @$blockedBy — the change was not sent."
+                else "Could not encrypt — the change was not sent.",
+            )
+            return
+        }
+        val sent = runCatching {
+            api.sendGroupMessage(token = token, groupId = groupId, text = cipher, mediaKind = "control")
+        }.isSuccess
+        if (!sent) _warnings.tryEmit("Could not send — saved on this phone only.")
+    }
+
     suspend fun react(to: String, chatId: String, targetId: String, emoji: String) {
         val owner = _owner.value
         val row = dao.message(owner, targetId) ?: return
@@ -614,7 +918,10 @@ class ChatRepository(
         reactions.remove("me")
         if (reactions[owner] == emoji) reactions.remove(owner) else reactions[owner] = emoji
         putMessage(message.copy(reactions = reactions))
-        if (chatId == "live-$to") {
+        if (chatId.startsWith("group-")) {
+            val payload = JSONObject().put("tabut_control", "react").put("id", targetId).put("emoji", reactions[owner] ?: "")
+            sendGroupControl(chatId.removePrefix("group-"), payload)
+        } else if (chatId == "live-$to") {
             val payload = JSONObject().put("id", targetId).put("emoji", reactions[owner] ?: "")
             sendControl(to, MessageKind.REACT, payload.toString(), encrypt = true)
         }
@@ -628,7 +935,10 @@ class ChatRepository(
         val message = MessageCodec.decode(row.json)
         if (!message.mine || message.kind != MessageKind.TEXT || message.deletedBy != null) return
         putMessage(message.copy(text = text, edited = true))
-        if (chatId == "live-$to") {
+        if (chatId.startsWith("group-")) {
+            val payload = JSONObject().put("tabut_control", "edit").put("id", targetId).put("text", text)
+            sendGroupControl(chatId.removePrefix("group-"), payload)
+        } else if (chatId == "live-$to") {
             val payload = JSONObject().put("id", targetId).put("text", text)
             sendControl(to, MessageKind.EDIT, payload.toString(), encrypt = true)
         }
@@ -641,7 +951,10 @@ class ChatRepository(
         val message = MessageCodec.decode(row.json)
         if (!message.mine) return
         putMessage(message.copy(text = "You deleted this message", deletedBy = owner, reactions = emptyMap()))
-        if (chatId == "live-$to") {
+        if (chatId.startsWith("group-")) {
+            val payload = JSONObject().put("tabut_control", "delete").put("id", targetId)
+            sendGroupControl(chatId.removePrefix("group-"), payload)
+        } else if (chatId == "live-$to") {
             val payload = JSONObject().put("id", targetId)
             sendControl(to, MessageKind.DELETE, payload.toString(), encrypt = true)
         }
@@ -688,8 +1001,16 @@ class ChatRepository(
         val owner = _owner.value
         if (owner.isBlank()) return
         for (row in dao.outbox(owner)) {
-            val message = MessageCodec.decodeOutgoing(row.json)
+            if (row.id in sentOutboxIds) continue
+            val message = MessageCodec.decodeOutgoingOrNull(row.json)
+            if (message == null) {
+                // A row written by a broken build can never be
+                // sent; drop it instead of failing every flush.
+                dao.removeOutbox(row.id)
+                continue
+            }
             if (!socket.send(message)) return
+            sentOutboxIds += row.id
         }
     }
 
@@ -698,12 +1019,24 @@ class ChatRepository(
         if (owner.isBlank() || message.fromUsername == owner) return
         val chatId = message.groupId?.let { "group-$it" } ?: "live-${message.fromUsername}"
         if (message.kind == MessageKind.DISAPPEARING) {
+            // Timers are encrypted like everything else; a
+            // readable timer payload is never applied.
             val plain = if (message.encrypted) {
                 runCatching { e2ee.decryptText(message.fromUsername, message.rawText) }.getOrNull()
-            } else message.rawText
+            } else null
             val seconds = plain?.trim()?.toIntOrNull() ?: -1
             if (seconds >= 0) applyDisappearing(chatId, seconds)
             socket.sendAck(message.id)
+            return
+        }
+        if (message.groupId != null && message.mediaKind == "control") {
+            // Group reaction / edit / delete: the payload is
+            // inside the group cipher, never readable.
+            val clear = runCatching { e2ee.decryptGroup(owner, message.fromUsername, message.rawText) }.getOrNull()
+            val payload = clear?.text?.let { runCatching { JSONObject(it) }.getOrNull() }
+            if (payload != null) applyControlPayload(payload, message.fromUsername, chatId, null)
+            socket.sendAck(message.id)
+            if (message.fromUsername.isNotBlank()) socket.sendReceipt(message.id, "delivered", message.fromUsername)
             return
         }
         if (message.kind in setOf(MessageKind.EDIT, MessageKind.DELETE, MessageKind.REACT)) {
@@ -763,6 +1096,15 @@ class ChatRepository(
         }.let { base ->
             val withKey = if (mediaMaterial != null) base.copy(mediaKey = mediaMaterial) else base
             if (message.mediaKeyWire != null && mediaMaterial == null) withKey.copy(mediaUnavailable = true) else withKey
+        }.let { base ->
+            // File name, voice length and waveform travel inside
+            // the wrapped key material, not in the envelope.
+            val extras = mediaMaterial?.let { e2ee.mediaMaterialExtras(it) }
+            if (extras == null) base else base.copy(
+                fileName = extras.fileName.ifBlank { base.fileName },
+                durationSec = if (extras.durationSec > 0) extras.durationSec else base.durationSec,
+                waveform = extras.waveform.ifEmpty { base.waveform },
+            )
         }
         putMessage(displayed)
         val preview = if (message.groupId != null) "@${message.fromUsername}: ${displayed.preview}" else displayed.preview
@@ -830,26 +1172,72 @@ class ChatRepository(
     }
 
     private suspend fun applyRemoteControl(message: IncomingMessage, chatId: String) {
-        val payloadText = if (message.encrypted) {
-            runCatching { e2ee.decryptText(message.fromUsername, message.rawText) }.getOrNull()
-        } else message.rawText
+        // Control payloads must arrive encrypted; a readable one
+        // is ignored instead of applied.
+        if (!message.encrypted) return
+        val payloadText = runCatching { e2ee.decryptText(message.fromUsername, message.rawText) }.getOrNull()
         val payload = runCatching { JSONObject(payloadText ?: return) }.getOrNull() ?: return
+        applyControlPayload(payload, message.fromUsername, chatId, message.kind)
+    }
+
+    private suspend fun applyControlPayload(payload: JSONObject, sender: String, chatId: String, kindHint: MessageKind?) {
+        val control = payload.optString("tabut_control").ifBlank {
+            when (kindHint) {
+                MessageKind.REACT -> "react"
+                MessageKind.DELETE -> "delete"
+                MessageKind.EDIT -> "edit"
+                else -> ""
+            }
+        }
+        // Photo keys ride the same encrypted control channels.
+        // They carry no message id, so they are handled before
+        // the message-targeted controls below.
+        when (control) {
+            "avatar_key" -> {
+                val material = payload.optString("material").takeIf { it.isNotBlank() } ?: return
+                storePhotoKey("avatar_key_${sender.lowercase()}", material, payload.optLong("version", 0L))
+                photoBitmapCache.remove("avatar-${sender.lowercase()}")
+                _photoKeyVersion.value++
+                return
+            }
+            "avatar_key_request" -> {
+                sendAvatarKeyTo(sender)
+                return
+            }
+            "group_photo_key" -> {
+                val groupId = chatId.removePrefix("group-")
+                val material = payload.optString("material").takeIf { it.isNotBlank() } ?: return
+                storePhotoKey("group_photo_key_$groupId", material, payload.optLong("version", 0L))
+                photoBitmapCache.remove("group-$groupId")
+                _photoKeyVersion.value++
+                return
+            }
+            "group_photo_key_request" -> {
+                val groupId = chatId.removePrefix("group-")
+                val key = photoKey("group_photo_key_$groupId") ?: return
+                sendGroupControl(
+                    groupId,
+                    JSONObject().put("tabut_control", "group_photo_key").put("material", key.first).put("version", key.second),
+                )
+                return
+            }
+        }
         val targetId = payload.optString("id").takeIf { it.isNotBlank() } ?: return
         val owner = _owner.value
         val row = dao.message(owner, targetId) ?: return
         val target = MessageCodec.decode(row.json)
-        when (message.kind) {
-            MessageKind.REACT -> {
+        when (control) {
+            "react" -> {
                 val emoji = payload.optString("emoji")
                 val reactions = target.reactions.toMutableMap()
-                if (emoji.isEmpty()) reactions.remove(message.fromUsername) else reactions[message.fromUsername] = emoji
+                if (emoji.isEmpty()) reactions.remove(sender) else reactions[sender] = emoji
                 putMessage(target.copy(reactions = reactions))
             }
-            MessageKind.DELETE -> {
-                putMessage(target.copy(text = "@${message.fromUsername} deleted this message", deletedBy = message.fromUsername, reactions = emptyMap()))
+            "delete" -> {
+                putMessage(target.copy(text = "@$sender deleted this message", deletedBy = sender, reactions = emptyMap()))
                 syncContactPreview(chatId)
             }
-            MessageKind.EDIT -> {
+            "edit" -> {
                 val text = payload.optString("text").takeIf { it.isNotBlank() } ?: return
                 putMessage(target.copy(text = text, edited = true))
                 syncContactPreview(chatId)
@@ -896,6 +1284,8 @@ class ChatRepository(
         val chatId = "live-$username"
         val contact = dao.contact(_owner.value, chatId)?.toContact() ?: return
         putContact(contact.copy(kind = "chat", lastMessage = "Tap to open chat"))
+        // A new buddy gets my profile photo key right away.
+        sendAvatarKeyTo(username)
     }
 
     suspend fun declineRequest(username: String) {
@@ -984,18 +1374,23 @@ class ChatRepository(
         if (previous != null && previous.ordinal >= status.ordinal) return
         receiptCache[id] = status
         val row = dao.message(_owner.value, id) ?: return
-        val message = MessageCodec.decode(row.json)
+        val message = MessageCodec.decodeOrNull(row.json) ?: return
         if (message.status.ordinal >= status.ordinal) return
         putMessage(message.copy(status = status))
     }
 
     private val receiptCache = java.util.concurrent.ConcurrentHashMap<String, DeliveryStatus>()
+
     fun statusFor(id: String, fallback: DeliveryStatus): DeliveryStatus = receiptCache[id] ?: fallback
 
     private suspend fun touchContact(username: String, chatId: String, preview: String) {
         val existing = dao.contact(_owner.value, chatId)?.toContact()
         val contact = existing?.copy(lastMessage = preview, lastTime = System.currentTimeMillis())
-            ?: Contact(
+            ?: if (chatId.startsWith("group-")) Contact(
+                owner = _owner.value, chatId = chatId, username = chatId.removePrefix("group-"),
+                name = "Group", kind = "group", lastMessage = preview,
+                lastTime = System.currentTimeMillis(),
+            ) else Contact(
                 owner = _owner.value, chatId = chatId, username = username,
                 name = username, kind = "chat", lastMessage = preview,
                 lastTime = System.currentTimeMillis(),
@@ -1006,6 +1401,62 @@ class ChatRepository(
     suspend fun putMessage(message: ChatMessage) {
         val owner = _owner.value
         dao.putMessage(MessageEntity(owner, message.id, message.chatId, MessageCodec.encode(message), message.timestamp))
+    }
+
+    /**
+     * Stores one call-history entry (missed call, call duration,
+     * declined, no answer) in the chat like a message, and shows
+     * it as the chat's last message in the inbox. The entry is
+     * local to this phone — each phone records its own view of
+     * the call, so nothing is sent and nothing duplicates.
+     * A missed call also raises the unread badge when the chat
+     * is not open, exactly like an unread message.
+     */
+    suspend fun addCallRecord(
+        chatId: String,
+        text: String,
+        mine: Boolean,
+        missed: Boolean,
+        peerUsername: String,
+        peerName: String,
+        isGroup: Boolean,
+    ) {
+        val owner = _owner.value
+        if (owner.isBlank() || chatId.isBlank() || text.isBlank()) return
+        val now = System.currentTimeMillis()
+        putMessage(
+            ChatMessage(
+                chatId = chatId,
+                text = text,
+                mine = mine,
+                timestamp = now,
+                kind = MessageKind.SYSTEM,
+                status = DeliveryStatus.READ,
+                localOnly = true,
+                senderUsername = if (mine) owner else peerUsername,
+            ),
+        )
+        val existing = dao.contact(owner, chatId)?.toContact()
+        val bumpUnread = missed && currentOpenChatId != chatId
+        val contact = existing?.copy(
+            // A call (missed or answered) is a real conversation:
+            // promote request/outgoing rows so the entry shows in
+            // the inbox instead of staying hidden in Requests.
+            kind = if (existing.kind in setOf("request", "outgoing")) "chat" else existing.kind,
+            lastMessage = text,
+            lastTime = now,
+            unread = if (bumpUnread) existing.unread + 1 else existing.unread,
+        ) ?: Contact(
+            owner = owner,
+            chatId = chatId,
+            username = if (isGroup) "" else peerUsername,
+            name = peerName.ifBlank { peerUsername },
+            kind = if (isGroup) "group" else "chat",
+            lastMessage = text,
+            lastTime = now,
+            unread = if (bumpUnread) 1 else 0,
+        )
+        putContact(contact)
     }
 
     suspend fun putContact(contact: Contact) {

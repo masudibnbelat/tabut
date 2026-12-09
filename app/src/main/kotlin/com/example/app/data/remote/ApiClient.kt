@@ -386,7 +386,7 @@ class ApiClient(
 
     suspend fun uploadAvatar(token: String, bytes: ByteArray, contentType: String): Unit = withContext(Dispatchers.IO) {
         val builder = Request.Builder().url("${ApiConfig.BASE_URL}/users/me/avatar")
-            .put(bytes.toRequestBody(contentType.toMediaType()))
+            .post(bytes.toRequestBody(contentType.toMediaType()))
             .header("Authorization", "Bearer $token")
         client.newCall(builder.build()).execute().use { response ->
             if (!response.isSuccessful) throw ApiException("Could not upload photo (${response.code}).", response.code)
@@ -456,10 +456,13 @@ class ApiClient(
         get("/stories/feed", token).optJSONArray("stories") ?: JSONArray()
     }
 
-    suspend fun createStory(token: String, kind: String, text: String, visibility: String, visibleTo: List<String>, mediaId: String? = null): JSONObject = withContext(Dispatchers.IO) {
+    suspend fun createStory(token: String, kind: String, text: String, visibility: String, visibleTo: List<String>, mediaId: String? = null, keyEnvelope: String? = null): JSONObject = withContext(Dispatchers.IO) {
         val body = JSONObject().put("kind", kind).put("text", text).put("visibility", visibility)
             .put("visible_to", JSONArray(visibleTo))
         mediaId?.let { body.put("media_id", it) }
+        // End-to-end encryption envelope (server 1.3.7): opaque
+        // per-viewer wrapped keys; the server stores it as-is.
+        keyEnvelope?.takeIf { it.isNotBlank() }?.let { body.put("key_envelope", it) }
         val data = post("/stories", body, token)
         data.optJSONObject("story") ?: data
     }
@@ -486,6 +489,11 @@ class ApiClient(
             it.body?.bytes() ?: error("Empty media")
         }
     }
+
+    /** Store this phone's FCM token so the server can wake a
+     * closed app for messages and calls. */
+    suspend fun registerFcmToken(token: String, fcmToken: String): JSONObject =
+        post("/users/me/fcm-token", JSONObject().put("fcm_token", fcmToken), token)
 
     private suspend fun get(path: String, token: String? = null): JSONObject {
         val builder = Request.Builder().url("${ApiConfig.BASE_URL}$path").get()

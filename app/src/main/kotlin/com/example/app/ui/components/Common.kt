@@ -34,7 +34,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.material.icons.Icons
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
@@ -62,6 +64,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -98,7 +101,9 @@ import java.util.Locale
 import kotlin.math.abs
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.material.icons.outlined.PersonAdd
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material.icons.outlined.ContentCopy
@@ -499,8 +504,18 @@ fun BuiltInAvatar(index: Int, modifier: Modifier = Modifier, size: Dp = 52.dp) {
     )
 }
 
-/** Avatar with the server photo when one exists, otherwise the
- * built-in illustration. [online] adds the presence dot. */
+/** Process-wide handle so [AvatarImage] can decrypt profile
+ * and group photos without every call site threading the
+ * repository through. Set once from the app root. */
+object PhotoLoader {
+    val repository = kotlinx.coroutines.flow.MutableStateFlow<com.example.app.data.repository.ChatRepository?>(null)
+}
+
+/** Avatar with the decrypted photo when one exists, otherwise
+ * the built-in illustration. [online] adds the presence dot.
+ * Profile and group photos are stored encrypted (TPE1), so
+ * they are fetched as bytes and decrypted here; a photo whose
+ * key has not arrived yet shows the illustration. */
 @Composable
 fun AvatarImage(
     username: String,
@@ -511,22 +526,28 @@ fun AvatarImage(
     online: Boolean? = null,
     photoVersion: Long = 0L,
 ) {
-    val api = remember { ApiClient() }
     val scaledSize = size.scaled()
+    val repository by PhotoLoader.repository.collectAsState()
+    val keyVersion by (repository?.photoKeyVersion?.collectAsState() ?: remember { mutableIntStateOf(0) })
+    var bitmap by remember(username, kind, photoVersion, keyVersion) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    LaunchedEffect(username, kind, photoVersion, keyVersion, repository) {
+        bitmap = null
+        val repo = repository
+        if (username.isNotBlank() && repo != null) {
+            bitmap = if (kind == "group") repo.loadGroupPhotoBitmap(username) else repo.loadAvatarBitmap(username)
+        }
+    }
     Box(modifier = modifier.size(scaledSize)) {
-        if (username.isBlank()) {
-            BuiltInAvatar(builtInAvatarIndex(name, kind), size = scaledSize)
-        } else {
-            SubcomposeAsyncImage(
-                // Group contacts carry the group id as username;
-                // their photo lives at the group photo address.
-                model = if (kind == "group") api.groupPhotoUrl(username, photoVersion) else api.avatarUrl(username),
+        val photo = bitmap
+        if (photo != null) {
+            Image(
+                photo.asImageBitmap(),
                 contentDescription = name,
                 modifier = Modifier.size(scaledSize).clip(CircleShape),
                 contentScale = ContentScale.Crop,
-                loading = { BuiltInAvatar(builtInAvatarIndex(username, kind), size = scaledSize) },
-                error = { BuiltInAvatar(builtInAvatarIndex(username, kind), size = scaledSize) },
             )
+        } else {
+            BuiltInAvatar(builtInAvatarIndex(if (username.isBlank()) name else username, kind), size = scaledSize)
         }
         if (online != null) {
             val dot = (scaledSize.value * 0.26f).dp.coerceIn(10.dp, 18.dp)
@@ -554,13 +575,17 @@ fun TabutAvatar(
     BuiltInAvatar(builtInAvatarIndex(name), modifier = modifier, size = size)
 }
 
-/** Filled search pill from the video: light grey, no border. */
+/** Filled search pill from the video: light grey, no border.
+ * With [onSearch] the pill carries its own round search button
+ * inside the right edge and the keyboard's search key runs it,
+ * so callers never hang a second search icon outside the pill. */
 @Composable
 fun SearchPill(
     value: String,
     onValueChange: (String) -> Unit,
     modifier: Modifier = Modifier,
     placeholder: String = "Search chats and usernames",
+    onSearch: (() -> Unit)? = null,
 ) {
     Surface(
         modifier = modifier.fillMaxWidth().height(AppDimens.SearchHeight.scaled()),
@@ -577,6 +602,8 @@ fun SearchPill(
                 onValueChange = onValueChange,
                 modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = if (onSearch != null) ImeAction.Search else ImeAction.Default),
+                keyboardActions = KeyboardActions(onSearch = { onSearch?.invoke() }),
                 textStyle = TextStyle(color = MaterialTheme.colorScheme.onSurface, fontSize = AppDimens.TextBody),
                 decorationBox = { inner ->
                     if (value.isEmpty()) {
@@ -588,6 +615,18 @@ fun SearchPill(
             if (value.isNotEmpty()) {
                 IconButton(onClick = { onValueChange("") }, modifier = Modifier.size(32.dp)) {
                     Icon(Icons.Outlined.Close, "Clear search", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            if (onSearch != null) {
+                Box(
+                    Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(TabutColors.Blue)
+                        .clickableScale(0.92f) { onSearch() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Outlined.Search, "Search", Modifier.size(19.dp), tint = Color.White)
                 }
             }
         }
@@ -654,14 +693,14 @@ fun IconTile(
         modifier = modifier
             .size(size.scaled())
             .clip(RoundedCornerShape(AppDimens.RadiusMd))
-            .background(if (destructive) TabutColors.DeleteTileLight else MaterialTheme.colorScheme.primaryContainer),
+            .background(if (destructive) Color.White.copy(alpha = 0.18f) else MaterialTheme.colorScheme.primaryContainer),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
             icon,
             null,
             Modifier.size(AppDimens.IconMd.scaled()),
-            tint = if (destructive) TabutColors.DeleteRed else TabutColors.Blue,
+            tint = if (destructive) Color.White else TabutColors.Blue,
         )
     }
 }
@@ -698,19 +737,19 @@ fun SettingRowCard(
     Surface(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 5.dp).clickableScale(0.98f, onClick),
         shape = RoundedCornerShape(AppDimens.RadiusLg),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        color = if (destructive) TabutColors.DeleteRed else MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
         Row(Modifier.padding(horizontal = 16.dp, vertical = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             if (leading != null) leading() else IconTile(icon, destructive = destructive)
             Column(Modifier.weight(1f).padding(horizontal = 13.dp)) {
                 Text(
                     title,
-                    color = if (destructive) TabutColors.DeleteRed else MaterialTheme.colorScheme.onSurface,
+                    color = if (destructive) Color.White else MaterialTheme.colorScheme.onSurface,
                     fontSize = AppDimens.TextBodyLg,
                     fontWeight = FontWeight.W600,
                 )
                 subtitle?.let {
-                    Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = AppDimens.TextCaption, modifier = Modifier.padding(top = 2.dp))
+                    Text(it, color = if (destructive) Color.White.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant, fontSize = AppDimens.TextCaption, modifier = Modifier.padding(top = 2.dp))
                 }
             }
             when {
@@ -719,7 +758,7 @@ fun SettingRowCard(
                     if (external) Icons.Outlined.OpenInNew else Icons.Outlined.ChevronRight,
                     null,
                     Modifier.size(AppDimens.IconMd),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    tint = if (destructive) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         }
@@ -1057,11 +1096,11 @@ fun formatLastSeen(timestamp: Long?): String {
 private fun Color.luminance(): Float = (0.299f * red + 0.587f * green + 0.114f * blue)
 
 /**
- * The app's main bottom navigation (Chats / Story / Settings),
- * shared by Home and Black Hole so both show the same bar.
- * [selectedTab] is 0, 1 or 2; pass -1 where no tab is current
- * (Black Hole), and tapping a tab there leaves Black Hole for
- * that tab.
+ * The app's main bottom navigation (Chats / Request / Story /
+ * Settings), shared by Home and Black Hole so both show the
+ * same bar. [selectedTab] is 0..3; pass -1 where no tab is
+ * current (Black Hole), and tapping a tab there leaves Black
+ * Hole for that tab.
  */
 @Composable
 fun MainBottomNav(selectedTab: Int, onSelect: (Int) -> Unit) {
@@ -1077,13 +1116,19 @@ fun MainBottomNav(selectedTab: Int, onSelect: (Int) -> Unit) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 MainBottomTab("Chats", ChatRoundIcon, ChatRoundIconFilled, selectedTab == 0) { onSelect(0) }
-                MainBottomTab("Story", AlbumIcon, AlbumIcon, selectedTab == 1) { onSelect(1) }
+                MainBottomTab(
+                    "Request",
+                    Icons.Outlined.PersonAdd,
+                    Icons.Rounded.PersonAdd,
+                    selectedTab == 1,
+                ) { onSelect(1) }
+                MainBottomTab("Story", AlbumIcon, AlbumIcon, selectedTab == 2) { onSelect(2) }
                 MainBottomTab(
                     "Settings",
                     Icons.Outlined.Settings,
                     Icons.Rounded.Settings,
-                    selectedTab == 2,
-                ) { onSelect(2) }
+                    selectedTab == 3,
+                ) { onSelect(3) }
             }
         }
     }

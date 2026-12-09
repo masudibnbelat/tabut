@@ -85,6 +85,9 @@ interface ChatDao {
     @Query("SELECT * FROM contacts WHERE owner = :owner AND chatId = :chatId LIMIT 1")
     suspend fun contact(owner: String, chatId: String): ContactEntity?
 
+    @Query("SELECT * FROM contacts WHERE owner = :owner AND chatId = :chatId LIMIT 1")
+    fun observeContact(owner: String, chatId: String): Flow<ContactEntity?>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun putContact(contact: ContactEntity)
 
@@ -123,4 +126,9 @@ object MessageCodec {
     fun decode(value: String): ChatMessage = json.decodeFromString(value)
     fun encodeOutgoing(message: OutgoingMessage): String = json.encodeToString(message)
     fun decodeOutgoing(value: String): OutgoingMessage = json.decodeFromString(value)
+
+    /** One unreadable row must never take the whole chat (or
+     * the outbox flush) down with it — callers skip nulls. */
+    fun decodeOrNull(value: String): ChatMessage? = runCatching { decode(value) }.getOrNull()
+    fun decodeOutgoingOrNull(value: String): OutgoingMessage? = runCatching { decodeOutgoing(value) }.getOrNull()
 }

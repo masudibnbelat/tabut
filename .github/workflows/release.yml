@@ -21,7 +21,35 @@ jobs:
       - name: Check out the tagged code
         uses: actions/checkout@v4
 
+      # release.sh can publish the release locally from the
+      # developer's terminal. It pushes the tag first and uploads
+      # the APKs seconds later, so wait a little for the assets to
+      # appear before deciding: checking instantly would race the
+      # local publish and build everything a second time. When the
+      # release carries its APKs, this workflow has nothing to do.
+      - name: Skip if the release was already published locally
+        id: published
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          COUNT=0
+          for i in $(seq 1 12); do
+            COUNT=$(gh release view "$GITHUB_REF_NAME" --json assets --jq '[.assets[] | select(.name | endswith(".apk"))] | length' 2>/dev/null || echo 0)
+            echo "Attempt $i: APK assets already on the release: $COUNT"
+            if [ "$COUNT" -ge 3 ]; then
+              break
+            fi
+            sleep 15
+          done
+          if [ "$COUNT" -ge 3 ]; then
+            echo "done=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "done=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Verify the tag matches versionName
+        if: steps.published.outputs.done != 'true'
         if: startsWith(github.ref, 'refs/tags/')
         run: |
           VERSION_NAME=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts | head -n 1)
@@ -34,6 +62,7 @@ jobs:
           fi
 
       - name: Verify signing secrets exist
+        if: steps.published.outputs.done != 'true'
         env:
           TABUT_KEYSTORE_BASE64: ${{ secrets.TABUT_KEYSTORE_BASE64 }}
         run: |
@@ -43,6 +72,7 @@ jobs:
           fi
 
       - name: Set up JDK 17
+        if: steps.published.outputs.done != 'true'
         uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -53,6 +83,7 @@ jobs:
       # setup-android action was the step that failed). Just make
       # sure licenses are accepted, then build.
       - name: Prepare the preinstalled Android SDK
+        if: steps.published.outputs.done != 'true'
         run: |
           echo "ANDROID_HOME=$ANDROID_HOME"
           SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1)
@@ -61,6 +92,7 @@ jobs:
           fi
 
       - name: Decode the signing keystore
+        if: steps.published.outputs.done != 'true'
         env:
           TABUT_KEYSTORE_BASE64: ${{ secrets.TABUT_KEYSTORE_BASE64 }}
           TABUT_KEYSTORE_PASSWORD: ${{ secrets.TABUT_KEYSTORE_PASSWORD }}
@@ -94,6 +126,7 @@ jobs:
           echo "TABUT_KEYSTORE_FILE=$RUNNER_TEMP/tabut.keystore" >> "$GITHUB_ENV"
 
       - name: Build release APKs
+        if: steps.published.outputs.done != 'true'
         env:
           TABUT_KEYSTORE_PASSWORD: ${{ secrets.TABUT_KEYSTORE_PASSWORD }}
           TABUT_KEY_ALIAS: ${{ secrets.TABUT_KEY_ALIAS }}
@@ -103,22 +136,24 @@ jobs:
           ./gradlew :app:assembleRelease --stacktrace
 
       - name: Name the APKs for the release
+        if: steps.published.outputs.done != 'true'
         run: |
           VERSION_NAME=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts | head -n 1)
           mkdir -p dist
-          cp app/build/outputs/apk/release/app-arm64-v8a-release.apk "dist/Tabut-$VERSION_NAME-arm64-v8a.apk"
-          cp app/build/outputs/apk/release/app-armeabi-v7a-release.apk "dist/Tabut-$VERSION_NAME-armeabi-v7a.apk"
-          cp app/build/outputs/apk/release/app-universal-release.apk "dist/Tabut-$VERSION_NAME-universal.apk"
+          cp app/build/outputs/apk/release/app-arm64-v8a-release.apk "dist/Tabut-arm64-v8a.apk"
+          cp app/build/outputs/apk/release/app-armeabi-v7a-release.apk "dist/Tabut-armeabi-v7a.apk"
+          cp app/build/outputs/apk/release/app-universal-release.apk "dist/Tabut.apk"
           ls -lh dist
 
       - name: Upload APKs as a build artifact
+        if: steps.published.outputs.done != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: tabut-apks
           path: dist/*.apk
 
       - name: Publish the GitHub Release
-        if: startsWith(github.ref, 'refs/tags/')
+        if: startsWith(github.ref, 'refs/tags/') && steps.published.outputs.done != 'true'
         uses: softprops/action-gh-release@v2
         with:
           files: dist/*.apk

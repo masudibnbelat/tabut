@@ -100,7 +100,7 @@ import kotlinx.coroutines.launch
 import com.example.app.ui.components.ChatRoundIcon
 
 private enum class ChatFilter(val label: String) {
-    ALL("All"), PEOPLE("People"), GROUP("Group"), REQUEST("Request")
+    ALL("All"), UNREAD("Unread"), PEOPLE("People"), GROUP("Group")
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -120,6 +120,10 @@ fun HomeScreen(
     onOpenProfile: (Contact) -> Unit = onOpenChat,
     homeTab: Int = 0,
     onHomeTabChange: (Int) -> Unit = {},
+    /** Bumped by the root when the app returns from the
+     * background out of Black Hole/Share: land on Chats with
+     * the All filter active. */
+    resetNonce: Int = 0,
     onNewGroup: () -> Unit,
     onScanQr: () -> Unit,
     onScanDeviceCode: () -> Unit,
@@ -135,8 +139,8 @@ fun HomeScreen(
     // reloaded on a tap. Swiping is off here (Story has its own
     // Story/Buddies swipe); taps animate to the page.
     val pagerState = androidx.compose.foundation.pager.rememberPagerState(
-        initialPage = homeTab.coerceIn(0, 2),
-        pageCount = { 3 },
+        initialPage = homeTab.coerceIn(0, 3),
+        pageCount = { 4 },
     )
     val tab = pagerState.targetPage
     fun setTab(value: Int) {
@@ -144,13 +148,22 @@ fun HomeScreen(
         scope.launch { pagerState.animateScrollToPage(value) }
     }
     LaunchedEffect(homeTab) {
-        if (homeTab != pagerState.currentPage) pagerState.scrollToPage(homeTab.coerceIn(0, 2))
+        if (homeTab != pagerState.currentPage) pagerState.scrollToPage(homeTab.coerceIn(0, 3))
     }
     LaunchedEffect(pagerState.currentPage) { onHomeTabChange(pagerState.currentPage) }
     // Back from Story/Settings returns to Chats instead of leaving the app.
     androidx.activity.compose.BackHandler(enabled = tab != 0) { setTab(0) }
     var filter by remember { mutableStateOf(ChatFilter.ALL) }
     var search by remember { mutableStateOf("") }
+    // Returning from the background out of Black Hole/Share:
+    // Chats tab, All filter, no leftover search.
+    LaunchedEffect(resetNonce) {
+        if (resetNonce > 0) {
+            filter = ChatFilter.ALL
+            search = ""
+            pagerState.scrollToPage(0)
+        }
+    }
     val eyeTaps = remember { mutableListOf<Long>() }
     var eyeTapSignal by remember { androidx.compose.runtime.mutableIntStateOf(0) }
 
@@ -183,15 +196,17 @@ fun HomeScreen(
     )
     val all = listOf(note) + contacts
     val query = search.trim().lowercase()
-    val filtered = all.filter { contact ->
+    // Filtering + sorting runs once per data change, not on
+    // every recomposition (typing, presence ticks, timers).
+    val filtered = remember(all, filter, query) { all.filter { contact ->
         val matchesFilter = when (filter) {
             ChatFilter.ALL -> contact.kind != "request" && contact.kind != "outgoing" && !contact.hidden
+            ChatFilter.UNREAD -> contact.unread > 0 && contact.kind != "request" && contact.kind != "outgoing" && !contact.hidden
             ChatFilter.PEOPLE -> contact.kind == "chat" && !contact.hidden
             ChatFilter.GROUP -> contact.kind == "group" && !contact.hidden
-            ChatFilter.REQUEST -> contact.kind == "request"
         }
         matchesFilter && (query.isEmpty() || contact.name.lowercase().contains(query) || contact.username.lowercase().contains(query) || contact.lastMessage.lowercase().contains(query))
-    }.sortedWith(compareByDescending<Contact> { it.pinned }.thenByDescending { it.lastTime })
+    }.sortedWith(compareByDescending<Contact> { it.pinned }.thenByDescending { it.lastTime }) }
 
     Scaffold(
         floatingActionButton = {
@@ -213,7 +228,7 @@ fun HomeScreen(
             state = pagerState,
             modifier = Modifier.fillMaxSize(),
             userScrollEnabled = false,
-            beyondViewportPageCount = 2,
+            beyondViewportPageCount = 0,
         ) { page ->
         when (page) {
             0 -> Column(Modifier.fillMaxSize().padding(padding)) {
@@ -275,12 +290,16 @@ fun HomeScreen(
             // window insets, so the Story screen's own Scaffold sets
             // zero content insets — together the status-bar space is
             // applied exactly once, with no blank strip on top.
-            1 -> Box(Modifier.fillMaxSize().padding(top = padding.calculateTopPadding(), bottom = padding.calculateBottomPadding())) { StoriesScreen(session, api, repository, onOpenChat) }
-            2 -> SettingsScreen(
+            1 -> Box(Modifier.fillMaxSize().padding(top = padding.calculateTopPadding(), bottom = padding.calculateBottomPadding())) {
+                RequestScreen(session, repository, onOpenChat, onOpenProfile)
+            }
+            2 -> Box(Modifier.fillMaxSize().padding(top = padding.calculateTopPadding(), bottom = padding.calculateBottomPadding())) { StoriesScreen(session, api, repository, onOpenChat) }
+            3 -> SettingsScreen(
                 session = session,
                 themeStore = themeStore,
                 callPrefsStore = callPrefsStore,
                 api = api,
+                repository = repository,
                 appLockStore = appLockStore,
                 authRepository = authRepository,
                 updateManager = updateManager,
@@ -415,9 +434,9 @@ private fun ChatList(
                     Text(
                         when (filter) {
                             ChatFilter.ALL -> "No chats yet. Tap + to start one."
+                            ChatFilter.UNREAD -> "No unread chats."
                             ChatFilter.PEOPLE -> "No people yet."
                             ChatFilter.GROUP -> "No groups yet."
-                            ChatFilter.REQUEST -> "No requests."
                         },
                         fontSize = 15.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -553,7 +572,8 @@ private fun ChatRow(contact: Contact, online: Boolean?, onOpen: () -> Unit, onMe
                 Text(
                     subtitle,
                     fontSize = AppDimens.TextCaption,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (subtitle.contains("Missed")) TabutColors.DeleteRed else MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontWeight = if (subtitle.contains("Missed")) FontWeight.W700 else FontWeight.Normal,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
@@ -584,6 +604,7 @@ private fun cleanPreview(contact: Contact): String {
         }
     }
     return raw.removePrefix("📷 ").removePrefix("📥 ").removePrefix("🎤 ").removePrefix("📄 ").removePrefix("✏️ ").removePrefix("✏ ")
+        .removePrefix("📞 ").removePrefix("📹 ")
 }
 
 @Composable
@@ -592,6 +613,8 @@ private fun subtitleIcon(text: String): Pair<ImageVector, Color>? {
     return when {
         text.contains("Voice message", ignoreCase = true) -> Icons.Outlined.Mic to gray
         text.contains("Drawing", ignoreCase = true) -> Icons.Outlined.Create to Color(0xFFF5A623)
+        text.contains("Missed") && text.contains("video", ignoreCase = true) -> Icons.Outlined.Videocam to TabutColors.DeleteRed
+        text.contains("Missed") -> Icons.Outlined.Phone to TabutColors.DeleteRed
         text.contains("video call", ignoreCase = true) -> Icons.Outlined.Videocam to gray
         text.contains("voice call", ignoreCase = true) || text.contains("call", ignoreCase = true) -> Icons.Outlined.Phone to gray
         text.contains("Photo", ignoreCase = true) -> Icons.Outlined.Image to gray
