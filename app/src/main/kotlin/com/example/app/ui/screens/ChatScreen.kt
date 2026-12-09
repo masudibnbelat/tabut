@@ -757,7 +757,11 @@ fun ChatScreen(
                             Icons.AutoMirrored.Outlined.Forward,
                             "Forward",
                             destructive = false,
-                            enabled = selectedForBar.deletedBy == null && !selectedForBar.decryptFailed && !selectedForBar.viewOnce,
+                            enabled = selectedForBar.deletedBy == null && !selectedForBar.decryptFailed && !selectedForBar.viewOnce &&
+                                selectedForBar.kind in setOf(
+                                    MessageKind.TEXT, MessageKind.STICKER, MessageKind.IMAGE, MessageKind.VIDEO,
+                                    MessageKind.VOICE, MessageKind.DOCUMENT, MessageKind.DRAWING,
+                                ),
                         ) {
                             forwardTarget = selectedForBar
                             selectedMessage = null
@@ -1277,8 +1281,13 @@ private fun MessageBubble(
     val swipeProgress = (kotlin.math.abs(animatedDragX) / replyThresholdPx).coerceIn(0f, 1f)
     // Every message carries its own forward button beside the
     // bubble — except deleted, undecryptable and view-once
-    // messages, which must never travel further.
-    val canForward = message.deletedBy == null && !message.decryptFailed && !message.viewOnce
+    // messages, which must never travel further. Only real
+    // message kinds forward; system and control kinds do not.
+    val canForward = message.deletedBy == null && !message.decryptFailed && !message.viewOnce &&
+        message.kind in setOf(
+            MessageKind.TEXT, MessageKind.STICKER, MessageKind.IMAGE, MessageKind.VIDEO,
+            MessageKind.VOICE, MessageKind.DOCUMENT, MessageKind.DRAWING,
+        )
     Row(
         Modifier.fillMaxWidth().padding(top = 2.dp, bottom = if (message.reactions.isNotEmpty() && message.deletedBy == null) 25.dp else 2.dp),
         verticalAlignment = Alignment.CenterVertically,

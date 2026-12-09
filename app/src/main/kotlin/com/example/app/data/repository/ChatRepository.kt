@@ -1580,7 +1580,10 @@ class ChatRepository(
                     }
                     !sent.localOnly
                 }
-                MessageKind.SYSTEM -> false
+                // System lines and control kinds (request,
+                // edit, delete, react, …) are not messages a
+                // person can forward.
+                else -> false
             }
         }.getOrDefault(false)
     }
