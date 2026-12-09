@@ -119,6 +119,7 @@ import com.example.app.ui.components.builtInAvatarAsset
 import com.example.app.ui.components.builtInAvatarIndex
 import com.example.app.ui.theme.AppDimens
 import com.example.app.ui.theme.TabutColors
+import com.example.app.ui.theme.destructiveRed
 import com.example.app.update.UpdateManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -428,7 +429,7 @@ fun SettingsScreen(
                         )
                         Spacer(Modifier.height(12.dp))
                         Surface(
-                            color = TabutColors.DeleteRedDark,
+                            color = destructiveRed(),
                             shape = RoundedCornerShape(AppDimens.RadiusPill),
                             modifier = Modifier.fillMaxWidth().clickableScale(0.97f) { cancelRecoveryOpen = true },
                         ) {
@@ -621,7 +622,7 @@ fun SettingsScreen(
         Text("This is permanent and cannot be undone. Your account, stories and group memberships will be deleted from the server, and this phone's chats and local data will be wiped.", color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(18.dp))
         Surface(
-            color = TabutColors.DeleteRedDark,
+            color = destructiveRed(),
             shape = RoundedCornerShape(AppDimens.RadiusPill),
             modifier = Modifier.fillMaxWidth().clickableScale(0.97f) { deleteConfirm = false; deleteDialog = true },
         ) {
@@ -635,7 +636,7 @@ fun SettingsScreen(
         Text("The pending recovery will be stopped and your current password stays active.", color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(18.dp))
         Surface(
-            color = TabutColors.DeleteRedDark,
+            color = destructiveRed(),
             shape = RoundedCornerShape(AppDimens.RadiusPill),
             modifier = Modifier.fillMaxWidth().clickableScale(0.97f) {
                 cancelRecoveryOpen = false
@@ -670,7 +671,7 @@ fun SettingsScreen(
         Text("Your chats stay on this phone. You can log back in anytime.", color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(18.dp))
         Surface(
-            color = TabutColors.DeleteRedDark,
+            color = destructiveRed(),
             shape = RoundedCornerShape(AppDimens.RadiusPill),
             modifier = Modifier.fillMaxWidth().clickableScale(0.97f) { logoutDialog = false; onLogout() },
         ) {

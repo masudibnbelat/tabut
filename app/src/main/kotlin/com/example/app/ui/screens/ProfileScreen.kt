@@ -84,6 +84,7 @@ import com.example.app.ui.components.BlueSectionLabel
 import com.example.app.ui.components.IconTile
 import com.example.app.ui.components.QrCodes
 import com.example.app.ui.theme.TabutColors
+import com.example.app.ui.theme.destructiveRed
 import kotlinx.coroutines.launch
 import com.example.app.ui.components.ChatRoundIcon
 import com.example.app.ui.components.ProfilePhotoViewer
@@ -258,7 +259,7 @@ fun ProfileScreen(
             Text("@${contact.username} will no longer be in your Buddy List.", color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(18.dp))
             Surface(
-                color = TabutColors.DeleteRedDark,
+                color = destructiveRed(),
                 shape = RoundedCornerShape(com.example.app.ui.theme.AppDimens.RadiusPill),
                 modifier = Modifier.fillMaxWidth().clickableScale(0.97f) {
                     scope.launch { repository.removeBuddy(contact.chatId); removeOpen = false; message = "Buddy removed." }

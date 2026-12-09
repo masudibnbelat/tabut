@@ -89,6 +89,7 @@ import com.example.app.ui.components.AvatarImage
 import com.example.app.ui.components.TabutAvatar
 import com.example.app.ui.components.formatTime
 import com.example.app.ui.theme.TabutColors
+import com.example.app.ui.theme.destructiveRed
 import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -439,7 +440,7 @@ fun GroupInfoScreen(
             }
             Spacer(Modifier.height(18.dp))
             Surface(
-                color = TabutColors.DeleteRedDark,
+                color = destructiveRed(),
                 shape = RoundedCornerShape(24.dp),
                 modifier = Modifier.fillMaxWidth().clickableScale(0.98f) { confirmLeave = true },
             ) {
@@ -571,7 +572,7 @@ fun GroupInfoScreen(
             Text("They will stop receiving new messages from this group.", color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(18.dp))
             Surface(
-                color = TabutColors.DeleteRedDark,
+                color = destructiveRed(),
                 shape = RoundedCornerShape(com.example.app.ui.theme.AppDimens.RadiusPill),
                 modifier = Modifier.fillMaxWidth().clickableScale(0.97f) {
                     removeFor = null
@@ -669,7 +670,7 @@ fun GroupInfoScreen(
             Text("You will stop receiving new messages from this group.", color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(18.dp))
             Surface(
-                color = TabutColors.DeleteRedDark,
+                color = destructiveRed(),
                 shape = RoundedCornerShape(com.example.app.ui.theme.AppDimens.RadiusPill),
                 modifier = Modifier.fillMaxWidth().clickableScale(0.97f) { confirmLeave = false; action { repository.leaveGroup(groupId); onLeft() } },
             ) {

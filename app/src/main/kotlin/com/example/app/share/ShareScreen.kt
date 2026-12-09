@@ -101,6 +101,7 @@ import com.example.app.data.remote.ApiClient
 import com.example.app.data.repository.ChatRepository
 import com.example.app.ui.components.clickableScale
 import com.example.app.ui.theme.TabutColors
+import com.example.app.ui.theme.destructiveRed
 import androidx.compose.material.icons.outlined.Lock
 import com.example.app.ui.components.pressScale
 import com.example.app.ui.components.PillButton
@@ -450,7 +451,7 @@ fun ShareScreen(
                                 }
                                 Surface(
                                     shape = RoundedCornerShape(AppDimens.RadiusPill),
-                                    color = TabutColors.DeleteRedDark,
+                                    color = destructiveRed(),
                                     modifier = Modifier.clickable { engine.stop() },
                                 ) {
                                     Row(

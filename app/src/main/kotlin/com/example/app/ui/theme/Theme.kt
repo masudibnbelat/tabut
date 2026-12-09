@@ -48,15 +48,31 @@ object TabutColors {
     val ErrorDark = Color(0xFFFF453A)
     val RequestAmber = Color(0xFFB45309)
     val DeleteRed = Color(0xFFD32F2F)
-    // Deep dark red for filled destructive buttons (Log out,
-    // Delete account, Delete message): white text on top.
-    // DeleteRed stays for small text/icon accents, where the
-    // dark red would be hard to read on a dark background.
+    // Filled destructive buttons (Log out, Delete account,
+    // Delete message) carry white text on red, and the red
+    // follows the theme: deep dark red in dark mode, light
+    // red in light mode — see [destructiveRed]. DeleteRed
+    // stays for small text/icon accents, where the dark red
+    // would be hard to read on a dark background.
     val DeleteRedDark = Color(0xFF8B1E1E)
+    val DeleteRedLight = Color(0xFFE53935)
     val DeleteTileLight = AppColors.DangerContainerLight
     val StoryTeal = Color(0xFF00897B)
     val CallRed = AppColors.Danger
     val RecordGreen = AppColors.RecordGreen
+}
+
+/**
+ * The filled destructive-button red for the current theme:
+ * dark red on dark/AMOLED backgrounds, light red on light
+ * backgrounds. Read from the scheme background so it always
+ * matches the theme actually on screen.
+ */
+@Composable
+fun destructiveRed(): Color {
+    val background = MaterialTheme.colorScheme.background
+    val luminance = 0.299f * background.red + 0.587f * background.green + 0.114f * background.blue
+    return if (luminance < 0.5f) TabutColors.DeleteRedDark else TabutColors.DeleteRedLight
 }
 
 private val LightScheme = lightColorScheme(

@@ -156,6 +156,7 @@ import com.example.app.ui.components.TabutAvatar
 import com.example.app.ui.components.formatLastSeen
 import com.example.app.ui.components.formatTime
 import com.example.app.ui.theme.TabutColors
+import com.example.app.ui.theme.destructiveRed
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -568,7 +569,7 @@ fun ChatScreen(
             // group-encrypted control channel.
             if (target?.mine == true) {
                 Surface(
-                    color = TabutColors.DeleteRedDark,
+                    color = destructiveRed(),
                     shape = RoundedCornerShape(com.example.app.ui.theme.AppDimens.RadiusPill),
                     modifier = Modifier.fillMaxWidth().clickableScale(0.97f) {
                         val id = target?.id
@@ -1028,7 +1029,7 @@ private fun SelectionAction(
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Surface(
             color = when {
-                destructive -> TabutColors.DeleteRedDark
+                destructive -> destructiveRed()
                 else -> MaterialTheme.colorScheme.surfaceContainerHigh
             },
             shape = androidx.compose.foundation.shape.CircleShape,

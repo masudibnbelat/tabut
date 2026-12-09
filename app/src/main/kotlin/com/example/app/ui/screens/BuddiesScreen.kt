@@ -1,6 +1,12 @@
 package com.example.app.ui.screens
 
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -36,12 +42,17 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -53,29 +64,33 @@ import com.example.app.ui.components.AvatarImage
 import com.example.app.ui.components.EmptyIllustration
 import com.example.app.ui.components.FilterPill
 import com.example.app.ui.components.SearchPill
+import com.example.app.ui.theme.AppDimens
 import com.example.app.ui.theme.TabutColors
+import com.example.app.ui.theme.scaled
 import kotlinx.coroutines.launch
 
-private enum class RequestFilter(val label: String) {
-    REQUEST("Request"), ACTIVE("Active"), BUDDIES("Buddies")
+private enum class BuddiesFilter(val label: String) {
+    BUDDIES("Buddies"), REQUEST("Request"), ACTIVE("Active")
 }
 
 /**
- * The Request tab: incoming friend requests, requests I sent
- * that are still waiting (Active), and my accepted buddies.
+ * The Buddies tab: my accepted buddies first, then incoming
+ * friend requests (Request) and requests I sent that are
+ * still waiting (Active). Swipe left or right on the list
+ * to move between the three, the same as the Chats filters.
  */
 @Composable
-fun RequestScreen(
+fun BuddiesScreen(
     session: Session,
     repository: ChatRepository,
     onOpenChat: (Contact) -> Unit,
     onOpenProfile: (Contact) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    var filter by remember { mutableStateOf(RequestFilter.REQUEST) }
+    var filter by remember { mutableStateOf(BuddiesFilter.BUDDIES) }
     // One search for the whole tab: the bar stays put under the
     // title, the text survives filter switches, and it filters
-    // whichever list (Request / Active / Buddies) is showing.
+    // whichever list (Buddies / Request / Active) is showing.
     var search by remember { mutableStateOf("") }
     val contacts by repository.contacts().collectAsState(initial = emptyList())
 
@@ -84,9 +99,9 @@ fun RequestScreen(
     }
     val base = remember(contacts, filter, session.username) {
         when (filter) {
-            RequestFilter.REQUEST -> contacts.filter { it.kind == "request" && !it.hidden }
-            RequestFilter.ACTIVE -> contacts.filter { it.kind == "outgoing" && !it.hidden }
-            RequestFilter.BUDDIES -> contacts.filter {
+            BuddiesFilter.REQUEST -> contacts.filter { it.kind == "request" && !it.hidden }
+            BuddiesFilter.ACTIVE -> contacts.filter { it.kind == "outgoing" && !it.hidden }
+            BuddiesFilter.BUDDIES -> contacts.filter {
                 it.kind == "chat" && !it.hidden && it.username.isNotBlank() &&
                     !it.username.equals(session.username, true)
             }.sortedBy { it.name.lowercase() }
@@ -103,12 +118,40 @@ fun RequestScreen(
         }
     }
 
+    // Swipe left or right anywhere on the list to change
+    // the filter: Buddies → Request → Active, wrapping
+    // around at the ends — the same swipe as the Chats
+    // filters. The pills stay small and tappable; vertical
+    // scrolling, taps and the Accept/Decline buttons keep
+    // working because the detector only takes over once
+    // the drag is clearly horizontal.
+    val filters = BuddiesFilter.entries
+    val nextFilter = filters[(filter.ordinal + 1) % filters.size]
+    val prevFilter = filters[(filter.ordinal - 1 + filters.size) % filters.size]
+    var swiping by remember { mutableStateOf(false) }
+    var dragX by remember { mutableFloatStateOf(0f) }
+    val animatedDragX by animateFloatAsState(
+        targetValue = if (swiping) dragX else 0f,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "buddiesFilterSwipe",
+    )
+    val density = LocalDensity.current
+    val swipeThresholdPx = with(density) { 64.dp.toPx() }
+    val maxDragPx = with(density) { 140.dp.toPx() }
+    val swipeProgress = (kotlin.math.abs(animatedDragX) / swipeThresholdPx).coerceIn(0f, 1f)
+
     Column(Modifier.fillMaxSize()) {
         Row(
             Modifier.fillMaxWidth().padding(start = 18.dp, end = 8.dp, top = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("Request", fontSize = 24.sp, fontWeight = FontWeight.W800, modifier = Modifier.weight(1f))
+            Text(
+                "Buddies",
+                fontSize = AppDimens.TextDisplay.scaled(),
+                lineHeight = AppDimens.TextDisplay.scaled(),
+                fontWeight = FontWeight.W800,
+                modifier = Modifier.weight(1f),
+            )
             if (incomingCount > 0) {
                 Surface(color = TabutColors.Blue, shape = CircleShape) {
                     Text(
@@ -125,21 +168,41 @@ fun RequestScreen(
         SearchPill(
             value = search,
             onValueChange = { search = it },
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
             placeholder = when (filter) {
-                RequestFilter.REQUEST -> "Search requests"
-                RequestFilter.ACTIVE -> "Search waiting requests"
-                RequestFilter.BUDDIES -> "Search buddies"
+                BuddiesFilter.REQUEST -> "Search requests"
+                BuddiesFilter.ACTIVE -> "Search waiting requests"
+                BuddiesFilter.BUDDIES -> "Search buddies"
             },
         )
         Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            RequestFilter.entries.forEach { item ->
+            BuddiesFilter.entries.forEach { item ->
                 FilterPill(item.label, item == filter) { filter = item }
             }
         }
+        Box(
+            Modifier.weight(1f).fillMaxWidth().pointerInput(filter) {
+                detectHorizontalDragGestures(
+                    onDragStart = { swiping = true; dragX = 0f },
+                    onHorizontalDrag = { change, dragAmount ->
+                        dragX = (dragX + dragAmount).coerceIn(-maxDragPx, maxDragPx)
+                        change.consume()
+                    },
+                    onDragEnd = {
+                        when {
+                            dragX <= -swipeThresholdPx -> filter = nextFilter
+                            dragX >= swipeThresholdPx -> filter = prevFilter
+                        }
+                        swiping = false
+                    },
+                    onDragCancel = { swiping = false },
+                )
+            },
+        ) {
+        Box(Modifier.fillMaxSize().graphicsLayer { translationX = animatedDragX * 0.45f }) {
         if (shown.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 if (searching) {
@@ -151,22 +214,28 @@ fun RequestScreen(
                         onButton = { search = "" },
                     )
                 } else when (filter) {
-                    RequestFilter.REQUEST -> EmptyIllustration(
+                    BuddiesFilter.REQUEST -> EmptyIllustration(
                         icon = Icons.Outlined.PersonAdd,
                         title = "No requests",
                         subtitle = "Friend requests people send you appear here.",
                     )
-                    RequestFilter.ACTIVE -> EmptyIllustration(
+                    BuddiesFilter.ACTIVE -> EmptyIllustration(
                         icon = Icons.Outlined.Schedule,
                         title = "Nothing waiting",
                         subtitle = "Requests you sent that are still waiting appear here.",
                     )
-                    RequestFilter.BUDDIES -> EmptyIllustration(
+                    BuddiesFilter.BUDDIES -> EmptyIllustration(
                         icon = Icons.Outlined.People,
                         title = "No buddies yet",
                         subtitle = "Friends you accept appear here.",
                     )
                 }
+                Text(
+                    "Swipe left or right to change filter.",
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 24.dp),
+                )
             }
         } else {
             LazyColumn(
@@ -176,19 +245,47 @@ fun RequestScreen(
                 items(shown, key = { it.chatId }) { contact ->
                     Box(Modifier.animateItem()) {
                         when (filter) {
-                            RequestFilter.REQUEST -> RequestRow(
+                            BuddiesFilter.REQUEST -> RequestRow(
                                 contact = contact,
                                 onOpen = { onOpenProfile(contact) },
                                 onAccept = { scope.launch { repository.acceptRequest(contact.username) } },
                                 onDecline = { scope.launch { repository.declineRequest(contact.username) } },
                             )
-                            RequestFilter.ACTIVE -> ActiveRow(contact) { onOpenProfile(contact) }
-                            RequestFilter.BUDDIES -> BuddyRow(contact) { onOpenChat(contact) }
+                            BuddiesFilter.ACTIVE -> ActiveRow(contact) { onOpenProfile(contact) }
+                            BuddiesFilter.BUDDIES -> BuddyRow(contact) { onOpenChat(contact) }
                         }
                     }
                 }
                 item { Spacer(Modifier.height(84.dp)) }
             }
+        }
+        }
+        // While swiping, a small pill at the edge the new
+        // filter is coming from names it, fading in as the
+        // drag approaches the change threshold.
+        if (swipeProgress > 0f) {
+            val target = if (animatedDragX < 0f) nextFilter else prevFilter
+            Box(
+                Modifier.align(if (animatedDragX < 0f) Alignment.CenterEnd else Alignment.CenterStart)
+                    .padding(horizontal = 12.dp)
+                    .graphicsLayer {
+                        alpha = swipeProgress
+                        scaleX = 0.85f + 0.15f * swipeProgress
+                        scaleY = 0.85f + 0.15f * swipeProgress
+                    }
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                    .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape),
+            ) {
+                Text(
+                    target.label,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.W700,
+                    color = TabutColors.Blue,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                )
+            }
+        }
         }
     }
 }
@@ -199,10 +296,10 @@ private fun RequestRow(contact: Contact, onOpen: () -> Unit, onAccept: () -> Uni
         Modifier.fillMaxWidth().clickable(onClick = onOpen).padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        AvatarImage(contact.username, contact.name, size = 52.dp)
-        Column(Modifier.weight(1f).padding(horizontal = 13.dp)) {
-            Text(contact.name, fontSize = 17.sp, fontWeight = FontWeight.W600, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text("@${contact.username}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        AvatarImage(contact.username, contact.name, size = AppDimens.AvatarLg)
+        Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
+            Text(contact.name, fontSize = AppDimens.TextRowTitle, fontWeight = FontWeight.W600, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text("@${contact.username}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Button(
             onClick = onAccept,
@@ -227,10 +324,10 @@ private fun ActiveRow(contact: Contact, onOpen: () -> Unit) {
         Modifier.fillMaxWidth().clickable(onClick = onOpen).padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        AvatarImage(contact.username, contact.name, size = 52.dp)
-        Column(Modifier.weight(1f).padding(horizontal = 13.dp)) {
-            Text(contact.name, fontSize = 17.sp, fontWeight = FontWeight.W600, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text("@${contact.username}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        AvatarImage(contact.username, contact.name, size = AppDimens.AvatarLg)
+        Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
+            Text(contact.name, fontSize = AppDimens.TextRowTitle, fontWeight = FontWeight.W600, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text("@${contact.username}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, shape = RoundedCornerShape(50)) {
             Row(
@@ -251,10 +348,10 @@ private fun BuddyRow(contact: Contact, onOpen: () -> Unit) {
         Modifier.fillMaxWidth().clickable(onClick = onOpen).padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        AvatarImage(contact.username, contact.name, size = 52.dp)
-        Column(Modifier.weight(1f).padding(horizontal = 13.dp)) {
-            Text(contact.name, fontSize = 17.sp, fontWeight = FontWeight.W600, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text("@${contact.username}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        AvatarImage(contact.username, contact.name, size = AppDimens.AvatarLg)
+        Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
+            Text(contact.name, fontSize = AppDimens.TextRowTitle, fontWeight = FontWeight.W600, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text("@${contact.username}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }

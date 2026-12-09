@@ -267,7 +267,7 @@ fun StoriesScreen(session: Session, api: ApiClient, repository: ChatRepository, 
                 IconButton({ settingsOpen = true }) { Icon(Icons.Outlined.MoreVert, "Story settings", Modifier.size(24.dp)) }
             }
             if (mediaBusy) LinearProgressIndicator(Modifier.fillMaxWidth(), color = TabutColors.Blue)
-            // Buddies live in the Request tab now; Story is just
+            // Buddies live in the Buddies tab now; Story is just
             // stories, with bigger tiles (2 columns).
             Box(Modifier.fillMaxSize()) {
                 when {

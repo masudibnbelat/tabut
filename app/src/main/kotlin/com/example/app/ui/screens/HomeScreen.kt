@@ -2,12 +2,16 @@ package com.example.app.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
@@ -70,6 +74,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -78,7 +83,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -105,6 +113,7 @@ import com.example.app.ui.theme.scaled
 import com.example.app.ui.components.pressScale
 import com.example.app.ui.theme.AppDimens
 import com.example.app.ui.theme.TabutColors
+import com.example.app.ui.theme.destructiveRed
 import kotlinx.coroutines.launch
 import com.example.app.ui.components.ChatRoundIcon
 
@@ -237,7 +246,7 @@ fun HomeScreen(
                     contentColor = Color.White,
                     shape = CircleShape,
                     modifier = Modifier.size(AppDimens.FabSize.scaled()).pressScale(remember { MutableInteractionSource() }, 0.92f),
-                ) { Icon(Icons.Outlined.Add, "New chat or group", Modifier.size(32.dp)) }
+                ) { Icon(Icons.Outlined.Add, "New chat or group", Modifier.size(34.dp)) }
             }
         },
         bottomBar = {
@@ -258,7 +267,7 @@ fun HomeScreen(
         when (page) {
             0 -> Column(Modifier.fillMaxSize().padding(padding)) {
                 Row(
-                    Modifier.fillMaxWidth().padding(start = 18.dp, end = 16.dp, top = 6.dp),
+                    Modifier.fillMaxWidth().padding(start = 18.dp, end = 16.dp, top = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
@@ -281,12 +290,12 @@ fun HomeScreen(
                                     eyeTapSignal++
                                 }
                             },
-                            modifier = Modifier.size(46.dp)
+                            modifier = Modifier.size(52.dp)
                                 .clip(CircleShape)
                                 .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                                 .pressScale(remember { MutableInteractionSource() }, 0.9f),
                         ) {
-                            Icon(Icons.Outlined.Visibility, "Share", Modifier.size(27.dp))
+                            Icon(Icons.Outlined.Visibility, "Share", Modifier.size(30.dp))
                         }
                         // While a camera/screen share is live, a
                         // red dot sits at the eye's centre — the
@@ -296,7 +305,7 @@ fun HomeScreen(
                         if (shareLive) {
                             Box(
                                 Modifier.align(Alignment.Center)
-                                    .size(10.dp).clip(CircleShape).background(TabutColors.CallRed)
+                                    .size(11.dp).clip(CircleShape).background(TabutColors.CallRed)
                                     .border(1.5.dp, MaterialTheme.colorScheme.surfaceContainerHigh, CircleShape),
                             )
                         }
@@ -305,7 +314,7 @@ fun HomeScreen(
                 SearchPill(
                     value = search,
                     onValueChange = { search = it },
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                 )
                 ChatList(
                     contacts = filtered,
@@ -332,7 +341,7 @@ fun HomeScreen(
             // zero content insets — together the status-bar space is
             // applied exactly once, with no blank strip on top.
             1 -> Box(Modifier.fillMaxSize().padding(top = padding.calculateTopPadding(), bottom = padding.calculateBottomPadding())) {
-                RequestScreen(session, repository, onOpenChat, onOpenProfile)
+                BuddiesScreen(session, repository, onOpenChat, onOpenProfile)
             }
             2 -> Box(Modifier.fillMaxSize().padding(top = padding.calculateTopPadding(), bottom = padding.calculateBottomPadding())) { StoriesScreen(session, api, repository, onOpenChat) }
             3 -> SettingsScreen(
@@ -428,6 +437,29 @@ private fun ChatList(
     val rest = contacts.filterNot { it.pinned || it.kind == "note" }
     val showSections = filter == ChatFilter.ALL && !searching
 
+    // Swipe left or right anywhere on the list to change
+    // the filter: All → Unread → People → Group, wrapping
+    // around at the ends. The pills stay small and tappable;
+    // the swipe is just a faster way between them. The
+    // detector only takes over once the drag is clearly
+    // horizontal, so vertical list scrolling, taps and
+    // long-presses keep working — the same pattern as
+    // swipe-to-reply inside a chat.
+    val filters = ChatFilter.entries
+    val nextFilter = filters[(filter.ordinal + 1) % filters.size]
+    val prevFilter = filters[(filter.ordinal - 1 + filters.size) % filters.size]
+    var swiping by remember { mutableStateOf(false) }
+    var dragX by remember { mutableFloatStateOf(0f) }
+    val animatedDragX by animateFloatAsState(
+        targetValue = if (swiping) dragX else 0f,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "filterSwipe",
+    )
+    val density = LocalDensity.current
+    val swipeThresholdPx = with(density) { 64.dp.toPx() }
+    val maxDragPx = with(density) { 140.dp.toPx() }
+    val swipeProgress = (kotlin.math.abs(animatedDragX) / swipeThresholdPx).coerceIn(0f, 1f)
+
     Column(modifier.fillMaxSize()) {
         Row(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp),
@@ -437,6 +469,26 @@ private fun ChatList(
                 FilterPill(item.label, item == filter) { onFilter(item) }
             }
         }
+        Box(
+            Modifier.weight(1f).fillMaxWidth().pointerInput(filter) {
+                detectHorizontalDragGestures(
+                    onDragStart = { swiping = true; dragX = 0f },
+                    onHorizontalDrag = { change, dragAmount ->
+                        dragX = (dragX + dragAmount).coerceIn(-maxDragPx, maxDragPx)
+                        change.consume()
+                    },
+                    onDragEnd = {
+                        when {
+                            dragX <= -swipeThresholdPx -> onFilter(nextFilter)
+                            dragX >= swipeThresholdPx -> onFilter(prevFilter)
+                        }
+                        swiping = false
+                    },
+                    onDragCancel = { swiping = false },
+                )
+            },
+        ) {
+        Box(Modifier.fillMaxSize().graphicsLayer { translationX = animatedDragX * 0.45f }) {
         when {
             contacts.isEmpty() && searching -> {
                 Column(Modifier.fillMaxWidth()) {
@@ -449,13 +501,13 @@ private fun ChatList(
                     if (candidate.length >= 4 && candidate.all { it.isLetterOrDigit() || it == '.' || it == '_' }) {
                         BlueSectionLabel("Suggestions")
                         Row(
-                            Modifier.fillMaxWidth().clickable { onSuggest(candidate) }.padding(horizontal = 16.dp, vertical = 10.dp),
+                            Modifier.fillMaxWidth().clickable { onSuggest(candidate) }.padding(horizontal = 16.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            BuiltInAvatar(builtInAvatarIndex(candidate), size = 52.dp)
-                            Column(Modifier.weight(1f).padding(horizontal = 13.dp)) {
-                                Text(candidate, fontSize = 17.sp, fontWeight = FontWeight.W600)
-                                Text("@$candidate", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
+                            BuiltInAvatar(builtInAvatarIndex(candidate), size = AppDimens.AvatarLg)
+                            Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
+                                Text(candidate, fontSize = 18.sp, fontWeight = FontWeight.W600)
+                                Text("@$candidate", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 15.sp)
                             }
                             IconButton(onClick = { onSuggest(candidate) }) {
                                 Icon(Icons.Outlined.PersonAdd, "Add buddy", tint = TabutColors.Blue)
@@ -472,7 +524,7 @@ private fun ChatList(
                     Icon(
                         ChatRoundIcon,
                         null,
-                        Modifier.size(56.dp),
+                        Modifier.size(64.dp),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
                     )
                     Text(
@@ -482,13 +534,18 @@ private fun ChatList(
                             ChatFilter.PEOPLE -> "No people yet."
                             ChatFilter.GROUP -> "No groups yet."
                         },
-                        fontSize = 15.sp,
+                        fontSize = 16.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
                     )
+                    Text(
+                        "Swipe left or right to change filter.",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                    )
                 }
             }
-            else -> LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            else -> LazyColumn(modifier = Modifier.fillMaxSize()) {
                 if (showSections) {
                     if (pinned.isNotEmpty()) {
                         item { BlueSectionLabel("Pinned") }
@@ -507,8 +564,36 @@ private fun ChatList(
                         Box(Modifier.animateItem()) { ChatRow(contact, presence[contact.username], onOpen = { onOpen(contact) }, onMenu = { menuFor = contact }) }
                     }
                 }
-                item { Spacer(Modifier.height(84.dp)) }
+                item { Spacer(Modifier.height(96.dp)) }
             }
+        }
+        }
+        // While swiping, a small pill at the edge the new
+        // filter is coming from names it, fading in as the
+        // drag approaches the change threshold.
+        if (swipeProgress > 0f) {
+            val target = if (animatedDragX < 0f) nextFilter else prevFilter
+            Box(
+                Modifier.align(if (animatedDragX < 0f) Alignment.CenterEnd else Alignment.CenterStart)
+                    .padding(horizontal = 12.dp)
+                    .graphicsLayer {
+                        alpha = swipeProgress
+                        scaleX = 0.85f + 0.15f * swipeProgress
+                        scaleY = 0.85f + 0.15f * swipeProgress
+                    }
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                    .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape),
+            ) {
+                Text(
+                    target.label,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.W700,
+                    color = TabutColors.Blue,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                )
+            }
+        }
         }
     }
 
@@ -518,9 +603,9 @@ private fun ChatList(
     menuFor?.let { contact ->
         TabutBottomSheet(onDismiss = { menuFor = null }) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                AvatarImage(contact.username, contact.name, size = 52.dp, kind = contact.kind)
-                Column(Modifier.weight(1f).padding(start = 13.dp)) {
-                    Text(contact.name, fontSize = 17.sp, fontWeight = FontWeight.W700, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                AvatarImage(contact.username, contact.name, size = 60.dp, kind = contact.kind)
+                Column(Modifier.weight(1f).padding(start = 14.dp)) {
+                    Text(contact.name, fontSize = 18.sp, fontWeight = FontWeight.W700, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
                         when {
                             contact.kind == "group" -> if (contact.members.size == 1) "Group · 1 member" else "Group · ${contact.members.size} members"
@@ -586,7 +671,7 @@ private fun ChatList(
             Text("This removes the chat and its messages from this phone.", color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(18.dp))
             Surface(
-                color = TabutColors.DeleteRedDark,
+                color = destructiveRed(),
                 shape = RoundedCornerShape(AppDimens.RadiusPill),
                 modifier = Modifier.fillMaxWidth().clickableScale(0.97f) {
                     scope.launch { repository.deleteChat(contact.chatId) }
@@ -634,63 +719,78 @@ private fun ChatMenuRow(icon: ImageVector, label: String, destructive: Boolean =
 @Composable
 private fun ChatRow(contact: Contact, online: Boolean?, onOpen: () -> Unit, onMenu: () -> Unit) {
     val rowInteraction = remember { MutableInteractionSource() }
+    // Messenger-scale row: 66dp avatar, 17sp name, 15sp
+    // preview, ~86dp tall. Unread chats read bolder and
+    // darker, the way Messenger marks them.
+    val unread = contact.unread > 0
     Row(
         modifier = Modifier.fillMaxWidth()
             .pressScale(rowInteraction, 0.98f)
             .combinedClickable(interactionSource = rowInteraction, indication = null, onClick = onOpen, onLongClick = onMenu)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         AvatarImage(
             username = contact.username,
             name = contact.name.ifBlank { contact.username },
-            size = if (contact.kind == "group") 50.dp else AppDimens.AvatarLg,
+            size = AppDimens.AvatarLg,
             kind = contact.kind,
             online = if (contact.kind == "chat") (online ?: false) else null,
         )
-        Column(Modifier.weight(1f).padding(horizontal = 13.dp)) {
+        Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     contact.name.ifBlank { contact.username },
                     fontSize = AppDimens.TextRowTitle,
-                    fontWeight = FontWeight.W600,
+                    lineHeight = 21.sp,
+                    fontWeight = if (unread) FontWeight.W700 else FontWeight.W600,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
                 if (contact.muted) {
-                    Icon(Icons.Outlined.NotificationsOff, null, Modifier.padding(start = 4.dp).size(17.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Icon(Icons.Outlined.NotificationsOff, null, Modifier.padding(start = 4.dp).size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 if (contact.lastTime > 0L) {
                     Text(
                         formatChatTime(contact.lastTime),
                         fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = if (unread) TabutColors.Blue else MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontWeight = if (unread) FontWeight.W700 else FontWeight.Normal,
                         modifier = Modifier.padding(start = 8.dp),
                     )
                 }
             }
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 3.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
                 val subtitle = cleanPreview(contact)
                 subtitleIcon(subtitle)?.let { (icon, tint) ->
-                    Icon(icon, null, Modifier.size(15.dp), tint = tint)
-                    Spacer(Modifier.width(5.dp))
+                    Icon(icon, null, Modifier.size(17.dp), tint = tint)
+                    Spacer(Modifier.width(6.dp))
                 }
                 Text(
                     subtitle,
-                    fontSize = AppDimens.TextCaption,
-                    color = if (subtitle.contains("Missed")) TabutColors.DeleteRed else MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontWeight = if (subtitle.contains("Missed")) FontWeight.W700 else FontWeight.Normal,
+                    fontSize = 15.sp,
+                    lineHeight = 19.sp,
+                    color = when {
+                        subtitle.contains("Missed") -> TabutColors.DeleteRed
+                        unread -> MaterialTheme.colorScheme.onSurface
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    fontWeight = when {
+                        subtitle.contains("Missed") -> FontWeight.W700
+                        unread -> FontWeight.W600
+                        else -> FontWeight.Normal
+                    },
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                if (contact.unread > 0) {
+                if (unread) {
                     Badge(
                         containerColor = TabutColors.Blue,
                         contentColor = Color.White,
                         modifier = Modifier.padding(start = 8.dp),
-                    ) { Text(if (contact.unread > 99) "99+" else contact.unread.toString(), fontSize = 11.sp) }
+                    ) { Text(if (contact.unread > 99) "99+" else contact.unread.toString(), fontSize = 12.sp, fontWeight = FontWeight.W700) }
                 }
             }
         }

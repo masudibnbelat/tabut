@@ -25,6 +25,7 @@ import com.example.app.ui.components.TabutBottomSheet
 import com.example.app.ui.components.clickableScale
 import com.example.app.ui.theme.AppDimens
 import com.example.app.ui.theme.TabutColors
+import com.example.app.ui.theme.destructiveRed
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -97,7 +98,7 @@ fun DeleteAccountSheet(wordsSet: Boolean?, username: String, api: ApiClient, onS
         if (wordsSet != false) {
             Spacer(Modifier.height(16.dp))
             Surface(
-                color = TabutColors.DeleteRedDark,
+                color = destructiveRed(),
                 shape = RoundedCornerShape(AppDimens.RadiusPill),
                 modifier = Modifier.fillMaxWidth().clickableScale(0.97f) {
                     if (!busy) {
@@ -153,7 +154,7 @@ fun LinkedDevicesSheet(onDismiss: () -> Unit, onAdd: () -> Unit) {
             Text("Tabut will forget ${device.name} on this phone. It does not log that device out — linked devices are only listed here, they are not synced.", color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(18.dp))
             Surface(
-                color = TabutColors.DeleteRedDark,
+                color = destructiveRed(),
                 shape = RoundedCornerShape(AppDimens.RadiusPill),
                 modifier = Modifier.fillMaxWidth().clickableScale(0.97f) { store.remove(device.id); devices = store.load(); removing = null },
             ) {

@@ -98,6 +98,7 @@ import com.example.app.data.remote.ApiClient
 import com.example.app.ui.theme.AppDimens
 import com.example.app.ui.theme.scaled
 import com.example.app.ui.theme.TabutColors
+import com.example.app.ui.theme.destructiveRed
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -105,9 +106,9 @@ import java.util.Locale
 import kotlin.math.abs
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.shrinkHorizontally
-import androidx.compose.material.icons.outlined.PersonAdd
+import androidx.compose.material.icons.outlined.People
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.rounded.PersonAdd
+import androidx.compose.material.icons.rounded.People
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material.icons.outlined.ContentCopy
@@ -874,7 +875,7 @@ fun AvatarImage(
             BuiltInAvatar(builtInAvatarIndex(if (username.isBlank()) name else username, kind), size = size)
         }
         if (online != null) {
-            val dot = (scaledSize.value * 0.26f).dp.coerceIn(10.dp, 18.dp)
+            val dot = (scaledSize.value * 0.26f).dp.coerceIn(12.dp, 20.dp)
             Box(
                 Modifier
                     .align(Alignment.BottomEnd)
@@ -917,10 +918,10 @@ fun SearchPill(
         color = MaterialTheme.colorScheme.surfaceContainer,
     ) {
         Row(
-            Modifier.fillMaxSize().padding(horizontal = 14.dp),
+            Modifier.fillMaxSize().padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(Icons.Outlined.Search, null, Modifier.size(AppDimens.IconMd), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            Icon(Icons.Outlined.Search, null, Modifier.size(26.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
             BasicTextField(
                 value = value,
                 onValueChange = onValueChange,
@@ -928,29 +929,29 @@ fun SearchPill(
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = if (onSearch != null) ImeAction.Search else ImeAction.Default),
                 keyboardActions = KeyboardActions(onSearch = { onSearch?.invoke() }),
-                textStyle = TextStyle(color = MaterialTheme.colorScheme.onSurface, fontSize = AppDimens.TextBody),
+                textStyle = TextStyle(color = MaterialTheme.colorScheme.onSurface, fontSize = 17.sp),
                 decorationBox = { inner ->
                     if (value.isEmpty()) {
-                        Text(placeholder, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = AppDimens.TextBody)
+                        Text(placeholder, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 17.sp)
                     }
                     inner()
                 },
             )
             if (value.isNotEmpty()) {
-                IconButton(onClick = { onValueChange("") }, modifier = Modifier.size(32.dp)) {
-                    Icon(Icons.Outlined.Close, "Clear search", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                IconButton(onClick = { onValueChange("") }, modifier = Modifier.size(34.dp)) {
+                    Icon(Icons.Outlined.Close, "Clear search", Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
             if (onSearch != null) {
                 Box(
                     Modifier
-                        .size(36.dp)
+                        .size(38.dp)
                         .clip(CircleShape)
                         .background(TabutColors.Blue)
                         .clickableScale(0.92f) { onSearch() },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.Outlined.Search, "Search", Modifier.size(19.dp), tint = Color.White)
+                    Icon(Icons.Outlined.Search, "Search", Modifier.size(20.dp), tint = Color.White)
                 }
             }
         }
@@ -1000,9 +1001,9 @@ fun BlueSectionLabel(text: String, modifier: Modifier = Modifier) {
     Text(
         text,
         color = TabutColors.Blue,
-        fontSize = AppDimens.TextBody,
+        fontSize = 17.sp,
         fontWeight = FontWeight.W700,
-        modifier = modifier.padding(start = 16.dp, top = 14.dp, bottom = 4.dp),
+        modifier = modifier.padding(start = 16.dp, top = 18.dp, bottom = 6.dp),
     )
 }
 
@@ -1061,7 +1062,7 @@ fun SettingRowCard(
     Surface(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 5.dp).clickableScale(0.98f, onClick),
         shape = RoundedCornerShape(AppDimens.RadiusLg),
-        color = if (destructive) TabutColors.DeleteRedDark else MaterialTheme.colorScheme.surfaceContainerLow,
+        color = if (destructive) destructiveRed() else MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
         Row(Modifier.padding(horizontal = 16.dp, vertical = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             if (leading != null) leading() else IconTile(icon, destructive = destructive)
@@ -1420,7 +1421,7 @@ fun formatLastSeen(timestamp: Long?): String {
 private fun Color.luminance(): Float = (0.299f * red + 0.587f * green + 0.114f * blue)
 
 /**
- * The app's main bottom navigation (Chats / Request / Story /
+ * The app's main bottom navigation (Chats / Buddies / Story /
  * Settings), shared by Home and Black Hole so both show the
  * same bar. [selectedTab] is 0..3; pass -1 where no tab is
  * current (Black Hole), and tapping a tab there leaves Black
@@ -1439,14 +1440,14 @@ fun MainBottomNav(selectedTab: Int, onSelect: (Int) -> Unit) {
                 // and the icons never shift when the selected
                 // pill grows its label.
                 modifier = Modifier.fillMaxWidth().navigationBarsPadding()
-                    .padding(start = 8.dp, end = 8.dp, top = 6.dp, bottom = 16.dp),
+                    .padding(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 MainBottomTab("Chats", ChatRoundIcon, ChatRoundIconFilled, selectedTab == 0, Modifier.weight(1f)) { onSelect(0) }
                 MainBottomTab(
-                    "Request",
-                    Icons.Outlined.PersonAdd,
-                    Icons.Rounded.PersonAdd,
+                    "Buddies",
+                    Icons.Outlined.People,
+                    Icons.Rounded.People,
                     selectedTab == 1,
                     Modifier.weight(1f),
                 ) { onSelect(1) }
@@ -1485,7 +1486,7 @@ private fun MainBottomTab(label: String, icon: ImageVector, selectedIcon: ImageV
         label = "bottomTabIconTint",
     )
     val pillWidth by androidx.compose.animation.core.animateDpAsState(
-        targetValue = if (selected) 58.dp else 44.dp,
+        targetValue = if (selected) 64.dp else 48.dp,
         animationSpec = androidx.compose.animation.core.spring(
             dampingRatio = androidx.compose.animation.core.Spring.DampingRatioMediumBouncy,
             stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow,
@@ -1495,13 +1496,13 @@ private fun MainBottomTab(label: String, icon: ImageVector, selectedIcon: ImageV
     // The whole slot is the tap target, not just the pill:
     // taps beside an icon still hit its tab.
     Box(
-        modifier = modifier.height(52.dp).clickableScale(0.92f, onClick),
+        modifier = modifier.height(56.dp).clickableScale(0.92f, onClick),
         contentAlignment = Alignment.Center,
     ) {
         Surface(
             color = container,
             shape = RoundedCornerShape(AppDimens.RadiusPill),
-            modifier = Modifier.width(pillWidth).height(38.dp),
+            modifier = Modifier.width(pillWidth).height(42.dp),
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(
