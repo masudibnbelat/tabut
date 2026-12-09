@@ -192,20 +192,49 @@ fun TabutRoot(app: TabutApplication, inPip: Boolean = false) {
     var initialUsername by remember { mutableStateOf("") }
     // Notifications appear as a small toast sliding down from the top.
     val scope = rememberCoroutineScope()
+    // Reads a picked document's bytes. The picker list can
+    // hold a file that moved or was deleted after the scan;
+    // its content URI then fails with ENOENT. When the scan
+    // recorded a real path, fall back to reading that path
+    // directly (all-files access makes it readable).
+    fun readDocumentBytes(uri: android.net.Uri, path: String): ByteArray {
+        val context = app.applicationContext
+        try {
+            return context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                ?: error("Could not read file.")
+        } catch (e: java.io.FileNotFoundException) {
+            if (path.isNotBlank()) {
+                val file = java.io.File(path)
+                if (file.exists()) return file.readBytes()
+            }
+            throw e
+        }
+    }
+    fun documentSendFailure(e: Throwable) {
+        if (e is java.io.FileNotFoundException) {
+            // Stale picker entry: refresh the scan so the
+            // dead entry disappears, and say what happened
+            // instead of showing the raw ENOENT text.
+            com.example.app.data.local.DeviceMediaCache.warmUp(app.applicationContext, force = true)
+            TabutToast.show("This file moved or was deleted. The list is refreshing — tap it again.")
+        } else {
+            TabutToast.show(e.message ?: "Could not send document.")
+        }
+    }
     val documentPicker = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
         val contact = selectedContact
         if (uri != null && contact != null) scope.launch {
             runCatching {
                 val context = app.applicationContext
                 val mime = context.contentResolver.getType(uri) ?: "application/octet-stream"
-                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("Could not read file.")
+                val bytes = readDocumentBytes(uri, "")
                 var name = "document"
                 context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
                     val index = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
                     if (index >= 0 && cursor.moveToFirst()) name = cursor.getString(index) ?: name
                 }
                 app.chatRepository.sendMedia(contact.username, contact.chatId, bytes, mime, name, com.example.app.data.model.MessageKind.DOCUMENT) {}
-            }.onFailure { TabutToast.show(it.message ?: "Could not send document.") }
+            }.onFailure { documentSendFailure(it) }
         }
     }
 
@@ -455,16 +484,16 @@ fun TabutRoot(app: TabutApplication, inPip: Boolean = false) {
                         chatId = null,
                         initialTab = 0,
                         onBrowse = { documentsOpen = false; documentPicker.launch(arrayOf("*/*")) },
-                        onPick = { uri, name ->
+                        onPick = { uri, name, path ->
                             documentsOpen = false
                             val contact = selectedContact
                             if (contact != null) scope.launch {
                                 runCatching {
                                     val context = app.applicationContext
                                     val mime = context.contentResolver.getType(uri) ?: "application/octet-stream"
-                                    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("Could not read file.")
+                                    val bytes = readDocumentBytes(uri, path)
                                     app.chatRepository.sendMedia(contact.username, contact.chatId, bytes, mime, name, com.example.app.data.model.MessageKind.DOCUMENT) {}
-                                }.onFailure { TabutToast.show(it.message ?: "Could not send document.") }
+                                }.onFailure { documentSendFailure(it) }
                             }
                         },
                         onBack = { documentsOpen = false },

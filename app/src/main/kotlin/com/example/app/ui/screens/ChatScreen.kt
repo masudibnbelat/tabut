@@ -898,6 +898,19 @@ fun ChatScreen(
                         selected = isSelectedItem,
                         onSelect = { selectedMessage = it },
                         onOpenMedia = { viewingMedia = it },
+                        onOpenDocument = { doc ->
+                            // Make sure the file is really on
+                            // this phone first (it may have
+                            // been purged or never finished
+                            // downloading), then hand it to
+                            // whichever app opens its type.
+                            scope.launch {
+                                val ready = repository.ensureMedia(doc)
+                                val file = ready.mediaPath?.let { java.io.File(it) }?.takeIf { it.exists() }
+                                if (file != null) openDocument(context, file)
+                                else com.example.app.ui.components.TabutToast.show("This file is not available on this phone yet.")
+                            }
+                        },
                         onForward = { forwardTarget = it },
                     )
                 }
@@ -1236,6 +1249,7 @@ private fun MessageBubble(
     onReply: (ChatMessage) -> Unit,
     onSelect: (ChatMessage) -> Unit,
     onOpenMedia: (ChatMessage) -> Unit,
+    onOpenDocument: (ChatMessage) -> Unit,
     onForward: (ChatMessage) -> Unit,
 ) {
     if (message.kind == MessageKind.SYSTEM) {
@@ -1391,7 +1405,11 @@ private fun MessageBubble(
                     onOpen = { onOpenMedia(message) },
                     onLongPress = { onSelect(message) },
                 )
-                message.kind == MessageKind.DOCUMENT -> DocumentRow(message, mine, textColor) { onSelect(message) }
+                message.kind == MessageKind.DOCUMENT -> DocumentRow(
+                    message, mine, textColor,
+                    onTap = { onOpenDocument(message) },
+                    onLongPress = { onSelect(message) },
+                )
                 else -> if (message.text.isNotBlank()) Text(message.text, color = textColor, fontSize = 16.sp, lineHeight = 21.sp)
             }
             // A voice bubble carries its lock, time and ticks in
@@ -1479,8 +1497,7 @@ private fun ForwardButton(onClick: () -> Unit) {
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun DocumentRow(message: ChatMessage, mine: Boolean, textColor: Color, onLongPress: () -> Unit) {
-    val context = LocalContext.current
+private fun DocumentRow(message: ChatMessage, mine: Boolean, textColor: Color, onTap: () -> Unit, onLongPress: () -> Unit) {
     val file = message.mediaPath?.let { java.io.File(it) }?.takeIf { it.exists() }
     val downloading = file == null && message.mediaId != null && !message.mediaUnavailable
     val extension = (message.fileName ?: file?.name ?: "")
@@ -1495,7 +1512,10 @@ private fun DocumentRow(message: ChatMessage, mine: Boolean, textColor: Color, o
     Row(
         Modifier.clip(RoundedCornerShape(14.dp))
             .combinedClickable(
-                onClick = { if (file != null) openDocument(context, file) },
+                // Always tappable: when the file is missing
+                // the tap re-downloads it first instead of
+                // doing nothing.
+                onClick = onTap,
                 onLongClick = onLongPress,
             )
             .padding(vertical = 2.dp),
@@ -1539,19 +1559,23 @@ private fun DocumentRow(message: ChatMessage, mine: Boolean, textColor: Color, o
 }
 
 private fun openDocument(context: android.content.Context, file: java.io.File) {
-    val mime = android.webkit.MimeTypeMap.getSingleton()
-        .getMimeTypeFromExtension(file.extension.lowercase())
-        ?: "application/octet-stream"
-    val uri = androidx.core.content.FileProvider.getUriForFile(
-        context,
-        "${context.packageName}.fileprovider",
-        file,
-    )
-    val intent = Intent(Intent.ACTION_VIEW).apply {
-        setDataAndType(uri, mime)
-        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-    }
-    runCatching { context.startActivity(intent) }.onFailure {
+    runCatching {
+        val uri = androidx.core.content.FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            file,
+        )
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, com.example.app.ui.components.documentMimeType(file.name))
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            // The ClipData carries the read grant to viewer
+            // apps that hand the file to another activity;
+            // without it some viewers report the file as
+            // missing (ENOENT) even though it exists.
+            clipData = android.content.ClipData.newRawUri(file.name, uri)
+        }
+        context.startActivity(intent)
+    }.onFailure {
         com.example.app.ui.components.TabutToast.show("No app can open this file")
     }
 }

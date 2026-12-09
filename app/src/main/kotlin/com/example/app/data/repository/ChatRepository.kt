@@ -336,7 +336,7 @@ class ChatRepository(
                     effName = fileName.substringBeforeLast('.', fileName) + ".mp4"
                 } else if (!com.example.app.data.media.MediaConverter.isMp4(bytes)) {
                     _warnings.tryEmit("This video could not be converted to MP4, so it was not sent.")
-                    val dir = java.io.File(appContext.cacheDir, "media").apply { mkdirs() }
+                    val dir = mediaDir()
                     val localFile = java.io.File(dir, "$id.${fileName.substringAfterLast('.', "bin").take(8)}")
                     localFile.writeBytes(bytes)
                     val blocked = ChatMessage(
@@ -351,6 +351,26 @@ class ChatRepository(
                 }
             }
             else -> Unit
+        }
+        // The server caps uploads (image 16 MB, everything
+        // else 100 MB). Say so plainly here instead of
+        // letting the upload fail with a server error.
+        val sizeLimit = if (kind == MessageKind.IMAGE) 16L * 1024 * 1024 else 100L * 1024 * 1024
+        if (effBytes.size >= sizeLimit) {
+            val dir = mediaDir()
+            val extension = effName.substringAfterLast('.', "bin").take(8)
+            val localFile = java.io.File(dir, "$id.$extension")
+            localFile.writeBytes(effBytes)
+            val blocked = ChatMessage(
+                id = id, chatId = chatId, text = "", mine = true, kind = kind,
+                status = DeliveryStatus.PENDING, mediaKind = kind.wire, fileName = effName,
+                mediaPath = localFile.absolutePath, encrypted = false, localOnly = true,
+                durationSec = durationSec, waveform = waveform,
+            )
+            putMessage(blocked)
+            touchContact(to, chatId, blocked.preview)
+            _warnings.tryEmit("This file is larger than ${sizeLimit / (1024 * 1024)} MB, so it was not sent.")
+            return blocked
         }
         // File name, voice length and waveform ride inside the
         // wrapped key material — they are never sent readable.
@@ -369,7 +389,7 @@ class ChatRepository(
         val encrypted = wrappedKey != null || groupCipher != null
         if (!encrypted) {
             // Fail closed: media is never uploaded readable.
-            val dir = java.io.File(appContext.cacheDir, "media").apply { mkdirs() }
+            val dir = mediaDir()
             val extension = effName.substringAfterLast('.', "bin").take(8)
             val localFile = java.io.File(dir, "$id.$extension")
             localFile.writeBytes(effBytes)
@@ -408,7 +428,7 @@ class ChatRepository(
         val mediaId = api.uploadMedia(token, uploadKind, uploadBytes) { sent, total ->
             onProgress(if (total <= 0) 0 else sent * 100 / total)
         }
-        val dir = java.io.File(appContext.cacheDir, "media").apply { mkdirs() }
+        val dir = mediaDir()
         val extension = effName.substringAfterLast('.', "bin").take(8)
         val localFile = java.io.File(dir, "$id.$extension")
         localFile.writeBytes(effBytes)
@@ -1570,6 +1590,16 @@ class ChatRepository(
         java.util.Collections.synchronizedSet(mutableSetOf<String>())
 
     /**
+     * Where chat media files live on this phone. Permanent
+     * app storage, NOT the cache folder: the system (and
+     * cache-cleaner apps) can purge the cache at any time,
+     * which used to leave documents pointing at files that
+     * no longer exist — taps then failed with ENOENT.
+     */
+    private fun mediaDir(): java.io.File =
+        java.io.File(appContext.filesDir, "media").apply { mkdirs() }
+
+    /**
      * Makes sure a media message's file is on this phone,
      * downloading and decrypting it if needed. Returns the
      * up-to-date message. A network failure leaves the message
@@ -1578,7 +1608,26 @@ class ChatRepository(
      */
     suspend fun ensureMedia(message: ChatMessage): ChatMessage {
         val path = message.mediaPath
-        if (path != null && java.io.File(path).exists()) return message
+        if (path != null && java.io.File(path).exists()) {
+            // Files downloaded by older builds sit in the
+            // cache folder; move survivors into permanent
+            // storage so they keep opening.
+            val file = java.io.File(path)
+            val dir = mediaDir()
+            if (!file.absolutePath.startsWith(dir.absolutePath)) {
+                val moved = java.io.File(dir, file.name)
+                val ok = runCatching {
+                    file.copyTo(moved, overwrite = true)
+                    file.delete()
+                }.isSuccess
+                if (ok) {
+                    val updated = message.copy(mediaPath = moved.absolutePath)
+                    putMessage(updated)
+                    return updated
+                }
+            }
+            return message
+        }
         if (message.mediaId == null || message.mediaUnavailable) return message
         return downloadAndDecryptMedia(message, message.mediaKey)
     }
@@ -1604,8 +1653,7 @@ class ChatRepository(
             } else {
                 downloaded
             }
-            val dir = java.io.File(appContext.cacheDir, "media")
-            dir.mkdirs()
+            val dir = mediaDir()
             val extension = message.fileName?.substringAfterLast('.', "bin") ?: "bin"
             val file = java.io.File(dir, "${message.id}.$extension")
             file.writeBytes(bytes)

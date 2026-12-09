@@ -57,7 +57,7 @@ private val linkRegex = Regex("https?://[^\\s]+", RegexOption.IGNORE_CASE)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun MediaFilesScreen(repository: ChatRepository, chatId: String?, initialTab: Int, onBrowse: (() -> Unit)? = null, onPick: ((Uri, String) -> Unit)? = null, onBack: () -> Unit) {
+fun MediaFilesScreen(repository: ChatRepository, chatId: String?, initialTab: Int, onBrowse: (() -> Unit)? = null, onPick: ((Uri, String, String) -> Unit)? = null, onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var messages by remember(chatId) { mutableStateOf<List<ChatMessage>>(emptyList()) }
@@ -117,7 +117,12 @@ fun MediaFilesScreen(repository: ChatRepository, chatId: String?, initialTab: In
     val canScan = allFilesAccess || storageGranted || android.os.Build.VERSION.SDK_INT >= 33
     LaunchedEffect(chatId, storageGranted, allFilesAccess, scanNonce) {
         if (chatId == null && canScan) {
-            com.example.app.data.local.DeviceMediaCache.warmUp(context, force = scanNonce > 0)
+            // Always rescan when the picker opens: the
+            // cached list shows instantly, and the fresh
+            // scan replaces it in the background, so files
+            // that moved or were deleted (the ENOENT send
+            // failure) disappear before they can be tapped.
+            com.example.app.data.local.DeviceMediaCache.warmUp(context, force = true)
         }
     }
     val shownDeviceDocs = deviceDocs.filter { doc ->
@@ -152,21 +157,27 @@ fun MediaFilesScreen(repository: ChatRepository, chatId: String?, initialTab: In
 
     fun open(fileMessage: ChatMessage) {
         scope.launch {
-            var item = fileMessage
-            if (item.mediaPath == null && item.mediaId != null) {
-                repository.ensureMedia(item)
-                item = repository.messages(item.chatId).first().firstOrNull { it.id == item.id } ?: item
-            }
+            // ensureMedia re-downloads when the local file
+            // is missing (purged cache, earlier failure),
+            // not only when no path was ever recorded.
+            val item = repository.ensureMedia(fileMessage)
             val path = item.mediaPath
             if (path == null || !File(path).exists()) { message = "This file is not available on this phone."; return@launch }
-            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", File(path))
+            val file = File(path)
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
             val mime = when (item.kind) {
                 MessageKind.IMAGE, MessageKind.DRAWING -> "image/*"
                 MessageKind.VIDEO -> "video/*"
                 MessageKind.VOICE -> "audio/*"
-                else -> context.contentResolver.getType(uri) ?: "*/*"
+                else -> com.example.app.ui.components.documentMimeType(item.fileName ?: file.name)
             }
-            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW).apply { setDataAndType(uri, mime); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION) }) }.onFailure { message = "No app is installed to open this file." }
+            runCatching {
+                context.startActivity(Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri, mime)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    clipData = android.content.ClipData.newRawUri(file.name, uri)
+                })
+            }.onFailure { message = "No app is installed to open this file." }
         }
     }
 
@@ -266,7 +277,7 @@ fun MediaFilesScreen(repository: ChatRepository, chatId: String?, initialTab: In
                     else -> LazyColumn(Modifier.fillMaxSize()) {
                         items(shownDeviceDocs, key = { it.uri.toString() }) { doc ->
                             Row(
-                                Modifier.fillMaxWidth().clickable { onPick?.invoke(doc.uri, doc.name) }.padding(horizontal = 16.dp, vertical = 14.dp),
+                                Modifier.fillMaxWidth().clickable { onPick?.invoke(doc.uri, doc.name, doc.path) }.padding(horizontal = 16.dp, vertical = 14.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 val lower = doc.name.lowercase()

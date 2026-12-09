@@ -1531,3 +1531,34 @@ private fun MainBottomTab(label: String, icon: ImageVector, selectedIcon: ImageV
         }
     }
 }
+
+/**
+ * The MIME type for opening a document file. MimeTypeMap
+ * covers most extensions, but some Android builds return
+ * nothing for the Office formats, which left PDF/Word/
+ * Excel/PowerPoint files unopenable — so those are mapped
+ * explicitly here and MimeTypeMap is only the fallback.
+ */
+fun documentMimeType(fileName: String): String {
+    val extension = fileName.substringAfterLast('.', "").lowercase()
+    return when (extension) {
+        "pdf" -> "application/pdf"
+        "doc" -> "application/msword"
+        "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        "xls" -> "application/vnd.ms-excel"
+        "xlsx" -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        "ppt" -> "application/vnd.ms-powerpoint"
+        "pptx" -> "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+        "txt" -> "text/plain"
+        "csv" -> "text/csv"
+        "rtf" -> "application/rtf"
+        "zip" -> "application/zip"
+        "epub" -> "application/epub+zip"
+        "odt" -> "application/vnd.oasis.opendocument.text"
+        "ods" -> "application/vnd.oasis.opendocument.spreadsheet"
+        "odp" -> "application/vnd.oasis.opendocument.presentation"
+        else -> android.webkit.MimeTypeMap.getSingleton()
+            .getMimeTypeFromExtension(extension)
+            ?: "application/octet-stream"
+    }
+}

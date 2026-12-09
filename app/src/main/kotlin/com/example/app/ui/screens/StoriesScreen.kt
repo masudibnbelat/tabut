@@ -5,6 +5,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -80,6 +81,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -101,6 +103,7 @@ import com.example.app.ui.components.clickableScale
 import com.example.app.ui.theme.AppDimens
 import com.example.app.ui.theme.AppColors
 import com.example.app.ui.theme.TabutColors
+import com.example.app.ui.theme.scaled
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -493,46 +496,68 @@ private suspend fun loadStoryMediaBytes(story: Story, api: ApiClient, token: Str
 @Composable
 private fun TextStorySheet(onDismiss: () -> Unit, onPost: (String) -> Unit) {
     var text by remember { mutableStateOf("") }
-    com.example.app.ui.components.TabutBottomSheet(onDismiss = onDismiss, containerColor = TabutColors.Blue, padded = false) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(top = 18.dp, bottom = 26.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Text story", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.W700, modifier = Modifier.weight(1f))
-                Text("${text.length} / 200", color = Color.White.copy(alpha = 0.85f), fontSize = 13.sp)
-            }
+    // The reusable modal with its default raised container,
+    // border, drag handle and scrim — no colour override,
+    // so the sheet matches every other sheet in the app
+    // and follows the theme through the colour variables.
+    com.example.app.ui.components.TabutBottomSheet(onDismiss = onDismiss) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            com.example.app.ui.components.SheetTitle("Text story")
+            Spacer(Modifier.weight(1f))
             Surface(
-                Modifier.fillMaxWidth().padding(top = 14.dp).heightIn(min = 130.dp),
-                shape = RoundedCornerShape(16.dp),
-                color = Color.White,
+                shape = RoundedCornerShape(AppDimens.RadiusPill),
+                color = MaterialTheme.colorScheme.surfaceContainerHighest,
             ) {
-                BasicTextField(
-                    value = text,
-                    onValueChange = { text = it.take(200) },
-                    modifier = Modifier.fillMaxWidth().padding(14.dp),
-                    textStyle = TextStyle(color = TabutColors.TextDark, fontSize = 16.sp),
-                    decorationBox = { inner ->
-                        if (text.isEmpty()) Text("Write your story…", color = TabutColors.SecondaryLight, fontSize = 16.sp)
-                        inner()
-                    },
+                Text(
+                    "${text.length} / 200",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = AppDimens.TextCaption,
+                    fontWeight = FontWeight.W600,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                 )
             }
-            Row(Modifier.fillMaxWidth().padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Button(
-                    onClick = onDismiss,
-                    modifier = Modifier.weight(1f).height(50.dp),
-                    shape = RoundedCornerShape(25.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Color.Transparent, contentColor = Color.White),
-                    border = androidx.compose.foundation.BorderStroke(0.5.dp, Color.White.copy(alpha = 0.7f)),
-                    elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp, pressedElevation = 0.dp),
-                ) { Text("Cancel", fontWeight = FontWeight.W700) }
-                Button(
-                    onClick = { if (text.isNotBlank()) onPost(text.trim()) },
-                    enabled = text.isNotBlank(),
-                    modifier = Modifier.weight(1f).height(50.dp),
-                    shape = RoundedCornerShape(25.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = TabutColors.Blue, disabledContainerColor = Color.White.copy(alpha = 0.5f), disabledContentColor = TabutColors.Blue),
-                    elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp, pressedElevation = 0.dp),
-                ) { Text("Post story", fontWeight = FontWeight.W700) }
-            }
+        }
+        // The writing area sits recessed into the sheet: a
+        // card-tone surface with a hairline border, theme
+        // text colour and a brand-blue cursor.
+        Surface(
+            Modifier.fillMaxWidth().padding(top = AppDimens.SpaceMd).heightIn(min = 120.dp),
+            shape = RoundedCornerShape(AppDimens.RadiusLg),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+        ) {
+            BasicTextField(
+                value = text,
+                onValueChange = { text = it.take(200) },
+                modifier = Modifier.fillMaxWidth().padding(AppDimens.SpaceLg),
+                textStyle = TextStyle(color = MaterialTheme.colorScheme.onSurface, fontSize = 16.sp, lineHeight = 22.sp),
+                cursorBrush = SolidColor(TabutColors.Blue),
+                decorationBox = { inner ->
+                    if (text.isEmpty()) Text("Write your story…", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 16.sp)
+                    inner()
+                },
+            )
+        }
+        Row(
+            Modifier.fillMaxWidth().padding(top = AppDimens.SpaceLg),
+            horizontalArrangement = Arrangement.spacedBy(AppDimens.SpaceMd),
+        ) {
+            Button(
+                onClick = onDismiss,
+                modifier = Modifier.weight(1f).height(AppDimens.ButtonHeight.scaled()),
+                shape = RoundedCornerShape(AppDimens.RadiusPill),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                ),
+                elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp, pressedElevation = 0.dp),
+            ) { Text("Cancel", fontWeight = FontWeight.W700, fontSize = AppDimens.TextBodyLg) }
+            com.example.app.ui.components.PillButton(
+                text = "Post story",
+                onClick = { if (text.isNotBlank()) onPost(text.trim()) },
+                enabled = text.isNotBlank(),
+                modifier = Modifier.weight(1f),
+            )
         }
     }
 }

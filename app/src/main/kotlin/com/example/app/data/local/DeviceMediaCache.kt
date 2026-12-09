@@ -282,6 +282,14 @@ object DeviceMediaCache {
             }
             val selection = "(${MediaStore.Files.FileColumns.MIME_TYPE} IN ($mimePlaceholders) OR $nameClauses)"
             val args = (DOCUMENT_MIMES + DOCUMENT_EXTENSIONS.map { "%.$it" }).toTypedArray()
+            // With all-files access (or before Android 11) a
+            // direct file check is reliable, so MediaStore
+            // rows whose file was moved or deleted can be
+            // dropped here instead of failing with ENOENT
+            // when tapped. Without that access the content
+            // URI may still read fine, so rows are kept.
+            val canWalk = android.os.Build.VERSION.SDK_INT < 30 ||
+                android.os.Environment.isExternalStorageManager()
             runCatching {
                 context.contentResolver.query(
                     collection,
@@ -298,13 +306,17 @@ object DeviceMediaCache {
                     while (cursor.moveToNext()) {
                         val id = cursor.getLong(idCol)
                         val name = cursor.getString(nameCol) ?: continue
+                        val size = cursor.getLong(sizeCol)
+                        if (size <= 0L) continue
+                        val path = if (dataCol >= 0) cursor.getString(dataCol).orEmpty() else ""
+                        if (canWalk && path.isNotBlank() && !File(path).exists()) continue
                         add(
                             DeviceDoc(
                                 uri = ContentUris.withAppendedId(collection, id),
                                 name = name,
-                                size = cursor.getLong(sizeCol),
+                                size = size,
                                 modified = cursor.getLong(dateCol) * 1000L,
-                                path = if (dataCol >= 0) cursor.getString(dataCol).orEmpty() else "",
+                                path = path,
                             ),
                         )
                     }
@@ -312,8 +324,6 @@ object DeviceMediaCache {
             }
             // Direct storage walk: catches files MediaStore never
             // indexed. Needs all-files access on Android 11+.
-            val canWalk = android.os.Build.VERSION.SDK_INT < 30 ||
-                android.os.Environment.isExternalStorageManager()
             if (canWalk) {
                 runCatching {
                     val root = android.os.Environment.getExternalStorageDirectory()
