@@ -1199,6 +1199,10 @@ class ChatRepository(
             chatId = chatId,
             text = message.text,
             mine = false,
+            // Unread until the chat is opened: markChatRead is
+            // what moves incoming messages to READ and sends the
+            // seen receipt.
+            status = DeliveryStatus.DELIVERED,
             kind = message.kind,
             mediaId = message.mediaId,
             mediaKind = message.mediaKind,
@@ -1232,7 +1236,10 @@ class ChatRepository(
         }
         val displayed = when {
             textIsEncrypted && clear == null ->
-                local.copy(text = "This message couldn’t be decrypted.", decryptFailed = true)
+                // Keep the cipher: a later key refresh, chat
+                // reopen or peer resend can still recover this
+                // message instead of losing it permanently.
+                local.copy(text = "This message couldn’t be decrypted.", decryptFailed = true, rawCipher = message.rawText)
             clear != null -> local.copy(text = clear.text, replyTo = clear.replyTo ?: local.replyTo, decryptFailed = false)
             else -> local
         }.let { base ->
@@ -1240,7 +1247,9 @@ class ChatRepository(
             if ((base.kind == MessageKind.STICKER || message.mediaKind == "sticker" || stickerText.startsWith("sticker:")) && com.example.app.ui.components.StickerCatalog.parse(stickerText) != null) base.copy(kind = MessageKind.STICKER, mediaKind = "sticker") else base
         }.let { base ->
             val withKey = if (mediaMaterial != null) base.copy(mediaKey = mediaMaterial) else base
-            if (message.mediaKeyWire != null && mediaMaterial == null) withKey.copy(mediaUnavailable = true) else withKey
+            if (message.mediaKeyWire != null && mediaMaterial == null) {
+                withKey.copy(mediaUnavailable = true, rawMediaKeyWire = message.mediaKeyWire)
+            } else withKey
         }.let { base ->
             // File name, voice length and waveform travel inside
             // the wrapped key material, not in the envelope.
@@ -1257,6 +1266,10 @@ class ChatRepository(
         val stored = if (tombstoneSender != null) {
             tombstoneOf(displayed, "@$tombstoneSender deleted this message", tombstoneSender)
         } else displayed
+        // A peer resend reuses the same message id: it replaces
+        // the undecryptable copy instead of counting as a new
+        // unread message or notifying twice.
+        val alreadyStored = dao.message(owner, message.id) != null
         putMessage(stored)
         val preview = if (message.groupId != null) "@${message.fromUsername}: ${stored.preview}" else stored.preview
         val contact = existing?.copy(
@@ -1267,7 +1280,11 @@ class ChatRepository(
             },
             lastMessage = preview,
             lastTime = local.timestamp,
-            unread = if (currentOpenChatId == chatId) 0 else existing.unread + 1,
+            unread = when {
+                currentOpenChatId == chatId -> 0
+                alreadyStored -> existing.unread
+                else -> existing.unread + 1
+            },
         ) ?: Contact(
             owner = owner,
             chatId = chatId,
@@ -1283,7 +1300,7 @@ class ChatRepository(
         // Audible system notification for a message in a chat that
         // is not open. Muted chats stay silent and hidden (Black
         // Hole) chats never surface a notification.
-        if (currentOpenChatId != chatId && !contact.muted && !contact.hidden && tombstoneSender == null) {
+        if (!alreadyStored && currentOpenChatId != chatId && !contact.muted && !contact.hidden && tombstoneSender == null) {
             val title = contact.name.ifBlank { message.fromUsername }
             val body = when {
                 stored.decryptFailed -> "New message"
@@ -1297,6 +1314,24 @@ class ChatRepository(
         }
         socket.sendAck(message.id)
         if (message.fromUsername.isNotBlank()) socket.sendReceipt(message.id, "delivered", message.fromUsername)
+        // Could not decrypt (stale key, ratchet desync, version
+        // skew): ask the sender to re-encrypt and resend the
+        // same message id. The sender refreshes my key and
+        // starts a fresh session, so the resend decrypts.
+        if (stored.decryptFailed && message.groupId == null) {
+            requestResend(message.fromUsername, message.id)
+        }
+    }
+
+    private val resendRequestedIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    private fun requestResend(sender: String, messageId: String) {
+        if (sender.isBlank() || messageId.isBlank()) return
+        if (!resendRequestedIds.add(messageId)) return
+        scope.launch {
+            val payload = JSONObject().put("tabut_control", "resend_request").put("id", messageId)
+            sendControl(sender, MessageKind.REACT, payload.toString(), encrypt = true)
+        }
     }
 
     private fun loadDisappearingTimers(): Map<String, Int> {
@@ -1466,8 +1501,55 @@ class ChatRepository(
                 putMessage(target.copy(text = text, edited = true))
                 syncContactPreview(chatId)
             }
+            "resend_request" -> resendMessage(sender, target)
             else -> Unit
         }
+    }
+
+    /**
+     * The peer could not decrypt one of my messages (stale key,
+     * ratchet desync, version skew). Re-encrypt it under a
+     * freshly fetched key and a fresh session, under the same
+     * message id, so the peer's undecryptable copy is replaced
+     * by a readable one.
+     */
+    private suspend fun resendMessage(requester: String, message: ChatMessage) {
+        if (!message.mine || message.localOnly || message.deletedBy != null) return
+        if (message.chatId != "live-$requester") return
+        if (message.kind !in setOf(
+                MessageKind.TEXT, MessageKind.STICKER, MessageKind.IMAGE, MessageKind.VIDEO,
+                MessageKind.VOICE, MessageKind.DOCUMENT, MessageKind.DRAWING,
+            )
+        ) return
+        e2ee.peerPublicKey(requester, force = true)
+        e2ee.resetPeerRatchet(requester)
+        val cipher = if (message.text.isNotBlank()) {
+            encryptTextWithRetry(requester, message.text, message.replyTo) ?: return
+        } else null
+        val wrappedKey = if (message.mediaId != null) {
+            val material = message.mediaKey ?: return
+            encryptTextWithRetry(requester, material)?.text ?: return
+        } else null
+        val outgoing = OutgoingMessage(
+            id = message.id,
+            to = requester,
+            text = cipher?.text ?: "",
+            kind = message.kind,
+            mediaId = message.mediaId,
+            mediaKind = message.mediaKind,
+            fileName = message.fileName,
+            durationSec = message.durationSec,
+            replyTo = cipher?.replyTo,
+            replySender = message.replySender,
+            replyMine = message.replyMine,
+            replyKind = message.replyKind,
+            replyId = message.replyId,
+            mediaKeyWire = wrappedKey,
+            viewOnce = message.viewOnce,
+            waveform = message.waveform,
+        )
+        dao.enqueue(OutboxEntity(outgoing.id, _owner.value, MessageCodec.encodeOutgoing(outgoing), System.currentTimeMillis()))
+        if (socket.send(outgoing)) sentOutboxIds += outgoing.id
     }
 
     private suspend fun syncContactPreview(chatId: String) {
@@ -1629,17 +1711,100 @@ class ChatRepository(
         dao.clearMessages(_owner.value, chatId)
     }
 
+    /**
+     * Marks a whole chat read: clears the chat-list unread
+     * badge, cancels its notification, moves incoming messages
+     * to READ and sends the seen receipt to each sender.
+     *
+     * Legacy heal: builds before this fix stored incoming
+     * messages as READ on arrival, so the badge stuck above
+     * zero and no seen receipt was ever sent. When the badge
+     * is still above zero, every incoming message is receipted
+     * once here, even ones already marked READ locally.
+     */
+    suspend fun markChatRead(chatId: String) {
+        val owner = _owner.value
+        if (owner.isBlank()) return
+        val messages = dao.observeMessages(owner, chatId).first()
+            .mapNotNull { MessageCodec.decodeOrNull(it.json) }
+        markReadMessages(chatId, messages)
+    }
+
     suspend fun markReadMessages(chatId: String, messages: List<ChatMessage>) {
-        val incoming = messages.filter { !it.mine }
-        if (incoming.isEmpty()) return
+        val incoming = messages.filter { !it.mine && !it.localOnly && it.kind != MessageKind.SYSTEM }
         val contact = dao.contact(_owner.value, chatId)?.toContact()
+        val badgeWasStuck = (contact?.unread ?: 0) > 0
         if (contact != null && contact.unread != 0) putContact(contact.copy(unread = 0))
         com.example.app.notify.MessageNotifier.cancelMessage(appContext, chatId)
-        val username = contact?.username.orEmpty()
-        if (username.isNotBlank()) {
-            incoming.forEach { socket.sendReceipt(it.id, "read", username) }
+        if (incoming.isEmpty()) return
+        val toReceipt = if (badgeWasStuck) incoming else incoming.filter { it.status != DeliveryStatus.READ }
+        toReceipt.forEach { message ->
+            // Receipts go to the actual sender. A group's
+            // contact username is the group id, never a person.
+            val to = message.senderUsername?.takeIf { it.isNotBlank() }
+                ?: if (chatId.startsWith("group-")) "" else contact?.username.orEmpty()
+            if (to.isNotBlank()) socket.sendReceipt(message.id, "read", to)
         }
-        incoming.forEach { putMessage(it.copy(status = DeliveryStatus.READ)) }
+        incoming.filter { it.status != DeliveryStatus.READ }
+            .forEach { putMessage(it.copy(status = DeliveryStatus.READ)) }
+    }
+
+    /**
+     * Retries every undecryptable message in a chat from its
+     * preserved cipher. Runs when the chat opens: keys may
+     * have settled since arrival, and anything still stuck
+     * asks the sender for a resend.
+     */
+    suspend fun retryDecryptFailed(chatId: String) {
+        val owner = _owner.value
+        if (owner.isBlank()) return
+        val contact = dao.contact(owner, chatId)?.toContact()
+        val stuck = dao.observeMessages(owner, chatId).first()
+            .mapNotNull { MessageCodec.decodeOrNull(it.json) }
+            .filter { !it.mine && ((it.decryptFailed && it.rawCipher != null) || (it.mediaUnavailable && it.rawMediaKeyWire != null)) }
+        if (stuck.isEmpty()) return
+        var changed = false
+        for (message in stuck) {
+            val sender = message.senderUsername?.takeIf { it.isNotBlank() }
+                ?: if (chatId.startsWith("group-")) "" else contact?.username.orEmpty()
+            if (sender.isBlank()) continue
+            val raw = message.rawCipher
+            val clear = when {
+                raw == null -> null
+                raw.startsWith("e2eeg1.") -> runCatching { e2ee.decryptGroup(owner, sender, raw) }.getOrNull()
+                else -> runCatching { e2ee.decryptText(sender, raw) }.getOrNull()
+                    ?.let { com.example.app.data.remote.DecryptedGroupText(it, null, null) }
+            }
+            val mediaMaterial = clear?.mediaKey
+                ?: message.rawMediaKeyWire?.let { runCatching { e2ee.decryptText(sender, it) }.getOrNull() }
+            if (clear == null && mediaMaterial == null) {
+                if (!chatId.startsWith("group-")) requestResend(sender, message.id)
+                continue
+            }
+            var updated = message.copy(
+                text = clear?.text ?: message.text,
+                decryptFailed = if (clear != null) false else message.decryptFailed,
+                rawCipher = if (clear != null) null else message.rawCipher,
+                replyTo = clear?.replyTo ?: message.replyTo,
+                mediaKey = mediaMaterial ?: message.mediaKey,
+                mediaUnavailable = if (mediaMaterial != null) false else message.mediaUnavailable,
+                rawMediaKeyWire = if (mediaMaterial != null) null else message.rawMediaKeyWire,
+            )
+            val extras = mediaMaterial?.let { e2ee.mediaMaterialExtras(it) }
+            if (extras != null) {
+                updated = updated.copy(
+                    fileName = extras.fileName.ifBlank { updated.fileName },
+                    durationSec = if (extras.durationSec > 0) extras.durationSec else updated.durationSec,
+                    waveform = extras.waveform.ifEmpty { updated.waveform },
+                )
+            }
+            putMessage(updated)
+            changed = true
+            if (updated.mediaId != null && !updated.mediaUnavailable) {
+                scope.launch { downloadAndDecryptMedia(updated, mediaMaterial) }
+            }
+        }
+        if (changed) syncContactPreview(chatId)
     }
 
     suspend fun setNickname(chatId: String, name: String) {

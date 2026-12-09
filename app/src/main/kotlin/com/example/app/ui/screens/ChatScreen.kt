@@ -287,12 +287,25 @@ fun ChatScreen(
         }
     }
 
-    LaunchedEffect(messages.size) {
-        val unread = messages.filter { !it.mine && it.status != DeliveryStatus.READ && it.id !in readIds }
-        if (unread.isNotEmpty()) {
-            repository.markReadMessages(contact.chatId, messages)
-            readIds.addAll(unread.map { it.id })
+    // Opening the chat marks it read: badge cleared, seen
+    // receipts sent. Keyed on the live unread count as well
+    // as the messages, so a badge left stuck by older builds
+    // (incoming stored as READ, mark-read never ran) heals
+    // the first time the chat opens.
+    LaunchedEffect(messages, contact.unread) {
+        val needsRead = contact.unread > 0 ||
+            messages.any { !it.mine && it.status != DeliveryStatus.READ && it.id !in readIds }
+        if (needsRead) {
+            repository.markChatRead(contact.chatId)
+            readIds.addAll(messages.filter { !it.mine }.map { it.id })
         }
+    }
+
+    // Messages that arrived undecryptable get another chance
+    // now that keys may have settled; anything still stuck
+    // asks the sender for a resend.
+    LaunchedEffect(contact.chatId) {
+        repository.retryDecryptFailed(contact.chatId)
     }
 
     // Media arrives ready to open: anything whose file is not
@@ -851,7 +864,11 @@ fun ChatScreen(
             state = listState,
             reverseLayout = true,
             modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(3.dp),
+            // Bottom alignment is what anchors a short chat
+            // above the composer in a reversed list; plain
+            // spacedBy defaults to Top and left a lone message
+            // stuck under the header.
+            verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.Bottom),
         ) {
             // First in this reversed list = visually at the very
             // bottom, right above the composer.

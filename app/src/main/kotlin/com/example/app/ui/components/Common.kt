@@ -406,7 +406,7 @@ fun DisappearingTimerSheet(currentSeconds: Int, onDismiss: () -> Unit, onPick: (
         AnimatedVisibility(visible = !customOpen) {
             Column {
                 Spacer(Modifier.height(12.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TimerPresetCell(
                         label = "Off",
                         selected = currentSeconds == 0,
@@ -518,16 +518,16 @@ private fun TimerSectionLabel(text: String) {
         fontSize = 12.sp,
         fontWeight = FontWeight.W700,
         letterSpacing = 1.2.sp,
-        modifier = Modifier.padding(top = 16.dp, bottom = 8.dp),
+        modifier = Modifier.padding(top = 14.dp, bottom = 7.dp),
     )
 }
 
-/** Two-column grid of preset cells for one timer section. */
+/** Three-column grid of preset cells for one timer section. */
 @Composable
 private fun TimerPresetGrid(presets: List<Int>, currentSeconds: Int, onPick: (Int) -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        presets.chunked(2).forEach { rowPresets ->
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        presets.chunked(3).forEach { rowPresets ->
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 rowPresets.forEach { preset ->
                     TimerPresetCell(
                         label = disappearingLabel(preset),
@@ -535,7 +535,7 @@ private fun TimerPresetGrid(presets: List<Int>, currentSeconds: Int, onPick: (In
                         modifier = Modifier.weight(1f),
                     ) { onPick(preset) }
                 }
-                if (rowPresets.size == 1) Spacer(Modifier.weight(1f))
+                repeat(3 - rowPresets.size) { Spacer(Modifier.weight(1f)) }
             }
         }
     }
@@ -565,28 +565,41 @@ private fun TimerPresetCell(
             )
             .clickableScale(0.97f, onClick),
     ) {
-        Row(
-            Modifier.padding(horizontal = 14.dp, vertical = 13.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        // Fixed comfortable height with centred content: three
+        // cells share a row, so each one is a proper tap target
+        // instead of a wide, flat strip.
+        Box(
+            Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 8.dp),
+            contentAlignment = Alignment.Center,
         ) {
-            Column(Modifier.weight(1f)) {
-                Text(
-                    label,
-                    fontSize = 15.sp,
-                    fontWeight = if (selected) FontWeight.W700 else FontWeight.W600,
-                    color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                )
-                subtitle?.let {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+            ) {
+                if (selected) {
+                    Icon(Icons.Filled.Check, null, Modifier.size(17.dp), tint = Color.White)
+                    Spacer(Modifier.width(5.dp))
+                }
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
-                        it,
-                        color = if (selected) Color.White.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 12.sp,
+                        label,
+                        fontSize = 15.sp,
+                        fontWeight = if (selected) FontWeight.W700 else FontWeight.W600,
+                        color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                     )
+                    subtitle?.let {
+                        Text(
+                            it,
+                            color = if (selected) Color.White.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        )
+                    }
                 }
             }
-            if (selected) Icon(Icons.Filled.Check, null, Modifier.size(18.dp), tint = Color.White)
         }
     }
 }

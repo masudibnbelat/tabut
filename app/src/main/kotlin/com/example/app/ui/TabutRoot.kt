@@ -76,6 +76,7 @@ import com.example.app.ui.screens.QrScanScreen
 import com.example.app.ui.screens.WelcomeScreen
 import com.example.app.ui.theme.TabutTheme
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 @Composable
 fun TabutRoot(app: TabutApplication, inPip: Boolean = false) {
@@ -100,6 +101,11 @@ fun TabutRoot(app: TabutApplication, inPip: Boolean = false) {
     var shareLink by remember { mutableStateOf("") }
     var shareAutoStart by remember { mutableStateOf<String?>(null) }
     var selectedContact by remember { mutableStateOf<Contact?>(null) }
+    // A notification tap whose chat is not in the local store
+    // yet (cold start, envelope still syncing). Held until the
+    // contact appears so the tap opens the chat itself, not
+    // the chat list.
+    var pendingChatId by remember { mutableStateOf<String?>(null) }
     var profileContact by remember { mutableStateOf<Contact?>(null) }
     var mediaChat by remember { mutableStateOf<String?>(null) }
     var mediaTab by remember { mutableIntStateOf(0) }
@@ -298,23 +304,47 @@ fun TabutRoot(app: TabutApplication, inPip: Boolean = false) {
         } else null
         when {
             chatId != null -> {
-                // Cold start: the repository owner is bound by a
-                // separate collector and may lag the session. Keep
-                // the link unconsumed until the owner is known, or
-                // the lookup misses and the tap lands on Home.
-                if (repoOwner.isBlank()) return@LaunchedEffect
-                val contact = app.chatRepository.contact(chatId)
-                if (contact != null && !contact.hidden) {
-                    selectedContact = contact
-                    blackHoleOpen = false
-                    jumpMessageId = null
-                }
+                // Hand the tap to the pending-open effect below,
+                // which waits for the contact to exist. Looking
+                // it up once here dropped cold-start taps on
+                // Home whenever the stored envelope had not
+                // synced yet.
+                pendingChatId = chatId
             }
             QrCodes.parseShareLink(link) != null -> { shareLink = link; shareOpen = true }
             groupCode != null -> { groupInvite = groupCode; groupCreateOpen = true }
             username != null -> { initialUsername = username; searchOpen = true }
         }
         app.consumeDeepLink()
+    }
+
+    // Opens the chat a notification tap asked for, as soon as
+    // its contact exists locally. Gives up after 30 seconds
+    // (deleted chat, wrong account) instead of opening a chat
+    // out of nowhere minutes later.
+    LaunchedEffect(pendingChatId, repoOwner, session?.token) {
+        val target = pendingChatId ?: return@LaunchedEffect
+        if (session == null || repoOwner.isBlank()) return@LaunchedEffect
+        withTimeoutOrNull(30_000L) {
+            app.chatRepository.contactFlow(target).collect { contact ->
+                if (contact != null) {
+                    if (!contact.hidden) {
+                        selectedContact = contact
+                        blackHoleOpen = false
+                        shareOpen = false
+                        shareLink = ""
+                        shareAutoStart = null
+                        profileContact = null
+                        searchProfile = null
+                        mediaChat = null
+                        documentsOpen = false
+                        jumpMessageId = null
+                    }
+                    pendingChatId = null
+                }
+            }
+        }
+        if (pendingChatId == target) pendingChatId = null
     }
 
     // Ask once per login for the permissions that make message

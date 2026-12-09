@@ -67,7 +67,12 @@ data class ChatMessage(
     val mine: Boolean,
     val timestamp: Long = System.currentTimeMillis(),
     val kind: MessageKind = MessageKind.TEXT,
-    val status: DeliveryStatus = if (mine) DeliveryStatus.PENDING else DeliveryStatus.READ,
+    // An incoming message starts DELIVERED (unread), never READ:
+    // READ is earned only when the chat is opened and the read
+    // receipt goes out. Defaulting incoming to READ made the
+    // mark-read path unreachable, so the chat-list unread badge
+    // never cleared and the sender never saw "seen".
+    val status: DeliveryStatus = if (mine) DeliveryStatus.PENDING else DeliveryStatus.DELIVERED,
     val mediaId: String? = null,
     val mediaKind: String? = null,
     val mediaPath: String? = null,
@@ -82,6 +87,14 @@ data class ChatMessage(
     val replyId: String? = null,
     val encrypted: Boolean = false,
     val decryptFailed: Boolean = false,
+    // The original cipher, kept only while decryptFailed so the
+    // message can be retried later (key refresh, chat reopen,
+    // peer resend) instead of being lost forever. Cleared on
+    // successful decrypt.
+    val rawCipher: String? = null,
+    // The wrapped media-key wire, kept only while the media key
+    // could not be unwrapped, for the same retry.
+    val rawMediaKeyWire: String? = null,
     val edited: Boolean = false,
     val deletedBy: String? = null,
     val viewOnce: Boolean = false,

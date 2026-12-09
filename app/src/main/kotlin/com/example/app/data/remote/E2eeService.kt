@@ -204,6 +204,15 @@ class E2eeService(
                 peerKeys[peer] = PeerKey(fresh, System.currentTimeMillis())
                 savePeerCache()
                 states.remove(peer)
+                // The peer's identity key changed (reinstall or
+                // new phone): the saved ratchet session was
+                // built on the old key and can neither encrypt
+                // for nor decrypt from the new one. Drop it so
+                // the next message starts a fresh session
+                // instead of failing forever.
+                if (cached != null && cached.key != fresh) {
+                    secure.edit().remove("e2ee_ratchet_v2_$peer").apply()
+                }
                 fresh
             } else cached?.key
         }
@@ -297,67 +306,115 @@ class E2eeService(
             x3dhDh3 = result.second
         }
         return withPeerLock(peer) {
-            val state = ratchetState(peer, staticKey, peerKey, forSend = false)
-            var chain = state.recvChain
-            var chainCounter = state.recvCounter
-            var skipped = state.skipped
-            var isPrev = false
-            when {
-                state.peerDhPub?.contentEquals(senderDh) == true -> Unit
-                state.prevRecvDhPub?.contentEquals(senderDh) == true -> {
-                    chain = state.prevRecvChain; chainCounter = state.prevRecvCounter
-                    skipped = state.prevSkipped; isPrev = true
-                }
-                else -> {
-                    if (state.recvChain != null) {
-                        state.prevRecvChain = state.recvChain
-                        state.prevRecvCounter = state.recvCounter
-                        state.prevRecvDhPub = state.peerDhPub
-                        state.prevSkipped = state.skipped
-                    }
-                    val pair = if (isV3 && x3dhRoot != null && x3dhDh3 != null) {
-                        kdfRoot(x3dhRoot, x3dhDh3)
-                    } else {
-                        val private = if (state.sendChain == null) ownPriv!! else state.myDhPriv
-                        val shared = x25519(private, senderDh)
-                        kdfRoot(state.root, shared)
-                    }
-                    state.root = pair.first
-                    state.recvChain = pair.second
-                    state.recvCounter = 0
-                    state.skipped = mutableMapOf()
-                    state.peerDhPub = senderDh
-                    state.needsRatchet = true
-                    chain = state.recvChain; chainCounter = 0; skipped = state.skipped
-                }
+            // Transactional decrypt: work on a copy and commit
+            // only after the AES check passes. Mutating the live
+            // state first meant one failed decrypt (stale key,
+            // desync) advanced the chain and burned skipped
+            // keys, so the retry — and later messages — failed
+            // too, permanently.
+            val committed = ratchetState(peer, staticKey, peerKey, forSend = false)
+            val working = committed.copy(
+                skipped = committed.skipped.toMutableMap(),
+                prevSkipped = committed.prevSkipped.toMutableMap(),
+            )
+            val clear = runCatching {
+                attemptRatchetDecrypt(working, senderDh, counter, nonce, ct, tag, isV3, x3dhRoot, x3dhDh3)
+            }.getOrElse {
+                // The saved session cannot read this message:
+                // try a fresh session derived from the static
+                // key (the sender restarted theirs, e.g. after
+                // a reinstall or ratchet reset). Committed only
+                // if it actually decrypts.
+                val fresh = RatchetState(
+                    root = hkdf(staticKey, null, "tabut-ratchet-root-v2".toByteArray(), 32),
+                    myDhPriv = ownPriv!!,
+                    myDhPub = ownPub!!,
+                )
+                val freshClear = attemptRatchetDecrypt(fresh, senderDh, counter, nonce, ct, tag, isV3, x3dhRoot, x3dhDh3)
+                saveState(peer, fresh)
+                if (isV3 && opkId != 0) consumeOwnOneTimePrekey(opkId)
+                return@withPeerLock freshClear
             }
-            val activeChain = chain ?: throw IllegalArgumentException("e2ee: no receiving chain")
-            val messageKey: ByteArray
-            if (counter < chainCounter) {
-                messageKey = skipped.remove(counter) ?: throw IllegalArgumentException("e2ee: key already used")
-            } else {
-                var working = activeChain
-                var workingCounter = chainCounter
-                while (workingCounter < counter) {
-                    if (skipped.size >= 100) throw IllegalArgumentException("e2ee: too many skipped messages")
-                    val step = chainStep(working)
-                    skipped[workingCounter] = step.first
-                    working = step.second
-                    workingCounter++
-                }
-                val step = chainStep(working)
-                messageKey = step.first
-                if (isPrev) {
-                    state.prevRecvChain = step.second; state.prevRecvCounter = counter + 1
-                } else {
-                    state.recvChain = step.second; state.recvCounter = counter + 1
-                }
-            }
-            val clear = aesGcmDecrypt(ct, nonce, tag, messageKey)
-            saveState(peer, state)
+            saveState(peer, working)
             if (isV3 && opkId != 0) consumeOwnOneTimePrekey(opkId)
-            String(clear, Charsets.UTF_8)
+            clear
         }
+    }
+
+    /**
+     * One decrypt attempt against [state], mutating it as the
+     * ratchet advances. Throws without any commit when the
+     * message cannot be read; the caller decides whether the
+     * mutated state is saved.
+     */
+    private fun attemptRatchetDecrypt(
+        state: RatchetState,
+        senderDh: ByteArray,
+        counter: Int,
+        nonce: ByteArray,
+        ct: ByteArray,
+        tag: ByteArray,
+        isV3: Boolean,
+        x3dhRoot: ByteArray?,
+        x3dhDh3: ByteArray?,
+    ): String {
+        var chain = state.recvChain
+        var chainCounter = state.recvCounter
+        var skipped = state.skipped
+        var isPrev = false
+        when {
+            state.peerDhPub?.contentEquals(senderDh) == true -> Unit
+            state.prevRecvDhPub?.contentEquals(senderDh) == true -> {
+                chain = state.prevRecvChain; chainCounter = state.prevRecvCounter
+                skipped = state.prevSkipped; isPrev = true
+            }
+            else -> {
+                if (state.recvChain != null) {
+                    state.prevRecvChain = state.recvChain
+                    state.prevRecvCounter = state.recvCounter
+                    state.prevRecvDhPub = state.peerDhPub
+                    state.prevSkipped = state.skipped
+                }
+                val pair = if (isV3 && x3dhRoot != null && x3dhDh3 != null) {
+                    kdfRoot(x3dhRoot, x3dhDh3)
+                } else {
+                    val private = if (state.sendChain == null) ownPriv!! else state.myDhPriv
+                    val shared = x25519(private, senderDh)
+                    kdfRoot(state.root, shared)
+                }
+                state.root = pair.first
+                state.recvChain = pair.second
+                state.recvCounter = 0
+                state.skipped = mutableMapOf()
+                state.peerDhPub = senderDh
+                state.needsRatchet = true
+                chain = state.recvChain; chainCounter = 0; skipped = state.skipped
+            }
+        }
+        val activeChain = chain ?: throw IllegalArgumentException("e2ee: no receiving chain")
+        val messageKey: ByteArray
+        if (counter < chainCounter) {
+            messageKey = skipped.remove(counter) ?: throw IllegalArgumentException("e2ee: key already used")
+        } else {
+            var working = activeChain
+            var workingCounter = chainCounter
+            while (workingCounter < counter) {
+                if (skipped.size >= 100) throw IllegalArgumentException("e2ee: too many skipped messages")
+                val step = chainStep(working)
+                skipped[workingCounter] = step.first
+                working = step.second
+                workingCounter++
+            }
+            val step = chainStep(working)
+            messageKey = step.first
+            if (isPrev) {
+                state.prevRecvChain = step.second; state.prevRecvCounter = counter + 1
+            } else {
+                state.recvChain = step.second; state.recvCounter = counter + 1
+            }
+        }
+        val clear = aesGcmDecrypt(ct, nonce, tag, messageKey)
+        return String(clear, Charsets.UTF_8)
     }
 
     /**

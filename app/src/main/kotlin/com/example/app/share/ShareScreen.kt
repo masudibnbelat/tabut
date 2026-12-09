@@ -469,33 +469,42 @@ fun ShareScreen(
                                 }
                             }
                         }
-                        Spacer(Modifier.height(14.dp))
-                        // Status + encryption in one quiet card.
-                        Surface(
-                            Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(AppDimens.RadiusXl.scaled()),
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        ) {
-                            Row(
-                                Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                                verticalAlignment = Alignment.CenterVertically,
+                        Spacer(Modifier.height(12.dp))
+                        // Status is a small pill, not a full row:
+                        // a tick and the word are all it needs.
+                        Row(Modifier.fillMaxWidth()) {
+                            Surface(
+                                shape = RoundedCornerShape(AppDimens.RadiusPill),
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
                             ) {
-                                Text(
-                                    when {
-                                        live && isHost -> hostViewerLine(viewerName, webViewerCount, viewerCount)
-                                        live -> "Watching ${share?.kind ?: kind} share"
-                                        starting || state == ShareEngine.State.STARTING -> "Starting…"
-                                        state == ShareEngine.State.ENDED -> "Share ended"
-                                        else -> "Ready"
-                                    },
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.W600,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Icon(Icons.Outlined.Lock, "End-to-end encrypted", Modifier.size(15.dp), tint = AppColors.Success)
+                                Row(
+                                    Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Check,
+                                        null,
+                                        Modifier.size(15.dp),
+                                        tint = AppColors.Success,
+                                    )
+                                    Text(
+                                        when {
+                                            live && isHost -> hostViewerLine(viewerName, webViewerCount, viewerCount)
+                                            live -> "Watching ${share?.kind ?: kind} share"
+                                            starting || state == ShareEngine.State.STARTING -> "Starting…"
+                                            state == ShareEngine.State.ENDED -> "Share ended"
+                                            else -> "Ready"
+                                        },
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.W600,
+                                        maxLines = 1,
+                                        modifier = Modifier.padding(horizontal = 6.dp),
+                                    )
+                                    Icon(Icons.Outlined.Lock, "End-to-end encrypted", Modifier.size(13.dp), tint = AppColors.Success)
+                                }
                             }
                         }
-                        Spacer(Modifier.height(16.dp))
+                        Spacer(Modifier.height(14.dp))
                         AnimatedContent(
                             targetState = when {
                                 live -> "live"
