@@ -751,10 +751,18 @@ fun ChatScreen(
                         horizontalArrangement = Arrangement.SpaceEvenly,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        // Order: Pin, Delete, Edit, Copy — the
+                        // order set for this bar. No Forward
+                        // here: forwarding lives on the small
+                        // button beside every message, in the
+                        // empty space next to the bubble.
                         SelectionAction(Icons.Outlined.PushPin, "Pin", destructive = false, enabled = true) {
                             val added = repository.togglePin(contact.chatId, selectedForBar)
                             error = if (added) "Message pinned." else "Message unpinned."
                             selectedMessage = null
+                        }
+                        SelectionAction(Icons.Outlined.Delete, "Delete", destructive = true, enabled = true) {
+                            showDeleteDialog = true
                         }
                         SelectionAction(
                             Icons.Outlined.Edit,
@@ -764,19 +772,6 @@ fun ChatScreen(
                         ) {
                             editText = selectedForBar.text
                             showEditDialog = true
-                        }
-                        SelectionAction(
-                            com.example.app.ui.components.ForwardIcon,
-                            "Forward",
-                            destructive = false,
-                            enabled = selectedForBar.deletedBy == null && !selectedForBar.decryptFailed && !selectedForBar.viewOnce &&
-                                selectedForBar.kind in setOf(
-                                    MessageKind.TEXT, MessageKind.STICKER, MessageKind.IMAGE, MessageKind.VIDEO,
-                                    MessageKind.VOICE, MessageKind.DOCUMENT, MessageKind.DRAWING,
-                                ),
-                        ) {
-                            forwardTarget = selectedForBar
-                            selectedMessage = null
                         }
                         SelectionAction(Icons.Outlined.ContentCopy, "Copy", destructive = false, enabled = true) {
                             // Photos and GIFs copy as images (the
@@ -793,9 +788,6 @@ fun ChatScreen(
                                 clipboard.setText(AnnotatedString(selectedForBar.text.ifBlank { selectedForBar.fileName ?: "" }))
                             }
                             selectedMessage = null
-                        }
-                        SelectionAction(Icons.Outlined.Delete, "Delete", destructive = true, enabled = true) {
-                            showDeleteDialog = true
                         }
                     }
                     }
@@ -1453,20 +1445,29 @@ private fun MessageBubble(
     }
 }
 
-/** The small round forward button beside every message. */
+/**
+ * The small forward button beside every message, sitting
+ * in the empty space next to the bubble — left of my
+ * messages, right of theirs. Just the paper-plane glyph:
+ * no background circle behind it, in the quiet gray from
+ * [TabutColors.ForwardIconGray] (#323232). This is the
+ * only forward entry point in the chat list; the
+ * long-press selection bar deliberately has no Forward
+ * action. The box stays a little larger than the glyph
+ * so the tap still lands easily.
+ */
 @Composable
 private fun ForwardButton(onClick: () -> Unit) {
     Box(
-        Modifier.padding(horizontal = 5.dp).size(34.dp).clip(CircleShape)
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-            .clickableScale(0.88f) { onClick() },
+        Modifier.padding(horizontal = 3.dp).size(28.dp)
+            .clickableScale(0.85f) { onClick() },
         contentAlignment = Alignment.Center,
     ) {
         Icon(
             com.example.app.ui.components.ForwardIcon,
             "Forward message",
-            Modifier.size(18.dp),
-            tint = TabutColors.Blue,
+            Modifier.size(15.dp),
+            tint = TabutColors.ForwardIconGray,
         )
     }
 }

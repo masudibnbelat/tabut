@@ -26,6 +26,7 @@ import com.example.app.data.local.AppThemeMode
  */
 object TabutColors {
     val Blue = AppColors.Primary
+    val ForwardIconGray = AppColors.ForwardIconGray
     val TextDark = AppColors.TextPrimaryLight
     val TextLight = AppColors.TextPrimaryDark
     val SecondaryLight = AppColors.TextSecondaryLight

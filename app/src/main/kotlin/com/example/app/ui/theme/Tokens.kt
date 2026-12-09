@@ -44,6 +44,11 @@ object AppColors {
     val DarkHover = Color(0xFF3A3A3B)
     val DarkBorder = Color(0xFF3F3F40)
 
+    // The small forward icon beside every message bubble:
+    // no background behind it, just this quiet gray glyph
+    // in the empty space next to the bubble.
+    val ForwardIconGray = Color(0xFF323232)
+
     // Surfaces
     val BackgroundLight = Color(0xFFFFFFFF)
     val BackgroundDark = DarkBackground

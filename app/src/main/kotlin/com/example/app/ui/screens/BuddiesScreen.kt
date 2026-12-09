@@ -72,13 +72,15 @@ import com.example.app.ui.theme.scaled
 import kotlinx.coroutines.launch
 
 private enum class BuddiesFilter(val label: String) {
-    BUDDIES("Buddies"), REQUEST("Request"), ACTIVE("Active")
+    ACTIVE("Active"), REQUEST("Request"), BUDDIES("Buddies")
 }
 
 /**
- * The Buddies tab: my accepted buddies first, then incoming
- * friend requests (Request) and requests I sent that are
- * still waiting (Active). Swipe left or right on the list
+ * The Buddies tab. The filter pills run left to right as
+ * Active, Request, Buddies: requests I sent that are still
+ * waiting (Active), incoming friend requests (Request),
+ * and my accepted buddies (Buddies). The tab still opens
+ * on the Buddies list. Swipe left or right on the list
  * to move between the three, the same as the Chats filters.
  */
 @Composable
@@ -100,10 +102,12 @@ fun BuddiesScreen(
             listState.animateScrollToItem(0)
         }
     }
+    // Opens on the Buddies list, even though the Buddies
+    // pill sits last in the Active → Request → Buddies row.
     var filter by remember { mutableStateOf(BuddiesFilter.BUDDIES) }
     // One search for the whole tab: the bar stays put under the
     // title, the text survives filter switches, and it filters
-    // whichever list (Buddies / Request / Active) is showing.
+    // whichever list (Active / Request / Buddies) is showing.
     var search by remember { mutableStateOf("") }
     val contacts by repository.contacts().collectAsState(initial = emptyList())
 
@@ -132,7 +136,7 @@ fun BuddiesScreen(
     }
 
     // Swipe left or right anywhere on the list to change
-    // the filter: Buddies → Request → Active, wrapping
+    // the filter: Active → Request → Buddies, wrapping
     // around at the ends — the same swipe as the Chats
     // filters. The pills stay small and tappable; vertical
     // scrolling, taps and the Accept/Decline buttons keep
