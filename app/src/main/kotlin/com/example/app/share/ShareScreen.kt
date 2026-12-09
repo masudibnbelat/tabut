@@ -287,11 +287,31 @@ fun ShareScreen(
                         }
                         // The host watches their own outgoing picture; the
                         // viewer's camera rides along as a small preview.
-                        val frame = if (isHost) (local ?: viewer) else remote
+                        // A screen-share host gets no live mirror: showing
+                        // the captured screen inside itself creates an
+                        // endless recursive picture and buries the real
+                        // controls, so that case shows a clean status
+                        // placeholder instead (the host is already
+                        // looking at the actual screen).
+                        val frame = when {
+                            isHost && kind == "screen" -> null
+                            isHost -> local ?: viewer
+                            else -> remote
+                        }
                         Box(
                             Modifier.fillMaxWidth()
                                 .animateContentSize(tween(300))
-                                .aspectRatio(if (expanded) 0.58f else 1.02f)
+                                .aspectRatio(
+                                    when {
+                                        expanded -> 0.58f
+                                        // Screen-host placeholder carries no
+                                        // picture, so it stays short and
+                                        // leaves room for the controls
+                                        // and link below it.
+                                        isHost && kind == "screen" -> 1.35f
+                                        else -> 1.02f
+                                    },
+                                )
                                 .clip(RoundedCornerShape(AppDimens.Radius2xl.scaled()))
                                 .background(Color.Black),
                             contentAlignment = Alignment.Center,
@@ -310,6 +330,11 @@ fun ShareScreen(
                                     CircularProgressIndicator(color = Color.White, modifier = Modifier.size(32.dp))
                                     Text("Connecting…", color = Color(0xFFC7C7CC), fontSize = 14.sp, modifier = Modifier.padding(top = 14.dp))
                                 }
+                                live && isHost && kind == "screen" -> PreviewPlaceholder(
+                                    icon = Icons.Rounded.Monitor,
+                                    title = "Sharing your screen",
+                                    subtitle = "Viewers see your screen. Switch to any app — the share keeps running.",
+                                )
                                 inSession -> PreviewPlaceholder(
                                     icon = if (kind == "camera") Icons.Rounded.Videocam else Icons.Rounded.Monitor,
                                     title = if (isHost) "Waiting for a viewer" else "Connecting",
@@ -320,7 +345,7 @@ fun ShareScreen(
                                 )
                             }
                             val viewerFrame = viewer
-                            if (isHost && viewerFrame != null && local != null) {
+                            if (isHost && viewerFrame != null) {
                                 Box(
                                     Modifier.align(Alignment.BottomEnd).padding(12.dp).size(84.dp, 112.dp)
                                         .clip(RoundedCornerShape(14.dp)).border(0.5.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(14.dp)).background(Color.DarkGray),
@@ -387,52 +412,58 @@ fun ShareScreen(
                                         )
                                     }
                                 }
-                                // Bottom scrim + glass controls.
-                                Box(
-                                    Modifier.fillMaxWidth().height(96.dp).align(Alignment.BottomCenter)
-                                        .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.6f)))),
-                                )
-                                Row(
-                                    Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
+                            }
+                        }
+                        // Live controls sit just below the preview, on
+                        // the plain background — never on top of the
+                        // picture. Overlaying them covered the shared
+                        // screen (including its own Copy/Share buttons)
+                        // and read as part of the preview.
+                        if (live) {
+                            Spacer(Modifier.height(16.dp))
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterHorizontally),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                ControlCircle(
+                                    icon = if (micOn) Icons.Rounded.Mic else Icons.Rounded.MicOff,
+                                    label = if (micOn) "Mute mic" else "Unmute mic",
+                                    shortLabel = "Mic",
+                                    active = micOn,
+                                ) { engine.setMic(!micOn) }
+                                if (kind == "camera" || !isHost) {
                                     ControlCircle(
-                                        icon = if (micOn) Icons.Rounded.Mic else Icons.Rounded.MicOff,
-                                        label = if (micOn) "Mute mic" else "Unmute mic",
-                                        active = micOn,
-                                    ) { engine.setMic(!micOn) }
-                                    if (kind == "camera" || !isHost) {
-                                        ControlCircle(
-                                            icon = if (videoOn) Icons.Rounded.Videocam else Icons.Rounded.VideocamOff,
-                                            label = if (videoOn) "Camera off" else "Camera on",
-                                            active = videoOn,
-                                        ) { engine.setVideo(!videoOn) }
-                                    }
-                                    if (kind == "camera") {
-                                        ControlCircle(
-                                            icon = Icons.Rounded.Cameraswitch,
-                                            label = "Switch camera",
-                                            active = true,
-                                        ) { engine.switchCamera() }
-                                    }
-                                    Surface(
-                                        shape = RoundedCornerShape(AppDimens.RadiusPill),
-                                        color = AppColors.RecordRed,
-                                        modifier = Modifier.clickable { engine.stop() },
+                                        icon = if (videoOn) Icons.Rounded.Videocam else Icons.Rounded.VideocamOff,
+                                        label = if (videoOn) "Camera off" else "Camera on",
+                                        shortLabel = "Camera",
+                                        active = videoOn,
+                                    ) { engine.setVideo(!videoOn) }
+                                }
+                                if (kind == "camera") {
+                                    ControlCircle(
+                                        icon = Icons.Rounded.Cameraswitch,
+                                        label = "Switch camera",
+                                        shortLabel = "Switch",
+                                        active = true,
+                                    ) { engine.switchCamera() }
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(AppDimens.RadiusPill),
+                                    color = TabutColors.DeleteRedDark,
+                                    modifier = Modifier.clickable { engine.stop() },
+                                ) {
+                                    Row(
+                                        Modifier.padding(horizontal = 24.dp, vertical = 15.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        Row(
-                                            Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            Icon(Icons.Rounded.Stop, null, Modifier.size(17.dp), tint = Color.White)
-                                            Text(
-                                                if (isHost) " Stop" else " Leave",
-                                                color = Color.White,
-                                                fontSize = 15.sp,
-                                                fontWeight = FontWeight.W700,
-                                            )
-                                        }
+                                        Icon(Icons.Rounded.Stop, null, Modifier.size(18.dp), tint = Color.White)
+                                        Text(
+                                            if (isHost) " Stop" else " Leave",
+                                            color = Color.White,
+                                            fontSize = 16.sp,
+                                            fontWeight = FontWeight.W700,
+                                        )
                                     }
                                 }
                             }
@@ -644,7 +675,7 @@ private fun KindCard(
 }
 
 @Composable
-private fun PreviewPlaceholder(icon: ImageVector, title: String) {
+private fun PreviewPlaceholder(icon: ImageVector, title: String, subtitle: String? = null) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier.padding(horizontal = 28.dp),
@@ -656,20 +687,49 @@ private fun PreviewPlaceholder(icon: ImageVector, title: String) {
             Icon(icon, null, Modifier.size(34.dp), tint = Color(0xFFC7C7CC))
         }
         Text(title, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.W700, modifier = Modifier.padding(top = 16.dp))
+        subtitle?.let {
+            Text(
+                it,
+                color = Color(0xFFC7C7CC),
+                fontSize = 13.sp,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(top = 6.dp),
+            )
+        }
     }
 }
 
+/**
+ * A live-share control on the plain background below the
+ * preview: a clear filled circle (blue while on, raised gray
+ * with a border while off) plus a small label underneath, so
+ * each button reads at a glance.
+ */
 @Composable
-private fun ControlCircle(icon: ImageVector, label: String, active: Boolean, onClick: () -> Unit) {
-    Surface(
-        shape = CircleShape,
-        color = if (active) Color.White.copy(alpha = 0.92f) else Color.Black.copy(alpha = 0.55f),
-        modifier = Modifier.clickableScale(0.9f) { onClick() },
-    ) {
-        Icon(
-            icon, label,
-            Modifier.padding(13.dp).size(22.dp),
-            tint = if (active) Color(0xFF10151F) else Color.White,
+private fun ControlCircle(icon: ImageVector, label: String, shortLabel: String, active: Boolean, onClick: () -> Unit) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Surface(
+            shape = CircleShape,
+            color = if (active) TabutColors.Blue else MaterialTheme.colorScheme.surfaceContainerHigh,
+            modifier = Modifier
+                .then(
+                    if (active) Modifier
+                    else Modifier.border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape),
+                )
+                .clickableScale(0.9f) { onClick() },
+        ) {
+            Icon(
+                icon, label,
+                Modifier.padding(15.dp).size(24.dp),
+                tint = if (active) Color.White else MaterialTheme.colorScheme.onSurface,
+            )
+        }
+        Text(
+            shortLabel,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.W600,
+            modifier = Modifier.padding(top = 5.dp),
         )
     }
 }

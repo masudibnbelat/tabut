@@ -116,8 +116,10 @@ fun TabutRoot(app: TabutApplication, inPip: Boolean = false) {
     val shareState by remember(shareEngine) {
         shareEngine?.state ?: kotlinx.coroutines.flow.MutableStateFlow(com.example.app.share.ShareEngine.State.IDLE)
     }.collectAsState()
-    val shareLive = shareState == com.example.app.share.ShareEngine.State.LIVE ||
-        shareState == com.example.app.share.ShareEngine.State.STARTING
+    // The eye's red pupil shows only while a camera/screen
+    // share is actually live — not while it is still starting,
+    // and never when no share is running.
+    val shareLive = shareState == com.example.app.share.ShareEngine.State.LIVE
     val updateState by app.updateManager.state.collectAsState()
     val showCallTimer by app.callPrefsStore.showCallTimer.collectAsState(initial = true)
     // Minimised call: the call keeps running (foreground service)

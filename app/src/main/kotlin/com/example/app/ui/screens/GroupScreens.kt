@@ -358,8 +358,9 @@ fun GroupInfoScreen(
                     GroupInfoRow(
                         Icons.Filled.Timer,
                         "Delete message",
-                        com.example.app.ui.components.disappearingLabel(disappearing[shown.chatId] ?: 0),
+                        if ((disappearing[shown.chatId] ?: 0) > 0) "Auto-delete on" else "Off",
                         chevron = true,
+                        timerSeconds = disappearing[shown.chatId] ?: 0,
                     ) { timerOpen = true }
                 }
             }
@@ -702,6 +703,7 @@ private fun GroupInfoRow(
     title: String,
     subtitle: String? = null,
     chevron: Boolean = false,
+    timerSeconds: Int = 0,
     onClick: () -> Unit,
 ) {
     Row(
@@ -713,6 +715,11 @@ private fun GroupInfoRow(
         Column(Modifier.weight(1f)) {
             Text(title, fontSize = 17.sp)
             subtitle?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp) }
+        }
+        // Active auto-delete timer: small pill with the time.
+        if (timerSeconds > 0) {
+            com.example.app.ui.components.DisappearingTimerPill(seconds = timerSeconds)
+            Spacer(Modifier.width(4.dp))
         }
         if (chevron) Icon(Icons.Filled.KeyboardArrowRight, null, tint = TabutColors.Blue, modifier = Modifier.size(24.dp))
     }

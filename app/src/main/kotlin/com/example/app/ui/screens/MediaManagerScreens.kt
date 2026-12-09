@@ -13,6 +13,7 @@ import android.provider.MediaStore
 import android.widget.VideoView
 import com.example.app.data.local.GalleryPhoto
 import com.example.app.data.local.GalleryVideo
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
@@ -38,12 +39,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Send
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Crop
 import androidx.compose.material.icons.outlined.Draw
 import androidx.compose.material.icons.outlined.Image
@@ -88,6 +92,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
 import com.example.app.ui.components.EmptyIllustration
+import com.example.app.ui.components.ListRowCard
 import com.example.app.ui.components.PillButton
 import com.example.app.ui.components.TabutToast
 import com.example.app.ui.components.clickableScale
@@ -161,6 +166,33 @@ private fun PermissionGate(video: Boolean, onAllow: () -> Unit) {
 // ---------------------------------------------------------------------------
 
 
+/** One phone folder (MediaStore bucket) with its cover item. */
+private data class MediaFolder(val name: String, val count: Int, val coverUri: Uri)
+
+/** Folder row in the manager's folder list: cover, name, count. */
+@Composable
+private fun MediaFolderRow(name: String, count: Int, countLabel: String, cover: @Composable () -> Unit, onClick: () -> Unit) {
+    ListRowCard(
+        title = name,
+        subtitle = "$count $countLabel",
+        onClick = onClick,
+        leading = {
+            Box(
+                Modifier.size(52.dp).clip(RoundedCornerShape(AppDimens.RadiusMd.scaled()))
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+            ) { cover() }
+        },
+        trailing = {
+            Icon(
+                Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                "Open folder",
+                Modifier.size(AppDimens.IconMd.scaled()),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        },
+    )
+}
+
 @Composable
 fun PhotoManagerScreen(onBack: () -> Unit, onPick: (Uri) -> Unit) {
     val context = LocalContext.current
@@ -170,18 +202,73 @@ fun PhotoManagerScreen(onBack: () -> Unit, onPick: (Uri) -> Unit) {
     val photos by com.example.app.data.local.DeviceMediaCache.photos.collectAsState()
     val scanning by com.example.app.data.local.DeviceMediaCache.scanningPhotos.collectAsState()
     val loading = scanning && photos.isEmpty()
+    // Folder browsing: the manager opens on the phone's
+    // folders (Camera, Downloads, Screenshots, …); opening a
+    // folder shows only its photos. "All photos" is the full
+    // grid. Back from a folder returns to the folder list.
+    var folderOpen by remember { mutableStateOf(false) }
+    var selectedFolder by remember { mutableStateOf<String?>(null) }
+    BackHandler(enabled = folderOpen) { folderOpen = false }
+    val folders = remember(photos) {
+        photos.groupBy { it.bucket.ifBlank { "Other" } }
+            .map { (name, items) -> MediaFolder(name, items.size, items.first().uri) }
+    }
+    val visiblePhotos = if (selectedFolder == null) {
+        photos
+    } else {
+        photos.filter { it.bucket.ifBlank { "Other" } == selectedFolder }
+    }
     LaunchedEffect(granted) {
         if (granted) com.example.app.data.local.DeviceMediaCache.warmUp(context)
     }
 
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(Modifier.fillMaxSize()) {
-            ManagerHeader("Photos", onBack)
+            ManagerHeader(
+                title = if (folderOpen) selectedFolder ?: "All photos" else "Photos",
+                onBack = { if (folderOpen) folderOpen = false else onBack() },
+            )
             when {
                 !granted -> PermissionGate(video = false, onAllow = request)
                 loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
                 photos.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     EmptyIllustration(Icons.Outlined.Image, "No photos found", "Photos on this phone will appear here.")
+                }
+                !folderOpen -> LazyColumn(
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    item(key = "all-photos") {
+                        MediaFolderRow(
+                            name = "All photos",
+                            count = photos.size,
+                            countLabel = "photos",
+                            cover = {
+                                AsyncImage(
+                                    model = photos.first().uri,
+                                    contentDescription = "All photos",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            },
+                        ) { selectedFolder = null; folderOpen = true }
+                    }
+                    items(folders, key = { it.name }) { folder ->
+                        MediaFolderRow(
+                            name = folder.name,
+                            count = folder.count,
+                            countLabel = "photos",
+                            cover = {
+                                AsyncImage(
+                                    model = folder.coverUri,
+                                    contentDescription = folder.name,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            },
+                        ) { selectedFolder = folder.name; folderOpen = true }
+                    }
                 }
                 else -> LazyVerticalGrid(
                     GridCells.Fixed(3),
@@ -190,15 +277,28 @@ fun PhotoManagerScreen(onBack: () -> Unit, onPick: (Uri) -> Unit) {
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.fillMaxSize(),
                 ) {
-                    items(photos, key = { it.uri.toString() }) { photo ->
-                        AsyncImage(
-                            model = photo.uri,
-                            contentDescription = photo.name,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.aspectRatio(1f).clip(RoundedCornerShape(AppDimens.RadiusMd.scaled()))
+                    items(visiblePhotos, key = { it.uri.toString() }) { photo ->
+                        Box(
+                            Modifier.aspectRatio(1f).clip(RoundedCornerShape(AppDimens.RadiusMd.scaled()))
                                 .background(MaterialTheme.colorScheme.surfaceVariant)
                                 .clickableScale(0.96f) { onPick(photo.uri) },
-                        )
+                        ) {
+                            AsyncImage(
+                                model = photo.uri,
+                                contentDescription = photo.name,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                            if (photo.name.lowercase().endsWith(".gif")) {
+                                Box(
+                                    Modifier.align(Alignment.BottomStart).padding(5.dp)
+                                        .clip(RoundedCornerShape(AppDimens.RadiusPill)).background(Color.Black.copy(alpha = 0.65f))
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                ) {
+                                    Text("GIF", color = Color.White, fontSize = AppDimens.TextCaption.scaled(), fontWeight = FontWeight.W700)
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -528,6 +628,20 @@ fun VideoManagerScreen(onBack: () -> Unit, onSend: (Uri) -> Unit) {
     val scanning by com.example.app.data.local.DeviceMediaCache.scanningVideos.collectAsState()
     val loading = scanning && videos.isEmpty()
     var preview by remember { mutableStateOf<GalleryVideo?>(null) }
+    // Folder browsing, like the photo manager: folders first,
+    // then only the opened folder's videos.
+    var folderOpen by remember { mutableStateOf(false) }
+    var selectedFolder by remember { mutableStateOf<String?>(null) }
+    BackHandler(enabled = folderOpen && preview == null) { folderOpen = false }
+    val folders = remember(videos) {
+        videos.groupBy { it.bucket.ifBlank { "Other" } }
+            .map { (name, items) -> MediaFolder(name, items.size, items.first().uri) }
+    }
+    val visibleVideos = if (selectedFolder == null) {
+        videos
+    } else {
+        videos.filter { it.bucket.ifBlank { "Other" } == selectedFolder }
+    }
 
     LaunchedEffect(granted) {
         if (granted) com.example.app.data.local.DeviceMediaCache.warmUp(context)
@@ -540,12 +654,37 @@ fun VideoManagerScreen(onBack: () -> Unit, onSend: (Uri) -> Unit) {
 
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(Modifier.fillMaxSize()) {
-            ManagerHeader("Videos", onBack)
+            ManagerHeader(
+                title = if (folderOpen) selectedFolder ?: "All videos" else "Videos",
+                onBack = { if (folderOpen) folderOpen = false else onBack() },
+            )
             when {
                 !granted -> PermissionGate(video = true, onAllow = request)
                 loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
                 videos.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     EmptyIllustration(Icons.Outlined.Videocam, "No videos found", "Videos on this phone will appear here.")
+                }
+                !folderOpen -> LazyColumn(
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    item(key = "all-videos") {
+                        MediaFolderRow(
+                            name = "All videos",
+                            count = videos.size,
+                            countLabel = "videos",
+                            cover = { VideoThumbnail(videos.first().uri, Modifier.fillMaxSize()) },
+                        ) { selectedFolder = null; folderOpen = true }
+                    }
+                    items(folders, key = { it.name }) { folder ->
+                        MediaFolderRow(
+                            name = folder.name,
+                            count = folder.count,
+                            countLabel = "videos",
+                            cover = { VideoThumbnail(folder.coverUri, Modifier.fillMaxSize()) },
+                        ) { selectedFolder = folder.name; folderOpen = true }
+                    }
                 }
                 else -> LazyVerticalGrid(
                     GridCells.Fixed(3),
@@ -554,7 +693,7 @@ fun VideoManagerScreen(onBack: () -> Unit, onSend: (Uri) -> Unit) {
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.fillMaxSize(),
                 ) {
-                    items(videos, key = { it.uri.toString() }) { video ->
+                    items(visibleVideos, key = { it.uri.toString() }) { video ->
                         Box(
                             Modifier.aspectRatio(1f).clip(RoundedCornerShape(AppDimens.RadiusMd.scaled()))
                                 .background(Color.Black)

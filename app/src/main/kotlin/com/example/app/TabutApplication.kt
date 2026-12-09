@@ -83,6 +83,23 @@ class TabutApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        // Animated images (GIF, animated WebP) must actually
+        // animate in chat bubbles, the viewer and pickers.
+        // Coil's default loader decodes only the first frame,
+        // so register the platform animated decoder (API 28+,
+        // GIF + animated WebP) with the GIF decoder as the
+        // fallback for older phones.
+        coil.Coil.setImageLoader(
+            coil.ImageLoader.Builder(this)
+                .components {
+                    if (android.os.Build.VERSION.SDK_INT >= 28) {
+                        add(coil.decode.ImageDecoderDecoder.Factory())
+                    } else {
+                        add(coil.decode.GifDecoder.Factory())
+                    }
+                }
+                .build(),
+        )
         database = Room.databaseBuilder(this, TabutDatabase::class.java, "tabut_kotlin.db")
             .fallbackToDestructiveMigration()
             .build()

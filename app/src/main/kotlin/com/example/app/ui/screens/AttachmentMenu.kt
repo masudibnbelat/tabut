@@ -17,6 +17,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Brush
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.EmojiEmotions
+import androidx.compose.material.icons.outlined.GifBox
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -38,7 +39,7 @@ import androidx.compose.ui.unit.sp
 import com.example.app.ui.components.clickableScale
 import com.example.app.ui.theme.TabutColors
 
-enum class AttachmentChoice { PHOTO, VIDEO, DRAWING, DOCUMENT, STICKER }
+enum class AttachmentChoice { PHOTO, VIDEO, DRAWING, DOCUMENT, STICKER, GIF }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -62,7 +63,7 @@ fun AttachmentMenu(onDismiss: () -> Unit, onChoice: (AttachmentChoice) -> Unit) 
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 AttachmentTile(Icons.Outlined.Description, "Document", AttachmentChoice.DOCUMENT, onChoice)
                 AttachmentTile(Icons.Outlined.EmojiEmotions, "Sticker", AttachmentChoice.STICKER, onChoice)
-                Spacer(Modifier.width(92.dp))
+                AttachmentTile(Icons.Outlined.GifBox, "GIF", AttachmentChoice.GIF, onChoice)
             }
         }
     }

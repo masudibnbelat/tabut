@@ -147,6 +147,16 @@ fun ProfileScreen(
                         kind = contact.kind,
                     )
                     Text(displayedName, fontSize = 22.sp, fontWeight = FontWeight.W800, modifier = Modifier.padding(top = 16.dp))
+                    // A set auto-delete timer shows as a small pill
+                    // right under the name; tapping it opens the
+                    // timer picker.
+                    if (seconds > 0) {
+                        com.example.app.ui.components.DisappearingTimerPill(
+                            seconds = seconds,
+                            label = "Auto-delete · $timerLabel",
+                            modifier = Modifier.padding(top = 10.dp),
+                        ) { timerOpen = true }
+                    }
                     Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 18.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
                         ProfileAction(ChatRoundIcon, "Message") { onOpenChat(contact.copy(name = displayedName)) }
                         ProfileAction(Icons.Outlined.Phone, "Audio") { onCall(false) }
@@ -197,7 +207,15 @@ fun ProfileScreen(
             }
             item { BlueSectionLabel("Chat") }
             item { ProfileRow(Icons.Outlined.Edit, "Nick Name", nickname, chevron = false) { editNickname = true } }
-            item { ProfileRow(Icons.Outlined.Timer, "Delete message", timerLabel, chevron = false) { timerOpen = true } }
+            item {
+                ProfileRow(
+                    Icons.Outlined.Timer,
+                    "Delete message",
+                    if (seconds > 0) "Auto-delete on" else "Off",
+                    chevron = false,
+                    timerSeconds = seconds,
+                ) { timerOpen = true }
+            }
             item { ProfileRow(Icons.Outlined.PushPin, "Pinned messages", if (pins.isEmpty()) "No pinned messages" else "${pins.size} pinned", chevron = true) { pinsOpen = true } }
             item {
                 Surface(
@@ -293,12 +311,23 @@ fun ProfileScreen(
     ActionCircleButton(icon = icon, label = label, onClick = onClick, modifier = Modifier.width(76.dp))
 }
 
-@Composable private fun ProfileRow(icon: ImageVector, title: String, subtitle: String, chevron: Boolean, onClick: () -> Unit) {
+@Composable private fun ProfileRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    chevron: Boolean,
+    timerSeconds: Int = 0,
+    onClick: () -> Unit,
+) {
     Row(Modifier.fillMaxWidth().clickableScale(0.98f, onClick).padding(horizontal = 18.dp, vertical = 15.dp), verticalAlignment = Alignment.CenterVertically) {
         Icon(icon, null, tint = TabutColors.Blue, modifier = Modifier.size(22.dp))
         Column(Modifier.weight(1f).padding(horizontal = 16.dp)) {
             Text(title, fontSize = 16.sp, fontWeight = FontWeight.W600)
             Text(subtitle, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        // Active auto-delete timer: small pill with the time.
+        if (timerSeconds > 0) {
+            com.example.app.ui.components.DisappearingTimerPill(seconds = timerSeconds)
         }
         if (chevron) Icon(Icons.Outlined.ChevronRight, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }

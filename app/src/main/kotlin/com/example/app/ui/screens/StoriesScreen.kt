@@ -346,7 +346,27 @@ fun StoriesScreen(session: Session, api: ApiClient, repository: ChatRepository, 
     if (photoManagerOpen) {
         PhotoManagerScreen(
             onBack = { photoManagerOpen = false },
-            onPick = { uri -> photoManagerOpen = false; editorUri = uri },
+            onPick = { uri ->
+                photoManagerOpen = false
+                // Animated images post as-is (the editor
+                // would flatten them); ordinary photos go
+                // through crop/markup first.
+                val mime = context.contentResolver.getType(uri).orEmpty()
+                if (mime == "image/gif" || mime == "image/webp") {
+                    scope.launch {
+                        val bytes = withContext(Dispatchers.IO) {
+                            context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        }
+                        if (bytes != null && com.example.app.data.media.MediaConverter.isAnimatedImage(bytes)) {
+                            uploadAndPost("photo", bytes)
+                        } else {
+                            editorUri = uri
+                        }
+                    }
+                } else {
+                    editorUri = uri
+                }
+            },
         )
     }
     if (videoManagerOpen) {

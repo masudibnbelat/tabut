@@ -66,13 +66,15 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Create
 import androidx.compose.material.icons.outlined.Block
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Close
@@ -81,7 +83,6 @@ import androidx.compose.material.icons.rounded.Face
 import androidx.compose.material.icons.outlined.Phone
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Description
-import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Schedule
@@ -333,8 +334,12 @@ fun ChatScreen(
                 val mime = context.contentResolver.getType(uri) ?: "application/octet-stream"
                 val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("Could not read file.")
                 val name = queryFileName(context, uri) ?: "attachment"
+                // Clipboard and keyboard content often arrives
+                // with no useful MIME type — sniff the bytes so
+                // a copied GIF still sends as an animated image.
                 val kind = when {
                     mime.startsWith("image/") -> MessageKind.IMAGE
+                    com.example.app.data.media.MediaConverter.isAnimatedImage(bytes) -> MessageKind.IMAGE
                     mime.startsWith("video/") -> MessageKind.VIDEO
                     mime.startsWith("audio/") -> MessageKind.VOICE
                     else -> MessageKind.DOCUMENT
@@ -346,10 +351,52 @@ fun ChatScreen(
         }
     }
 
+    /**
+     * A picked, pasted or keyboard-inserted image: animated
+     * images (GIF, animated WebP) send as-is — the photo
+     * editor would flatten them to a still — while ordinary
+     * photos go through the editor like every photo flow.
+     */
+    fun handlePhotoPick(uri: Uri) {
+        // First bytes of the file, for animation sniffing
+        // (readNBytes needs API 33; the phone may be older).
+        fun readHead(): ByteArray? = runCatching {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                val buffer = ByteArray(8192)
+                var total = 0
+                while (total < buffer.size) {
+                    val read = input.read(buffer, total, buffer.size - total)
+                    if (read < 0) break
+                    total += read
+                }
+                buffer.copyOf(total)
+            }
+        }.getOrNull()
+        scope.launch {
+            val mime = context.contentResolver.getType(uri).orEmpty()
+            val animated = when {
+                mime == "image/gif" -> true
+                mime == "image/webp" -> {
+                    val head = readHead()
+                    head != null && com.example.app.data.media.MediaConverter.isAnimatedWebP(head)
+                }
+                mime.startsWith("image/") -> false
+                else -> {
+                    // Unknown type (some clipboard sources):
+                    // sniff the header bytes.
+                    val head = readHead()
+                    head != null && com.example.app.data.media.MediaConverter.isAnimatedImage(head)
+                }
+            }
+            if (animated) sendUri(uri) else editorUri = uri
+        }
+    }
+
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri -> if (uri != null) sendUri(uri) }
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri -> if (uri != null) sendUri(uri) }
     val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri -> if (uri != null) sendUri(uri) }
     val documentPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) sendUri(uri) }
+    val gifPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri -> if (uri != null) sendUri(uri) }
     fun launchCamera() { cameraOpen = true }
     val cameraPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) launchCamera() else error = "Camera permission is required."
@@ -404,21 +451,29 @@ fun ChatScreen(
         amplitudes = emptyList()
         val voice = file
         if (send && voice != null) {
-            // Downsample the sampled amplitudes to at most 30 bars.
-            val bars = if (capturedAmplitudes.size <= 30) {
+            // Downsample the sampled amplitudes to at most 60
+            // bars, keeping each bucket's peak so the wave
+            // keeps the recording's real shape.
+            val bars = if (capturedAmplitudes.size <= 60) {
                 capturedAmplitudes
             } else {
-                (0 until 30).map { bucket ->
-                    val from = bucket * capturedAmplitudes.size / 30
-                    val to = ((bucket + 1) * capturedAmplitudes.size / 30).coerceAtLeast(from + 1)
+                (0 until 60).map { bucket ->
+                    val from = bucket * capturedAmplitudes.size / 60
+                    val to = ((bucket + 1) * capturedAmplitudes.size / 60).coerceAtLeast(from + 1)
                     capturedAmplitudes.subList(from, to.coerceAtMost(capturedAmplitudes.size)).maxOrNull() ?: 0.1f
                 }
             }
-            val wave = bars.map { it.toDouble().coerceIn(0.05, 1.0) }
-            val duration = maxOf(capturedSeconds, (capturedAmplitudes.size * 0.12).toInt(), 1)
+            val sampledWave = bars.map { it.toDouble().coerceIn(0.05, 1.0) }
+            val duration = maxOf(capturedSeconds, (capturedAmplitudes.size * 0.05).toInt(), 1)
             scope.launch {
                 sending = true
                 runCatching {
+                    // The real waveform comes from the recorded
+                    // audio itself (decoded PCM levels); the
+                    // live-sampled levels are only a fallback —
+                    // sampled peaks saturate and made every
+                    // bar the same height.
+                    val wave = decodeVoiceWaveform(voice) ?: sampledWave
                     val bytes = voice.readBytes()
                     repository.sendMedia(
                         contact.username, contact.chatId, bytes, "audio/mp4", voice.name, MessageKind.VOICE,
@@ -458,9 +513,14 @@ fun ChatScreen(
 
     LaunchedEffect(recording, recordingPaused) {
         while (recording && !recordingPaused) {
-            delay(120)
+            delay(50)
             val amp = runCatching { recorder?.maxAmplitude ?: 0 }.getOrDefault(0)
-            amplitudes = (amplitudes + (amp / 32767f).coerceIn(0.05f, 1f)).takeLast(36)
+            // Keep the whole recording's levels as the wave
+            // fallback (the recording bar shows only the last
+            // few itself); the sent wave is decoded from the
+            // audio file, these samples only cover a decode
+            // failure.
+            amplitudes = (amplitudes + (amp / 32767f).coerceIn(0.02f, 1f)).takeLast(2000)
         }
     }
     LaunchedEffect(recording, recordingPaused) {
@@ -673,7 +733,19 @@ fun ChatScreen(
                             showEditDialog = true
                         }
                         SelectionAction(Icons.Outlined.ContentCopy, "Copy", destructive = false, enabled = true) {
-                            clipboard.setText(AnnotatedString(selectedForBar.text.ifBlank { selectedForBar.fileName ?: "" }))
+                            // Photos and GIFs copy as images (the
+                            // GIF keeps its animation); everything
+                            // else copies its text.
+                            val mediaPath = selectedForBar.mediaPath
+                            if ((selectedForBar.kind == MessageKind.IMAGE || selectedForBar.kind == MessageKind.DRAWING) && mediaPath != null) {
+                                error = if (copyMediaToClipboard(context, selectedForBar)) {
+                                    if (isGifMessage(selectedForBar)) "GIF copied." else "Image copied."
+                                } else {
+                                    "Could not copy this image."
+                                }
+                            } else {
+                                clipboard.setText(AnnotatedString(selectedForBar.text.ifBlank { selectedForBar.fileName ?: "" }))
+                            }
                             selectedMessage = null
                         }
                     }
@@ -697,6 +769,7 @@ fun ChatScreen(
                         }
                     },
                     onAttach = { attachOpen = true },
+                    onPasteImage = { uri -> handlePhotoPick(uri) },
                     onCamera = {
                         if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) launchCamera()
                         else cameraPermission.launch(Manifest.permission.CAMERA)
@@ -790,6 +863,7 @@ fun ChatScreen(
         attachOpen = false
         when (choice) {
             AttachmentChoice.PHOTO -> photoManagerOpen = true
+            AttachmentChoice.GIF -> gifPicker.launch("image/gif")
             AttachmentChoice.VIDEO -> videoManagerOpen = true
             AttachmentChoice.DOCUMENT -> onOpenDocuments()
             AttachmentChoice.DRAWING -> drawingOpen = true
@@ -919,7 +993,7 @@ fun ChatScreen(
     if (photoManagerOpen) {
         PhotoManagerScreen(
             onBack = { photoManagerOpen = false },
-            onPick = { uri -> photoManagerOpen = false; editorUri = uri },
+            onPick = { uri -> photoManagerOpen = false; handlePhotoPick(uri) },
         )
     }
     if (videoManagerOpen) {
@@ -1043,10 +1117,28 @@ private fun MessageBubble(
     val mine = message.mine
     // Bubbles hug their content: a short message stays narrow,
     // a long one grows up to two-thirds of the screen width.
-    val maxBubbleWidth = (androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp * 2 / 3).dp
+    // Voice bubbles run wider: their wave alone spans 2/3 of
+    // the screen, with the play button and padding around it.
+    val maxBubbleWidth = if (message.kind == MessageKind.VOICE) {
+        (androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp * 2 / 3 + 64).dp
+    } else {
+        (androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp * 2 / 3).dp
+    }
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    val bubbleColor = if (mine) TabutColors.Blue else if (dark) MaterialTheme.colorScheme.surfaceContainerHigh else Color.White
-    val textColor = if (mine) Color.White else MaterialTheme.colorScheme.onSurface
+    // A deleted message keeps only a thin, quiet background —
+    // never the full bright bubble it had while alive.
+    val deleted = message.deletedBy != null
+    val bubbleColor = when {
+        deleted -> MaterialTheme.colorScheme.surfaceContainerHigh
+        mine -> TabutColors.Blue
+        dark -> MaterialTheme.colorScheme.surfaceContainerHigh
+        else -> Color.White
+    }
+    val textColor = when {
+        deleted -> MaterialTheme.colorScheme.onSurfaceVariant
+        mine -> Color.White
+        else -> MaterialTheme.colorScheme.onSurface
+    }
     val shape = if (mine) RoundedCornerShape(20.dp, 20.dp, 6.dp, 20.dp) else RoundedCornerShape(20.dp, 20.dp, 20.dp, 6.dp)
     // Swipe-to-reply: drag the bubble toward the centre
     // (right for theirs, left for mine); past the threshold
@@ -1242,15 +1334,78 @@ private fun BubbleMeta(message: ChatMessage, mine: Boolean, textColor: Color, mo
         }
         Text(formatTime(message.timestamp), color = textColor.copy(alpha = 0.75f), fontSize = 11.sp)
         if (mine) {
+            // On a deleted message's thin background the ticks
+            // go muted to match, instead of bright white.
+            val deleted = message.deletedBy != null
+            DeliveryTicks(
+                message.status,
+                Modifier.padding(start = 3.dp),
+                tickColor = if (deleted) textColor.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.95f),
+                discColor = if (deleted) MaterialTheme.colorScheme.surfaceContainerHigh else TabutColors.Blue,
+            )
+        }
+    }
+}
+
+/**
+ * Circled delivery ticks on my bubbles, using the circled
+ * check icon itself:
+ * clock = sending, single circled tick = sent, double
+ * circled tick (outline) = received, double circled tick
+ * (filled) = seen.
+ */
+@Composable
+private fun DeliveryTicks(
+    status: DeliveryStatus,
+    modifier: Modifier = Modifier,
+    tickColor: Color = Color.White.copy(alpha = 0.95f),
+    discColor: Color = TabutColors.Blue,
+) {
+    when (status) {
+        DeliveryStatus.PENDING -> Icon(
+            Icons.Rounded.Schedule,
+            "Sending",
+            modifier.size(16.dp),
+            tint = tickColor.copy(alpha = 0.85f),
+        )
+        DeliveryStatus.SENT -> Icon(
+            Icons.Outlined.CheckCircle,
+            "Sent",
+            modifier.size(16.dp),
+            tint = tickColor,
+        )
+        DeliveryStatus.DELIVERED -> Box(modifier.width(24.dp).height(16.dp)) {
             Icon(
-                when (message.status) {
-                    DeliveryStatus.PENDING -> Icons.Rounded.Schedule
-                    DeliveryStatus.SENT -> Icons.Rounded.Check
-                    DeliveryStatus.DELIVERED, DeliveryStatus.READ -> Icons.Rounded.DoneAll
-                },
-                "Delivery status",
-                Modifier.size(15.dp).padding(start = 2.dp),
-                tint = textColor.copy(alpha = 0.9f),
+                Icons.Outlined.CheckCircle,
+                null,
+                Modifier.size(16.dp).align(Alignment.CenterStart),
+                tint = tickColor,
+            )
+            // The front circle sits on a bubble-coloured disc
+            // sized to the icon's own circle, so the back
+            // circle tucks cleanly behind it — its line is
+            // hidden where the front circle covers it, with
+            // no gap and no crossing lines.
+            Box(
+                Modifier.size(16.dp).align(Alignment.CenterEnd),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(Modifier.size(13.5.dp).clip(CircleShape).background(discColor))
+                Icon(Icons.Outlined.CheckCircle, "Received", Modifier.size(16.dp), tint = tickColor)
+            }
+        }
+        DeliveryStatus.READ -> Box(modifier.width(24.dp).height(16.dp)) {
+            Icon(
+                Icons.Filled.CheckCircle,
+                null,
+                Modifier.size(16.dp).align(Alignment.CenterStart),
+                tint = tickColor.copy(alpha = 0.55f),
+            )
+            Icon(
+                Icons.Filled.CheckCircle,
+                "Seen",
+                Modifier.size(16.dp).align(Alignment.CenterEnd),
+                tint = tickColor,
             )
         }
     }
@@ -1308,6 +1463,21 @@ private fun MediaBubble(
                 Icon(Icons.Rounded.PlayArrow, "Play video", tint = Color.White, modifier = Modifier.size(26.dp))
             }
         }
+        if (isGifMessage(message)) {
+            Surface(
+                Modifier.align(Alignment.TopStart).padding(6.dp),
+                shape = RoundedCornerShape(6.dp),
+                color = Color.Black.copy(alpha = 0.55f),
+            ) {
+                Text(
+                    "GIF",
+                    color = Color.White,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.W700,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+            }
+        }
         val file = message.mediaPath?.let { java.io.File(it) }
         val size = file?.takeIf { it.exists() }?.length() ?: 0L
         if (size > 0) {
@@ -1356,6 +1526,87 @@ private fun ChatVideoThumbnail(model: String, modifier: Modifier = Modifier) {
             Icon(Icons.Outlined.Videocam, null, Modifier.size(30.dp), tint = Color.White.copy(alpha = 0.7f))
         }
     }
+}
+
+/** True when the message carries a GIF (by name or local file). */
+private fun isGifMessage(message: ChatMessage): Boolean =
+    message.fileName?.lowercase()?.endsWith(".gif") == true ||
+        message.mediaPath?.lowercase()?.endsWith(".gif") == true
+
+/** MIME type for a media message, from its file extension. */
+private fun mediaMimeFor(message: ChatMessage): String =
+    when ((message.fileName ?: message.mediaPath ?: "").substringAfterLast('.', "").lowercase()) {
+        "gif" -> "image/gif"
+        "webp" -> "image/webp"
+        "png" -> "image/png"
+        "mp4" -> "video/mp4"
+        "jpg", "jpeg" -> "image/jpeg"
+        else -> if (message.kind == MessageKind.VIDEO) "video/mp4" else "image/jpeg"
+    }
+
+/**
+ * Copies a photo/GIF/video to the clipboard as a file URI so
+ * it can be pasted into Tabut or another app — GIFs keep
+ * their animation because the original bytes are shared.
+ */
+private fun copyMediaToClipboard(context: android.content.Context, message: ChatMessage): Boolean {
+    val file = message.mediaPath?.let { java.io.File(it) }?.takeIf { it.exists() } ?: return false
+    return runCatching {
+        val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        val clipboardManager = context.getSystemService(android.content.ClipboardManager::class.java) ?: return false
+        clipboardManager.setPrimaryClip(
+            android.content.ClipData.newUri(context.contentResolver, message.fileName ?: "Tabut media", uri),
+        )
+        true
+    }.getOrDefault(false)
+}
+
+/**
+ * Saves a media message's original bytes into the gallery
+ * (Pictures/Tabut, or Movies/Tabut for video) with its real
+ * MIME type, so a saved GIF stays animated.
+ */
+private fun saveMediaToGallery(context: android.content.Context, message: ChatMessage): Boolean {
+    val file = message.mediaPath?.let { java.io.File(it) }?.takeIf { it.exists() } ?: return false
+    val mime = mediaMimeFor(message)
+    val isVideo = mime.startsWith("video/")
+    val rawName = (message.fileName ?: file.name).substringAfterLast('/')
+    val displayName = rawName.ifBlank { "Tabut_${System.currentTimeMillis()}" }
+    return runCatching {
+        if (android.os.Build.VERSION.SDK_INT >= 29) {
+            val collection = if (isVideo) {
+                android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+            } else {
+                android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+            }
+            val values = android.content.ContentValues().apply {
+                put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, displayName)
+                put(android.provider.MediaStore.MediaColumns.MIME_TYPE, mime)
+                put(
+                    android.provider.MediaStore.MediaColumns.RELATIVE_PATH,
+                    if (isVideo) "Movies/Tabut" else "Pictures/Tabut",
+                )
+                put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+            val uri = context.contentResolver.insert(collection, values) ?: return false
+            context.contentResolver.openOutputStream(uri)?.use { out -> file.inputStream().use { it.copyTo(out) } } ?: return false
+            values.clear()
+            values.put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0)
+            context.contentResolver.update(uri, values, null, null)
+            true
+        } else {
+            val dir = java.io.File(
+                context.getExternalFilesDir(
+                    if (isVideo) android.os.Environment.DIRECTORY_MOVIES else android.os.Environment.DIRECTORY_PICTURES,
+                ),
+                "Tabut",
+            ).apply { mkdirs() }
+            val out = java.io.File(dir, displayName)
+            file.inputStream().use { input -> out.outputStream().use { input.copyTo(it) } }
+            android.media.MediaScannerConnection.scanFile(context, arrayOf(out.absolutePath), arrayOf(mime), null)
+            true
+        }
+    }.getOrDefault(false)
 }
 
 /**
@@ -1428,10 +1679,59 @@ private fun MediaViewer(
                         current.text,
                         color = Color.White,
                         fontSize = 14.sp,
-                        modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 12.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                     )
-                } else {
-                    Spacer(Modifier.navigationBarsPadding().height(8.dp))
+                }
+                // Copy (image/GIF to the clipboard, animation
+                // intact) and Save (original bytes into the
+                // gallery) for the media on screen.
+                val viewerContext = androidx.compose.ui.platform.LocalContext.current
+                val viewerScope = rememberCoroutineScope()
+                Row(
+                    Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(24.dp),
+                        color = Color.White.copy(alpha = 0.14f),
+                        modifier = Modifier.clickableScale(0.95f) {
+                            com.example.app.ui.components.TabutToast.show(
+                                if (copyMediaToClipboard(viewerContext, current)) {
+                                    if (isGifMessage(current)) "GIF copied" else "Copied"
+                                } else {
+                                    "Could not copy this media"
+                                },
+                            )
+                        },
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Icons.Outlined.ContentCopy, null, Modifier.size(17.dp), tint = Color.White)
+                            Text(" Copy", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.W700)
+                        }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(24.dp),
+                        color = TabutColors.Blue,
+                        modifier = Modifier.clickableScale(0.95f) {
+                            viewerScope.launch {
+                                val saved = withContext(Dispatchers.IO) { saveMediaToGallery(viewerContext, current) }
+                                com.example.app.ui.components.TabutToast.show(
+                                    if (saved) "Saved to gallery" else "Could not save this media",
+                                )
+                            }
+                        },
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Icons.Outlined.Download, null, Modifier.size(17.dp), tint = Color.White)
+                            Text(" Save", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.W700)
+                        }
+                    }
                 }
             }
         }
@@ -1601,10 +1901,10 @@ private fun VoiceBubble(message: ChatMessage, token: String, mine: Boolean, text
             startPlayer(f)
         }
     }
-    // Compact: a little wider for longer notes, never a
-    // full-width slab.
-    val screenCap = (androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp * 2 / 3 - 24).coerceAtLeast(150)
-    val voiceWidth = (150 + message.durationSec * 3).coerceIn(165, 225).coerceAtMost(screenCap).dp
+    // The wave spans 2/3 of the screen width; the play
+    // button sits beside it.
+    val waveWidthDp = (androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp * 2 / 3).coerceAtLeast(180)
+    val voiceWidth = (waveWidthDp + 40).dp
     Column(Modifier.width(voiceWidth)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(
@@ -1615,28 +1915,38 @@ private fun VoiceBubble(message: ChatMessage, token: String, mine: Boolean, text
             )
             Spacer(Modifier.width(6.dp))
             Column(Modifier.weight(1f)) {
-            // Dense waveform: the recorded levels are resampled
-            // to many bars and normalized to their peak, so the
-            // wave is always clearly visible (raw recorder
-            // amplitudes are tiny and rendered almost flat).
-            val rawLevels = if (message.waveform.isNotEmpty()) message.waveform.map { it.toFloat().coerceIn(0f, 1f) }
-            else List(36) { i -> 0.3f + Math.floorMod(message.id.hashCode() + i * 37, 65) / 100f }
+            // A real waveform: every bar is the peak level of
+            // its slice of the recording, so loud parts stand
+            // tall, quiet parts stay short and silence drops
+            // to a dot — sharp bar-to-bar changes, like the
+            // sound itself. (Interpolating between levels and
+            // lifting the quiet parts made it look flat.)
+            val rawLevels = if (message.waveform.isNotEmpty()) {
+                message.waveform.map { it.toFloat().coerceIn(0f, 1f) }
+            } else {
+                // Older notes without a stored wave: a varied
+                // stand-in with quiet gaps, never a flat row.
+                List(48) { i ->
+                    val h = Math.floorMod(message.id.hashCode() + i * 53, 100) / 100f
+                    if (h < 0.18f) 0.06f else 0.25f + h * 0.7f
+                }
+            }
             val peak = rawLevels.maxOrNull()?.takeIf { it > 0.02f } ?: 1f
-            val barCount = 36
+            // 3dp bars with ~2dp gaps across the wave width.
+            val barCount = (waveWidthDp / 5).coerceIn(40, 64)
             val levels = List(barCount) { i ->
-                val pos = if (rawLevels.size <= 1) 0f else i.toFloat() / (barCount - 1) * (rawLevels.size - 1)
-                val lo = pos.toInt().coerceIn(0, rawLevels.size - 1)
-                val hi = (lo + 1).coerceAtMost(rawLevels.size - 1)
-                val frac = pos - lo
-                val level = (rawLevels[lo] * (1f - frac) + rawLevels[hi] * frac) / peak
-                Math.pow(level.coerceIn(0.12f, 1f).toDouble(), 0.75).toFloat()
+                val from = i * rawLevels.size / barCount
+                val to = ((i + 1) * rawLevels.size / barCount).coerceAtLeast(from + 1)
+                val bucketPeak = rawLevels.subList(from, to.coerceAtMost(rawLevels.size)).maxOrNull() ?: 0f
+                val normalized = (bucketPeak / peak).coerceIn(0f, 1f)
+                Math.pow(normalized.toDouble(), 0.8).toFloat()
             }
             // The wave carries a round knob at the play
             // position; dragging it (or tapping the wave)
             // seeks freely, like the reference design.
             val displayProgress = if (scrubbing) scrubFraction else progress
             BoxWithConstraints(
-                Modifier.fillMaxWidth().height(34.dp)
+                Modifier.fillMaxWidth().height(38.dp)
                     .pointerInput(message.id) {
                         detectHorizontalDragGestures(
                             onDragStart = { offset ->
@@ -1667,8 +1977,8 @@ private fun VoiceBubble(message: ChatMessage, token: String, mine: Boolean, text
                     levels.forEachIndexed { index, level ->
                         val played = index.toFloat() / levels.size.coerceAtLeast(1) <= displayProgress
                         Box(
-                            Modifier.width(2.5.dp).height((4 + level * 24).dp).clip(RoundedCornerShape(2.dp))
-                                .background(textColor.copy(alpha = if (played) 1f else 0.45f)),
+                            Modifier.width(3.dp).height((3 + level * 29).dp).clip(RoundedCornerShape(2.dp))
+                                .background(textColor.copy(alpha = if (played) 1f else 0.4f)),
                         )
                     }
                 }
@@ -1710,6 +2020,109 @@ private fun VoiceBubble(message: ChatMessage, token: String, mine: Boolean, text
             }
         }
     }
+}
+
+/**
+ * The real waveform of a recorded voice note: the audio file
+ * is decoded to PCM and each bar is the RMS level of its
+ * slice, mapped on a decibel scale so loud speech stands
+ * tall, quiet speech stays short and silence drops away.
+ * Returns 60 bars (0.03–1.0), or null when decoding fails.
+ */
+private suspend fun decodeVoiceWaveform(file: java.io.File): List<Double>? = withContext(Dispatchers.IO) {
+    runCatching {
+        val extractor = android.media.MediaExtractor()
+        extractor.setDataSource(file.absolutePath)
+        var trackIndex = -1
+        var format: android.media.MediaFormat? = null
+        for (i in 0 until extractor.trackCount) {
+            val candidate = extractor.getTrackFormat(i)
+            if (candidate.getString(android.media.MediaFormat.KEY_MIME)?.startsWith("audio/") == true) {
+                trackIndex = i
+                format = candidate
+                break
+            }
+        }
+        val audioFormat = format
+        if (trackIndex < 0 || audioFormat == null) {
+            extractor.release()
+            return@runCatching null
+        }
+        extractor.selectTrack(trackIndex)
+        val mime = audioFormat.getString(android.media.MediaFormat.KEY_MIME) ?: return@runCatching null
+        val sampleRate = audioFormat.getInteger(android.media.MediaFormat.KEY_SAMPLE_RATE)
+        val channels = audioFormat.getInteger(android.media.MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
+        val codec = android.media.MediaCodec.createDecoderByType(mime)
+        codec.configure(audioFormat, null, null, 0)
+        codec.start()
+        // RMS level per 25ms window of PCM samples.
+        val windowSamples = (sampleRate / 40).coerceAtLeast(1) * channels
+        val windows = mutableListOf<Double>()
+        var sumSquares = 0.0
+        var sampleCount = 0
+        val info = android.media.MediaCodec.BufferInfo()
+        var inputDone = false
+        var outputDone = false
+        var guard = 0
+        while (!outputDone && guard++ < 20000) {
+            if (!inputDone) {
+                val inputIndex = codec.dequeueInputBuffer(10_000)
+                if (inputIndex >= 0) {
+                    val buffer = codec.getInputBuffer(inputIndex)
+                    val size = if (buffer != null) extractor.readSampleData(buffer, 0) else -1
+                    if (size < 0) {
+                        codec.queueInputBuffer(inputIndex, 0, 0, 0, android.media.MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                        inputDone = true
+                    } else {
+                        codec.queueInputBuffer(inputIndex, 0, size, extractor.sampleTime, 0)
+                        extractor.advance()
+                    }
+                }
+            }
+            val outputIndex = codec.dequeueOutputBuffer(info, 10_000)
+            if (outputIndex >= 0) {
+                val buffer = codec.getOutputBuffer(outputIndex)
+                if (buffer != null && info.size > 0) {
+                    buffer.position(info.offset)
+                    buffer.limit(info.offset + info.size)
+                    val shorts = buffer.order(java.nio.ByteOrder.nativeOrder()).asShortBuffer()
+                    while (shorts.hasRemaining()) {
+                        val value = shorts.get().toDouble() / 32768.0
+                        sumSquares += value * value
+                        sampleCount++
+                        if (sampleCount >= windowSamples) {
+                            windows += kotlin.math.sqrt(sumSquares / sampleCount)
+                            sumSquares = 0.0
+                            sampleCount = 0
+                        }
+                    }
+                }
+                codec.releaseOutputBuffer(outputIndex, false)
+                if (info.flags and android.media.MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) outputDone = true
+            }
+        }
+        if (sampleCount > 0) windows += kotlin.math.sqrt(sumSquares / sampleCount)
+        runCatching { codec.stop() }
+        codec.release()
+        extractor.release()
+        if (windows.isEmpty()) return@runCatching null
+        // 60 bars, each the RMS of its slice of windows.
+        val bars = (0 until 60).map { bucket ->
+            val from = bucket * windows.size / 60
+            val to = ((bucket + 1) * windows.size / 60).coerceAtLeast(from + 1).coerceAtMost(windows.size)
+            val slice = windows.subList(from, to)
+            kotlin.math.sqrt(slice.sumOf { it * it } / slice.size.coerceAtLeast(1))
+        }
+        // Scale against the 98th percentile (one loud click
+        // must not flatten the rest), then map on a 36dB
+        // range so the shape reads like the sound.
+        val sorted = bars.sorted()
+        val scale = sorted[(sorted.size * 0.98).toInt().coerceIn(0, sorted.size - 1)].takeIf { it > 0.001 }
+            ?: return@runCatching null
+        bars.map { value ->
+            if (value <= 0.0001) 0.03 else ((20 * kotlin.math.log10(value / scale) + 36) / 36).coerceIn(0.03, 1.0)
+        }
+    }.getOrNull()
 }
 
 private fun queryFileName(context: android.content.Context, uri: Uri): String? {

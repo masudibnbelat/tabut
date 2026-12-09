@@ -311,7 +311,18 @@ class ChatRepository(
         var effName = fileName
         when (kind) {
             MessageKind.IMAGE, MessageKind.DRAWING -> {
-                if (!com.example.app.data.media.MediaConverter.isGif(bytes)) {
+                if (com.example.app.data.media.MediaConverter.isGif(bytes)) {
+                    // GIFs keep their original bytes and get a
+                    // .gif name even when the source name (e.g.
+                    // a clipboard paste) carries no extension.
+                    if (!effName.lowercase().endsWith(".gif")) {
+                        effName = fileName.substringBeforeLast('.', fileName) + ".gif"
+                    }
+                } else if (com.example.app.data.media.MediaConverter.isAnimatedWebP(bytes)) {
+                    if (!effName.lowercase().endsWith(".webp")) {
+                        effName = fileName.substringBeforeLast('.', fileName) + ".webp"
+                    }
+                } else {
                     effBytes = com.example.app.data.media.MediaConverter.imageToWebP(bytes)
                     if (com.example.app.data.media.MediaConverter.isWebP(effBytes)) {
                         effName = fileName.substringBeforeLast('.', fileName) + ".webp"
@@ -1329,6 +1340,8 @@ class ChatRepository(
     }
 
     private fun disappearingLabelText(seconds: Int): String = when {
+        seconds == 180 * 86400 -> "6 months"
+        seconds == 365 * 86400 -> "1 year"
         seconds % 86400 == 0 -> "${seconds / 86400} ${if (seconds == 86400) "day" else "days"}"
         seconds % 3600 == 0 -> "${seconds / 3600} ${if (seconds == 3600) "hour" else "hours"}"
         seconds % 60 == 0 -> "${seconds / 60} ${if (seconds == 60) "minute" else "minutes"}"

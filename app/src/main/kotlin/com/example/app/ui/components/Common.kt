@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import com.example.app.ui.theme.screenWidthPercent
 import androidx.compose.foundation.layout.Box
@@ -27,6 +28,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -50,6 +52,7 @@ import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.Button
@@ -260,8 +263,14 @@ fun TabutBottomSheet(
         // must not consume them first.
         contentWindowInsets = { androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0) },
     ) {
+        // Cap the sheet below the status bar: a very tall sheet
+        // (e.g. the timer picker) otherwise expands to the full
+        // screen height and its title slides under the status
+        // bar icons. Short sheets are unaffected.
+        val maxSheetHeight = (LocalConfiguration.current.screenHeightDp - 56).dp
         Column(
             Modifier.fillMaxWidth()
+                .heightIn(max = maxSheetHeight)
                 .border(
                     1.dp,
                     MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
@@ -292,23 +301,81 @@ fun SheetTitle(text: String) {
     )
 }
 
-/** "Off", "5 seconds", "1 minute", "2 hours", "90 days". */
+/** "Off", "5 seconds", "1 minute", "2 hours", "90 days", "6 months", "1 year". */
 fun disappearingLabel(seconds: Int): String = when {
     seconds <= 0 -> "Off"
+    seconds == 180 * 86400 -> "6 months"
+    seconds == 365 * 86400 -> "1 year"
     seconds % 86400 == 0 -> "${seconds / 86400} ${if (seconds == 86400) "day" else "days"}"
     seconds % 3600 == 0 -> "${seconds / 3600} ${if (seconds == 3600) "hour" else "hours"}"
     seconds % 60 == 0 -> "${seconds / 60} ${if (seconds == 60) "minute" else "minutes"}"
     else -> "$seconds seconds"
 }
 
+/** Short form for the small timer pill: "5s", "5m", "2h", "7d", "6mo", "1y". */
+fun disappearingShortLabel(seconds: Int): String = when {
+    seconds <= 0 -> "Off"
+    seconds == 180 * 86400 -> "6mo"
+    seconds == 365 * 86400 -> "1y"
+    seconds % 86400 == 0 -> "${seconds / 86400}d"
+    seconds % 3600 == 0 -> "${seconds / 3600}h"
+    seconds % 60 == 0 -> "${seconds / 60}m"
+    else -> "${seconds}s"
+}
+
 /**
- * The disappearing-messages timer picker: a bottom sheet of
- * preset times plus a custom amount. Tapping a preset applies
- * it at once through [onPick]; the caller stores and syncs it.
+ * Small pill marking an active auto-delete timer, shown on the
+ * profile (under the name and on the Delete message row) so a
+ * set timer is visible at a glance. Render only when the timer
+ * is on; tapping it can open the timer picker.
+ */
+@Composable
+fun DisappearingTimerPill(
+    seconds: Int,
+    modifier: Modifier = Modifier,
+    label: String = disappearingShortLabel(seconds),
+    onClick: (() -> Unit)? = null,
+) {
+    val pillShape = RoundedCornerShape(AppDimens.RadiusPill)
+    Row(
+        modifier
+            .clip(pillShape)
+            .background(TabutColors.Blue.copy(alpha = 0.14f))
+            .border(1.dp, TabutColors.Blue.copy(alpha = 0.4f), pillShape)
+            .then(if (onClick != null) Modifier.clickableScale(0.95f) { onClick() } else Modifier)
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            Icons.Outlined.Timer,
+            "Auto-delete timer",
+            Modifier.size(13.dp),
+            tint = TabutColors.Blue,
+        )
+        Text(
+            " $label",
+            color = TabutColors.Blue,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.W700,
+            maxLines = 1,
+        )
+    }
+}
+
+/**
+ * The disappearing-messages timer picker, built on the app's
+ * reusable modal ([TabutBottomSheet]) and its shared card,
+ * row, pill and button components. Presets cover hours, days
+ * and longer spans; seconds and minutes live under Custom
+ * time. Tapping a preset applies it at once through
+ * [onPick]; the caller stores and syncs it.
  */
 @Composable
 fun DisappearingTimerSheet(currentSeconds: Int, onDismiss: () -> Unit, onPick: (Int) -> Unit) {
-    val presets = listOf(0, 5, 10, 60, 300, 600, 1200, 1800, 7 * 86400, 30 * 86400, 90 * 86400)
+    val hourPresets = listOf(3600, 3 * 3600, 6 * 3600, 12 * 3600)
+    val dayPresets = listOf(86400, 7 * 86400, 15 * 86400, 30 * 86400, 90 * 86400)
+    val longPresets = listOf(180 * 86400, 365 * 86400)
+    val presets = listOf(0) + hourPresets + dayPresets + longPresets
     val isCustom = currentSeconds > 0 && currentSeconds !in presets
     var customOpen by remember { mutableStateOf(isCustom) }
     var amount by remember { mutableStateOf("") }
@@ -322,108 +389,203 @@ fun DisappearingTimerSheet(currentSeconds: Int, onDismiss: () -> Unit, onPick: (
             fontSize = 14.sp,
         )
         Spacer(Modifier.height(14.dp))
-        Surface(
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            shape = RoundedCornerShape(20.dp),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(Modifier.padding(vertical = 4.dp)) {
-                presets.forEach { preset ->
-                    TimerOptionRow(
-                        label = disappearingLabel(preset),
-                        selected = currentSeconds == preset,
-                    ) { onPick(preset) }
+        // Current state at a glance, on the shared row card.
+        ListRowCard(
+            title = "Auto-delete",
+            subtitle = if (currentSeconds > 0) {
+                "Messages disappear after ${disappearingLabel(currentSeconds)}"
+            } else {
+                "Messages are kept"
+            },
+            leading = { IconTile(Icons.Outlined.Timer) },
+            trailing = {
+                if (currentSeconds > 0) DisappearingTimerPill(seconds = currentSeconds)
+            },
+        )
+        AnimatedVisibility(visible = !customOpen) {
+            Column {
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    TimerPresetCell(
+                        label = "Off",
+                        selected = currentSeconds == 0,
+                        modifier = Modifier.weight(1f),
+                    ) { onPick(0) }
+                    TimerPresetCell(
+                        label = "Custom time",
+                        subtitle = if (isCustom) disappearingLabel(currentSeconds) else "Seconds, minutes…",
+                        selected = isCustom,
+                        modifier = Modifier.weight(1f),
+                    ) { customOpen = true }
                 }
-                TimerOptionRow(
-                    label = "Custom time",
-                    subtitle = if (isCustom) disappearingLabel(currentSeconds) else null,
-                    selected = isCustom,
-                ) { customOpen = !customOpen }
+                TimerSectionLabel("Hours")
+                TimerPresetGrid(hourPresets, currentSeconds, onPick)
+                TimerSectionLabel("Days")
+                TimerPresetGrid(dayPresets, currentSeconds, onPick)
+                TimerSectionLabel("Longer")
+                TimerPresetGrid(longPresets, currentSeconds, onPick)
             }
         }
         AnimatedVisibility(visible = customOpen) {
-            Column(Modifier.padding(top = 14.dp)) {
-                androidx.compose.material3.OutlinedTextField(
-                    value = amount,
-                    onValueChange = { amount = it.filter { c -> c.isDigit() }.take(6); customError = null },
-                    label = { Text("Amount") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-                    ),
-                )
-                Spacer(Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("Seconds", "Minutes", "Hours", "Days").forEach { option ->
-                        val active = unit == option
-                        Surface(
-                            color = if (active) TabutColors.Blue else MaterialTheme.colorScheme.surfaceVariant,
-                            shape = RoundedCornerShape(AppDimens.RadiusPill),
-                            modifier = Modifier.clickableScale(0.95f) { unit = option },
-                        ) {
-                            Text(
-                                option,
-                                color = if (active) Color.White else MaterialTheme.colorScheme.onSurface,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.W600,
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
-                            )
+            Column {
+                Spacer(Modifier.height(12.dp))
+                AppCard {
+                    Column {
+                        Text(
+                            "Custom time",
+                            fontSize = AppDimens.TextRowTitle,
+                            fontWeight = FontWeight.W700,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            "Seconds and minutes can be set here.",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 13.sp,
+                            modifier = Modifier.padding(top = 2.dp, bottom = 12.dp),
+                        )
+                        androidx.compose.material3.OutlinedTextField(
+                            value = amount,
+                            onValueChange = { amount = it.filter { c -> c.isDigit() }.take(6); customError = null },
+                            label = { Text("Amount") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(16.dp),
+                            colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+                                focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                            ),
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        // Equal quarters so every unit fits on
+                        // one line at any width.
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf("Seconds", "Minutes", "Hours", "Days").forEach { option ->
+                                val active = unit == option
+                                Surface(
+                                    color = if (active) TabutColors.Blue else MaterialTheme.colorScheme.surfaceVariant,
+                                    shape = RoundedCornerShape(AppDimens.RadiusPill),
+                                    modifier = Modifier.weight(1f).clickableScale(0.95f) { unit = option },
+                                ) {
+                                    Text(
+                                        option,
+                                        color = if (active) Color.White else MaterialTheme.colorScheme.onSurface,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.W600,
+                                        maxLines = 1,
+                                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                        modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
+                                    )
+                                }
+                            }
                         }
+                        customError?.let {
+                            Text(it, color = MaterialTheme.colorScheme.error, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
+                        }
+                        Spacer(Modifier.height(14.dp))
+                        PillButton("Set timer", {
+                            val multiplier = when (unit) {
+                                "Seconds" -> 1
+                                "Hours" -> 3600
+                                "Days" -> 86400
+                                else -> 60
+                            }
+                            val total = (amount.toIntOrNull() ?: 0) * multiplier
+                            when {
+                                total <= 0 -> customError = "Enter a time first."
+                                total > 365 * 86400 -> customError = "Pick at most 1 year."
+                                else -> onPick(total)
+                            }
+                        }, Modifier.fillMaxWidth())
                     }
                 }
-                customError?.let {
-                    Text(it, color = MaterialTheme.colorScheme.error, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
-                }
-                Spacer(Modifier.height(14.dp))
-                PillButton("Set timer", {
-                    val multiplier = when (unit) {
-                        "Seconds" -> 1
-                        "Hours" -> 3600
-                        "Days" -> 86400
-                        else -> 60
-                    }
-                    val total = (amount.toIntOrNull() ?: 0) * multiplier
-                    when {
-                        total <= 0 -> customError = "Enter a time first."
-                        total > 365 * 86400 -> customError = "Pick at most 365 days."
-                        else -> onPick(total)
-                    }
-                }, Modifier.fillMaxWidth())
+                TextButton(
+                    onClick = { customOpen = false },
+                    modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 6.dp),
+                ) { Text("Back to presets") }
             }
         }
     }
 }
 
+/** Small caps section label inside the timer sheet. */
 @Composable
-private fun TimerOptionRow(label: String, subtitle: String? = null, selected: Boolean, onClick: () -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().clickableScale(0.98f, onClick).padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            Modifier.size(24.dp).clip(CircleShape)
-                .then(
-                    if (selected) Modifier.background(TabutColors.Blue)
-                    else Modifier.border(2.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape),
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (selected) Icon(Icons.Filled.Check, null, Modifier.size(15.dp), tint = Color.White)
-        }
-        Column(Modifier.weight(1f).padding(start = 14.dp)) {
-            Text(
-                label,
-                fontSize = 16.sp,
-                fontWeight = if (selected) FontWeight.W700 else FontWeight.W500,
-                color = if (selected) TabutColors.Blue else MaterialTheme.colorScheme.onSurface,
-            )
-            subtitle?.let {
-                Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+private fun TimerSectionLabel(text: String) {
+    Text(
+        text.uppercase(),
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        fontSize = 12.sp,
+        fontWeight = FontWeight.W700,
+        letterSpacing = 1.2.sp,
+        modifier = Modifier.padding(top = 16.dp, bottom = 8.dp),
+    )
+}
+
+/** Two-column grid of preset cells for one timer section. */
+@Composable
+private fun TimerPresetGrid(presets: List<Int>, currentSeconds: Int, onPick: (Int) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        presets.chunked(2).forEach { rowPresets ->
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                rowPresets.forEach { preset ->
+                    TimerPresetCell(
+                        label = disappearingLabel(preset),
+                        selected = currentSeconds == preset,
+                        modifier = Modifier.weight(1f),
+                    ) { onPick(preset) }
+                }
+                if (rowPresets.size == 1) Spacer(Modifier.weight(1f))
             }
+        }
+    }
+}
+
+/**
+ * One preset cell in the timer grid: blue with a check while
+ * selected, a quiet bordered cell otherwise. Big enough to
+ * tap comfortably, short enough that the whole grid fits.
+ */
+@Composable
+private fun TimerPresetCell(
+    label: String,
+    subtitle: String? = null,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val cellShape = RoundedCornerShape(AppDimens.RadiusLg)
+    Surface(
+        color = if (selected) TabutColors.Blue else MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = cellShape,
+        modifier = modifier
+            .then(
+                if (selected) Modifier
+                else Modifier.border(1.dp, MaterialTheme.colorScheme.outlineVariant, cellShape),
+            )
+            .clickableScale(0.97f, onClick),
+    ) {
+        Row(
+            Modifier.padding(horizontal = 14.dp, vertical = 13.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    label,
+                    fontSize = 15.sp,
+                    fontWeight = if (selected) FontWeight.W700 else FontWeight.W600,
+                    color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                )
+                subtitle?.let {
+                    Text(
+                        it,
+                        color = if (selected) Color.White.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                    )
+                }
+            }
+            if (selected) Icon(Icons.Filled.Check, null, Modifier.size(18.dp), tint = Color.White)
         }
     }
 }

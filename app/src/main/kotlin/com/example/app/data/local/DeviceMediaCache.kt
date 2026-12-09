@@ -21,9 +21,9 @@ import java.io.File
 
 data class DeviceDoc(val uri: Uri, val name: String, val size: Long, val modified: Long, val path: String = "")
 
-data class GalleryPhoto(val uri: Uri, val name: String)
+data class GalleryPhoto(val uri: Uri, val name: String, val bucket: String = "")
 
-data class GalleryVideo(val uri: Uri, val name: String, val durationMs: Long)
+data class GalleryVideo(val uri: Uri, val name: String, val durationMs: Long, val bucket: String = "")
 
 /**
  * Pre-scanned device media. Once permission is granted, the
@@ -136,14 +136,14 @@ object DeviceMediaCache {
                 val array = JSONArray(raw)
                 _photos.value = (0 until array.length()).map { i ->
                     val j = array.getJSONObject(i)
-                    GalleryPhoto(Uri.parse(j.optString("u")), j.optString("n"))
+                    GalleryPhoto(Uri.parse(j.optString("u")), j.optString("n"), j.optString("b"))
                 }
             }
             p.getString("videos", null)?.let { raw ->
                 val array = JSONArray(raw)
                 _videos.value = (0 until array.length()).map { i ->
                     val j = array.getJSONObject(i)
-                    GalleryVideo(Uri.parse(j.optString("u")), j.optString("n"), j.optLong("d"))
+                    GalleryVideo(Uri.parse(j.optString("u")), j.optString("n"), j.optLong("d"), j.optString("b"))
                 }
             }
         }
@@ -162,7 +162,7 @@ object DeviceMediaCache {
     private fun persistPhotos(context: Context, photos: List<GalleryPhoto>) {
         runCatching {
             val array = JSONArray()
-            photos.forEach { p -> array.put(JSONObject().put("u", p.uri.toString()).put("n", p.name)) }
+            photos.forEach { p -> array.put(JSONObject().put("u", p.uri.toString()).put("n", p.name).put("b", p.bucket)) }
             prefs(context).edit().putString("photos", array.toString()).apply()
         }
     }
@@ -170,7 +170,7 @@ object DeviceMediaCache {
     private fun persistVideos(context: Context, videos: List<GalleryVideo>) {
         runCatching {
             val array = JSONArray()
-            videos.forEach { v -> array.put(JSONObject().put("u", v.uri.toString()).put("n", v.name).put("d", v.durationMs)) }
+            videos.forEach { v -> array.put(JSONObject().put("u", v.uri.toString()).put("n", v.name).put("d", v.durationMs).put("b", v.bucket)) }
             prefs(context).edit().putString("videos", array.toString()).apply()
         }
     }
@@ -181,17 +181,19 @@ object DeviceMediaCache {
         runCatching {
             context.contentResolver.query(
                 collection,
-                arrayOf(MediaStore.Images.Media._ID, MediaStore.Images.Media.DISPLAY_NAME),
+                arrayOf(MediaStore.Images.Media._ID, MediaStore.Images.Media.DISPLAY_NAME, "bucket_display_name"),
                 null,
                 null,
                 "${MediaStore.Images.Media.DATE_ADDED} DESC",
             )?.use { cursor ->
                 val idCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
                 val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DISPLAY_NAME)
-                while (cursor.moveToNext() && out.size < 600) {
+                val bucketCol = cursor.getColumnIndex("bucket_display_name")
+                while (cursor.moveToNext() && out.size < 2000) {
                     out += GalleryPhoto(
                         ContentUris.withAppendedId(collection, cursor.getLong(idCol)),
                         cursor.getString(nameCol) ?: "photo.jpg",
+                        if (bucketCol >= 0) cursor.getString(bucketCol).orEmpty() else "",
                     )
                 }
             }
@@ -205,7 +207,7 @@ object DeviceMediaCache {
         runCatching {
             context.contentResolver.query(
                 collection,
-                arrayOf(MediaStore.Video.Media._ID, MediaStore.Video.Media.DISPLAY_NAME, MediaStore.Video.Media.DURATION),
+                arrayOf(MediaStore.Video.Media._ID, MediaStore.Video.Media.DISPLAY_NAME, MediaStore.Video.Media.DURATION, "bucket_display_name"),
                 null,
                 null,
                 "${MediaStore.Video.Media.DATE_ADDED} DESC",
@@ -213,11 +215,13 @@ object DeviceMediaCache {
                 val idCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media._ID)
                 val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DISPLAY_NAME)
                 val durCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DURATION)
-                while (cursor.moveToNext() && out.size < 600) {
+                val bucketCol = cursor.getColumnIndex("bucket_display_name")
+                while (cursor.moveToNext() && out.size < 2000) {
                     out += GalleryVideo(
                         ContentUris.withAppendedId(collection, cursor.getLong(idCol)),
                         cursor.getString(nameCol) ?: "video.mp4",
                         cursor.getLong(durCol),
+                        if (bucketCol >= 0) cursor.getString(bucketCol).orEmpty() else "",
                     )
                 }
             }

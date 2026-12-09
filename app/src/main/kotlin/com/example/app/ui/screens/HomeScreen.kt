@@ -258,7 +258,7 @@ fun HomeScreen(
         when (page) {
             0 -> Column(Modifier.fillMaxSize().padding(padding)) {
                 Row(
-                    Modifier.fillMaxWidth().padding(start = 18.dp, end = 8.dp, top = 2.dp),
+                    Modifier.fillMaxWidth().padding(start = 18.dp, end = 16.dp, top = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
@@ -281,18 +281,23 @@ fun HomeScreen(
                                     eyeTapSignal++
                                 }
                             },
-                            modifier = Modifier.size(44.dp).pressScale(remember { MutableInteractionSource() }, 0.9f),
+                            modifier = Modifier.size(46.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                .pressScale(remember { MutableInteractionSource() }, 0.9f),
                         ) {
                             Icon(Icons.Outlined.Visibility, "Share", Modifier.size(27.dp))
                         }
-                        // Live share: a red dot on the eye itself.
-                        // Everything else about the share stays
-                        // inside the Share screen.
+                        // While a camera/screen share is live, a
+                        // red dot sits at the eye's centre — the
+                        // pupil — like a recording eye. No share,
+                        // no dot. Everything else about the share
+                        // stays inside the Share screen.
                         if (shareLive) {
                             Box(
-                                Modifier.align(Alignment.TopEnd).padding(top = 5.dp, end = 5.dp)
-                                    .size(11.dp).clip(CircleShape).background(TabutColors.CallRed)
-                                    .border(1.5.dp, MaterialTheme.colorScheme.surface, CircleShape),
+                                Modifier.align(Alignment.Center)
+                                    .size(10.dp).clip(CircleShape).background(TabutColors.CallRed)
+                                    .border(1.5.dp, MaterialTheme.colorScheme.surfaceContainerHigh, CircleShape),
                             )
                         }
                     }

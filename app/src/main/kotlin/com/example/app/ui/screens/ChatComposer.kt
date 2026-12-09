@@ -26,11 +26,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import android.net.Uri
+import androidx.compose.foundation.content.consume
+import androidx.compose.foundation.content.receiveContent
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Pause
@@ -62,6 +66,7 @@ import com.example.app.data.model.ChatMessage
 import com.example.app.ui.components.clickableScale
 import com.example.app.ui.theme.TabutColors
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun ChatComposer(
     kind: String,
@@ -78,6 +83,8 @@ fun ChatComposer(
     onInputActivity: () -> Unit = {},
     onAttach: () -> Unit,
     onCamera: () -> Unit,
+    /** A copied or keyboard-inserted image/GIF to send. */
+    onPasteImage: (Uri) -> Unit = {},
     onSend: (String) -> Unit,
     recording: Boolean,
     onVoice: () -> Unit,
@@ -102,6 +109,29 @@ fun ChatComposer(
             onDraftRestored()
         }
     }
+    // Copied image/GIF support: watch the clipboard and offer
+    // a one-tap paste chip while it holds an image. The text
+    // field also receives rich content directly (paste menu
+    // and keyboard GIFs) through receiveContent below.
+    val pasteContext = androidx.compose.ui.platform.LocalContext.current
+    var pasteUri by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<Uri?>(null) }
+    var dismissedPaste by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<String?>(null) }
+    androidx.compose.runtime.DisposableEffect(pasteContext) {
+        val clipboardManager = pasteContext.getSystemService(android.content.ClipboardManager::class.java)
+        fun refreshPaste() {
+            val clip = runCatching { clipboardManager?.primaryClip }.getOrNull()
+            pasteUri = if (clip != null && clip.itemCount > 0 && clip.description.hasMimeType("image/*")) {
+                clip.getItemAt(0).uri
+            } else {
+                null
+            }
+        }
+        val listener = android.content.ClipboardManager.OnPrimaryClipChangedListener { refreshPaste() }
+        clipboardManager?.addPrimaryClipChangedListener(listener)
+        refreshPaste()
+        onDispose { clipboardManager?.removePrimaryClipChangedListener(listener) }
+    }
+    val pasteCandidate = pasteUri?.takeIf { it.toString() != dismissedPaste }
     // The bar itself stays the screen background so the input
     // pill below reads as a pill — same-colour bar + pill made
     // the whole composer look like one flat strip.
@@ -160,6 +190,48 @@ fun ChatComposer(
             if (error != null) {
                 Text(error, color = MaterialTheme.colorScheme.error, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
             }
+            if (pasteCandidate != null && kind != "request") {
+                val pasteIsGif = pasteContext.contentResolver.getType(pasteCandidate) == "image/gif"
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                        .clickableScale(0.98f) {
+                            dismissedPaste = pasteCandidate.toString()
+                            onPasteImage(pasteCandidate)
+                        }
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    coil.compose.AsyncImage(
+                        model = pasteCandidate,
+                        contentDescription = if (pasteIsGif) "Copied GIF" else "Copied image",
+                        contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                        modifier = Modifier.size(44.dp).clip(RoundedCornerShape(10.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant),
+                    )
+                    Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                        Text(
+                            if (pasteIsGif) "Paste GIF" else "Paste image",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.W700,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            "Copied ${if (pasteIsGif) "GIF" else "image"} — tap to send",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Icon(Icons.Outlined.ContentPaste, null, tint = TabutColors.Blue, modifier = Modifier.size(22.dp))
+                    IconButton(
+                        onClick = { dismissedPaste = pasteCandidate.toString() },
+                        modifier = Modifier.size(36.dp),
+                    ) {
+                        Icon(Icons.Rounded.Close, "Dismiss paste", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
             if (recording) {
                 RecordingBar(
                     seconds = recordingSeconds,
@@ -188,7 +260,23 @@ fun ChatComposer(
                             BasicTextField(
                                 value = input,
                                 onValueChange = { input = it; onInputActivity() },
-                                modifier = Modifier.weight(1f).padding(vertical = 8.dp),
+                                modifier = Modifier.weight(1f).padding(vertical = 8.dp)
+                                    // Rich content: images and GIFs
+                                    // pasted from the clipboard or
+                                    // inserted by the keyboard are
+                                    // sent as media; plain text
+                                    // passes through untouched.
+                                    .receiveContent { transferable ->
+                                        val uri = transferable.clipData
+                                            .takeIf { it.itemCount > 0 }
+                                            ?.getItemAt(0)?.uri
+                                        if (uri != null) {
+                                            onPasteImage(uri)
+                                            transferable.consume { item -> item.uri != null }
+                                        } else {
+                                            transferable
+                                        }
+                                    },
                                 textStyle = TextStyle(color = MaterialTheme.colorScheme.onSurface, fontSize = 16.sp),
                                 maxLines = 5,
                                 decorationBox = { inner ->

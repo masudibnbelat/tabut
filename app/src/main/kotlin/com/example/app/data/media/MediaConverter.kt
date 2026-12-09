@@ -47,6 +47,34 @@ object MediaConverter {
             bytes[0] == 'R'.code.toByte() && bytes[1] == 'I'.code.toByte() &&
             bytes[8] == 'W'.code.toByte() && bytes[9] == 'E'.code.toByte()
 
+    /**
+     * True for animated WebP: an extended (VP8X) file whose
+     * animation flag is set, or one carrying an ANIM chunk.
+     * Animated WebP keeps its original bytes, like GIF.
+     */
+    fun isAnimatedWebP(bytes: ByteArray): Boolean {
+        if (!isWebP(bytes)) return false
+        // VP8X chunk starts at byte 12; its flags byte (offset
+        // 20) carries the animation bit (0x02).
+        if (bytes.size > 21 &&
+            bytes[12] == 'V'.code.toByte() && bytes[13] == 'P'.code.toByte() &&
+            bytes[14] == '8'.code.toByte() && bytes[15] == 'X'.code.toByte() &&
+            (bytes[20].toInt() and 0x02) != 0
+        ) return true
+        val limit = minOf(bytes.size - 4, 4096)
+        var i = 12
+        while (i < limit) {
+            if (bytes[i] == 'A'.code.toByte() && bytes[i + 1] == 'N'.code.toByte() &&
+                bytes[i + 2] == 'I'.code.toByte() && bytes[i + 3] == 'M'.code.toByte()
+            ) return true
+            i++
+        }
+        return false
+    }
+
+    /** True for media whose animation must survive sending. */
+    fun isAnimatedImage(bytes: ByteArray): Boolean = isGif(bytes) || isAnimatedWebP(bytes)
+
     fun isMp4(bytes: ByteArray): Boolean =
         bytes.size > 8 && bytes[4] == 'f'.code.toByte() && bytes[5] == 't'.code.toByte() &&
             bytes[6] == 'y'.code.toByte() && bytes[7] == 'p'.code.toByte()
@@ -59,7 +87,7 @@ object MediaConverter {
      */
     suspend fun imageToWebP(bytes: ByteArray, maxDim: Int = 1600, quality: Int = 82): ByteArray =
         withContext(Dispatchers.Default) {
-            if (isGif(bytes)) return@withContext bytes
+            if (isAnimatedImage(bytes)) return@withContext bytes
             val bitmap = decodeOriented(bytes, maxDim) ?: return@withContext bytes
             bitmapToWebP(bitmap, quality)
         }
