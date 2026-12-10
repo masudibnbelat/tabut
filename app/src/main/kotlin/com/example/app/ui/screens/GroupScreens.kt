@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
@@ -245,6 +246,8 @@ fun GroupInfoScreen(
     var photoOpen by remember { mutableStateOf(false) }
     var timerOpen by remember { mutableStateOf(false) }
     val disappearing by repository.disappearing.collectAsState()
+    val screenProtect by repository.screenProtect.collectAsState()
+    val protectOn = shown.chatId in screenProtect
     var nicknameFor by remember { mutableStateOf<String?>(null) }
     var removeFor by remember { mutableStateOf<String?>(null) }
     var menuFor by remember { mutableStateOf<String?>(null) }
@@ -363,6 +366,23 @@ fun GroupInfoScreen(
                         chevron = true,
                         timerSeconds = disappearing[shown.chatId] ?: 0,
                     ) { timerOpen = true }
+                    // Screen protect holds for every member:
+                    // one switch here blocks screenshots, screen
+                    // recording and photo/video saving in this
+                    // group on all phones.
+                    GroupInfoSwitchRow(
+                        Icons.Filled.Shield,
+                        "Screen protect",
+                        if (protectOn) "On — screenshots & saving blocked" else "Off",
+                        checked = protectOn,
+                    ) { on ->
+                        action {
+                            repository.setGroupScreenProtect(groupId, on)
+                            com.example.app.ui.components.TabutToast.show(
+                                if (on) "Screen protect on" else "Screen protect off",
+                            )
+                        }
+                    }
                 }
             }
             Spacer(Modifier.height(14.dp))
@@ -723,6 +743,31 @@ private fun GroupInfoRow(
             Spacer(Modifier.width(4.dp))
         }
         if (chevron) Icon(Icons.Filled.KeyboardArrowRight, null, tint = TabutColors.Blue, modifier = Modifier.size(24.dp))
+    }
+}
+
+/** A group-info row with a switch on the right; tapping the
+ * row toggles it too. */
+@Composable
+private fun GroupInfoSwitchRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().clickableScale(0.99f) { onCheckedChange(!checked) }
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, null, tint = TabutColors.Blue, modifier = Modifier.size(26.dp))
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, fontSize = 17.sp)
+            Text(subtitle, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
+        }
+        com.example.app.ui.components.TabutSwitch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }
 

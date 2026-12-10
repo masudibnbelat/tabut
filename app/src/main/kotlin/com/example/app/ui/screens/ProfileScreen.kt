@@ -34,6 +34,7 @@ import androidx.compose.material.icons.outlined.Phone
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.QrCode
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material3.AlertDialog
@@ -88,6 +89,7 @@ import com.example.app.ui.theme.destructiveRed
 import kotlinx.coroutines.launch
 import com.example.app.ui.components.ChatRoundIcon
 import com.example.app.ui.components.ProfilePhotoViewer
+import com.example.app.ui.components.TabutSwitch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -110,6 +112,8 @@ fun ProfileScreen(
     val contacts by remember(owner) { repository.contacts() }.collectAsState(initial = listOf(initialContact))
     val contact = contacts.firstOrNull { it.chatId == initialContact.chatId } ?: initialContact
     val disappearing by repository.disappearing.collectAsState()
+    val screenProtect by repository.screenProtect.collectAsState()
+    val protectOn = contact.chatId in screenProtect
     var nickname by remember(contact.chatId) { mutableStateOf(local.nickname(contact.chatId) ?: contact.name) }
     var editNickname by remember { mutableStateOf(false) }
     var qrOpen by remember { mutableStateOf(false) }
@@ -216,6 +220,23 @@ fun ProfileScreen(
                     chevron = false,
                     timerSeconds = seconds,
                 ) { timerOpen = true }
+            }
+            item {
+                // Screen protect holds on both phones: turning
+                // it on here blocks screenshots, screen
+                // recording and photo/video saving in this chat
+                // for both sides.
+                ProfileSwitchRow(
+                    Icons.Outlined.Shield,
+                    "Screen protect",
+                    if (protectOn) "On — screenshots & saving blocked" else "Off",
+                    checked = protectOn,
+                ) { on ->
+                    scope.launch {
+                        repository.setScreenProtect(contact.chatId, on, contact.username)
+                        message = if (on) "Screen protect on" else "Screen protect off"
+                    }
+                }
             }
             item { ProfileRow(Icons.Outlined.PushPin, "Pinned messages", if (pins.isEmpty()) "No pinned messages" else "${pins.size} pinned", chevron = true) { pinsOpen = true } }
             item {
@@ -331,5 +352,28 @@ fun ProfileScreen(
             com.example.app.ui.components.DisappearingTimerPill(seconds = timerSeconds)
         }
         if (chevron) Icon(Icons.Outlined.ChevronRight, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+/** A profile row with a switch on the right; tapping the row
+ * toggles it too, so the whole row is the touch target. */
+@Composable private fun ProfileSwitchRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().clickableScale(0.98f) { onCheckedChange(!checked) }
+            .padding(horizontal = 18.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, null, tint = TabutColors.Blue, modifier = Modifier.size(22.dp))
+        Column(Modifier.weight(1f).padding(horizontal = 16.dp)) {
+            Text(title, fontSize = 16.sp, fontWeight = FontWeight.W600)
+            Text(subtitle, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        TabutSwitch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }

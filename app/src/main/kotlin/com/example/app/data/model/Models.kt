@@ -5,10 +5,19 @@ import kotlinx.serialization.Serializable
 import java.util.UUID
 
 @Serializable
+/**
+ * How healthy the live connection is right now, shown as one
+ * small dot in calls and shares: GOOD is HD-clear, SLOW is a
+ * weak link (video quality steps down), BAD is very bad or
+ * no network (reconnecting).
+ */
+enum class NetworkQuality { GOOD, SLOW, BAD }
+
 enum class MessageKind(val wire: String) {
     TEXT("message"), IMAGE("image"), VIDEO("video"), VOICE("voice"),
-    DRAWING("drawing"), DOCUMENT("document"), SYSTEM("system"), STICKER("sticker"), REQUEST("request"), GROUP("group"),
-    EDIT("edit"), DELETE("delete"), REACT("react"), DISAPPEARING("disappearing"), ACCEPT("accept"), DECLINE("decline");
+    DRAWING("drawing"), DOCUMENT("document"), SYSTEM("system"), STICKER("sticker"), CONTACT("contact"), REQUEST("request"), GROUP("group"),
+    EDIT("edit"), DELETE("delete"), REACT("react"), DISAPPEARING("disappearing"), ACCEPT("accept"), DECLINE("decline"),
+    SCREEN_PROTECT("screen_protect");
 
     companion object {
         fun fromWire(value: String?): MessageKind = entries.firstOrNull {
@@ -115,9 +124,34 @@ data class ChatMessage(
             kind == MessageKind.DOCUMENT && text.isBlank() -> "📄 Document"
             kind == MessageKind.DRAWING && text.isBlank() -> "✏️ Drawing"
             kind == MessageKind.STICKER -> "Sticker"
+            kind == MessageKind.CONTACT -> "👤 ${contactCardName(text)}"
             else -> text
         }
 }
+
+/** A contact card rides inside the message text as JSON
+ * ({"tabut_contact":true,"name":…,"phones":[…]}) so it is
+ * encrypted exactly like a text message. These helpers read
+ * it back; anything unreadable falls back to the raw text. */
+fun contactCardName(text: String): String =
+    runCatching { org.json.JSONObject(text).optString("name") }.getOrNull()?.ifBlank { null } ?: "Contact"
+
+fun parseContactCard(text: String): Pair<String, List<String>> {
+    val json = runCatching { org.json.JSONObject(text) }.getOrNull()
+        ?: return text.ifBlank { "Contact" } to emptyList()
+    val name = json.optString("name").ifBlank { "Contact" }
+    val phonesArray = json.optJSONArray("phones")
+    val phones = if (phonesArray == null) emptyList()
+    else (0 until phonesArray.length()).map { phonesArray.optString(it) }.filter { it.isNotBlank() }
+    return name to phones
+}
+
+fun buildContactCard(name: String, phones: List<String>): String =
+    org.json.JSONObject()
+        .put("tabut_contact", true)
+        .put("name", name)
+        .put("phones", org.json.JSONArray(phones))
+        .toString()
 
 @Serializable
 @androidx.compose.runtime.Immutable

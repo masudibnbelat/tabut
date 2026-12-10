@@ -2,7 +2,10 @@ package com.example.app.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -14,12 +17,12 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import com.example.app.ui.theme.screenHeightPercent
 import com.example.app.ui.theme.screenWidthPercent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -97,8 +100,14 @@ import com.example.app.R
 import com.example.app.data.remote.ApiClient
 import com.example.app.ui.theme.AppDimens
 import com.example.app.ui.theme.scaled
+import com.example.app.ui.theme.AppColors
 import com.example.app.ui.theme.TabutColors
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.tween
 import com.example.app.ui.theme.destructiveRed
+import com.example.app.ui.theme.toastBackground
+import com.example.app.ui.theme.toastBorder
+import com.example.app.ui.theme.toastText
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -605,14 +614,70 @@ private fun TimerPresetCell(
 }
 
 /**
- * Small top toast: a rounded pill that slides down from the top of
- * the screen and disappears by itself. Call [TabutToast.show] from
- * anywhere; TabutRoot renders [TopToastHost] once.
+ * The network-quality dot shown in calls and shares: green
+ * when the link is HD-clear, yellow when it is slow, red
+ * when it is very bad or gone. The red state pulses softly
+ * so a reconnect in progress reads at a glance. Colours come
+ * from the Network* variables in Tokens.kt.
+ */
+@Composable
+fun NetworkQualityDot(
+    quality: com.example.app.data.model.NetworkQuality,
+    reconnecting: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
+    val target = when {
+        reconnecting || quality == com.example.app.data.model.NetworkQuality.BAD -> AppColors.NetworkBad
+        quality == com.example.app.data.model.NetworkQuality.SLOW -> AppColors.NetworkSlow
+        else -> AppColors.NetworkGood
+    }
+    val color by androidx.compose.animation.animateColorAsState(target, tween(300), label = "networkDotColor")
+    val pulsing = reconnecting || quality == com.example.app.data.model.NetworkQuality.BAD
+    val alpha = if (pulsing) {
+        val pulse = androidx.compose.animation.core.rememberInfiniteTransition(label = "networkDotPulse")
+        val value by pulse.animateFloat(
+            initialValue = 1f,
+            targetValue = 0.35f,
+            animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+                tween(650),
+                androidx.compose.animation.core.RepeatMode.Reverse,
+            ),
+            label = "networkDotAlpha",
+        )
+        value
+    } else {
+        1f
+    }
+    Box(
+        modifier.size(10.dp).clip(CircleShape)
+            .background(color.copy(alpha = alpha))
+            .border(0.5.dp, Color.White.copy(alpha = 0.35f), CircleShape),
+    )
+}
+
+/**
+ * Tabut toast: a small floating card that drops in from above
+ * and rests at the top third of the screen, then disappears by
+ * itself. Every toast in the app goes through here — call
+ * [TabutToast.show] from anywhere; TabutRoot renders
+ * [TopToastHost] once. Colours come from the toast variables
+ * in Tokens.kt (see toastBackground/toastText/toastBorder),
+ * never from hard-coded values at the call site.
  */
 object TabutToast {
     private val _message = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
     val message: kotlinx.coroutines.flow.StateFlow<String?> = _message
-    fun show(text: String) { _message.value = text }
+    @Volatile private var lastText: String? = null
+    @Volatile private var lastAt = 0L
+    fun show(text: String) {
+        val now = System.currentTimeMillis()
+        // The same warning fired in a burst (several background
+        // retries at once) shows once, not back-to-back.
+        if (text == lastText && now - lastAt < 8_000L) return
+        lastText = text
+        lastAt = now
+        _message.value = text
+    }
     fun clear() { _message.value = null }
 }
 
@@ -625,26 +690,56 @@ fun TopToastHost() {
             TabutToast.clear()
         }
     }
-    Box(Modifier.fillMaxSize().statusBarsPadding().padding(top = 10.dp), contentAlignment = Alignment.TopCenter) {
+    // The card rests with its top edge at the top third of
+    // the screen (AppDimens.ToastTopPercent), dropping in
+    // from above that point — not hugging the status bar.
+    // The host box itself takes no touches, so the screen
+    // underneath stays fully usable while the toast shows.
+    Box(
+        Modifier.fillMaxSize().padding(
+            top = screenHeightPercent(AppDimens.ToastTopPercent),
+            start = 24.dp,
+            end = 24.dp,
+        ),
+        contentAlignment = Alignment.TopCenter,
+    ) {
         AnimatedVisibility(
             visible = text != null,
-            enter = slideInVertically { -it } + fadeIn(),
-            exit = slideOutVertically { -it } + fadeOut(),
+            enter = slideInVertically(androidx.compose.animation.core.tween(300)) { -it } +
+                fadeIn(androidx.compose.animation.core.tween(200)) + scaleIn(
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                    stiffness = Spring.StiffnessMediumLow,
+                ),
+                initialScale = 0.92f,
+            ),
+            exit = slideOutVertically { -it } + fadeOut() + scaleOut(targetScale = 0.92f),
         ) {
             Surface(
-                color = MaterialTheme.colorScheme.inverseSurface,
-                contentColor = MaterialTheme.colorScheme.inverseOnSurface,
-                shape = RoundedCornerShape(AppDimens.RadiusPill),
-                shadowElevation = 8.dp,
-                modifier = Modifier.padding(horizontal = 24.dp),
+                color = toastBackground(),
+                contentColor = toastText(),
+                shape = RoundedCornerShape(AppDimens.RadiusXl.scaled()),
+                shadowElevation = 12.dp,
+                border = BorderStroke(1.dp, toastBorder()),
             ) {
-                Text(
-                    text.orEmpty(),
-                    fontSize = AppDimens.TextBody.scaled(),
-                    fontWeight = FontWeight.W600,
-                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 11.dp),
-                    maxLines = 2,
-                )
+                Row(
+                    Modifier.padding(horizontal = 18.dp, vertical = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                ) {
+                    Box(
+                        Modifier.size(8.dp)
+                            .clip(CircleShape)
+                            .background(TabutColors.ToastAccent),
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text.orEmpty(),
+                        fontSize = AppDimens.TextBody.scaled(),
+                        fontWeight = FontWeight.W600,
+                        maxLines = 2,
+                    )
+                }
             }
         }
     }

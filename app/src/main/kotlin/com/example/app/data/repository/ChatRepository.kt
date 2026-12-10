@@ -107,6 +107,18 @@ class ChatRepository(
     private val _disappearing = MutableStateFlow(loadDisappearingTimers())
     val disappearing: StateFlow<Map<String, Int>> = _disappearing.asStateFlow()
 
+    // Screen protect: chatIds whose screen is protected on
+    // BOTH sides (no screenshots or screen recording, photo
+    // and video cannot be saved, copied or forwarded out).
+    // Synced like the disappearing timer — 1:1 over an
+    // encrypted SCREEN_PROTECT control, groups over the
+    // group-encrypted control channel — with a timestamp so
+    // the newest toggle wins on every phone.
+    private val _screenProtect = MutableStateFlow(loadScreenProtectChats())
+    val screenProtect: StateFlow<Set<String>> = _screenProtect.asStateFlow()
+
+    fun isScreenProtected(chatId: String): Boolean = chatId in _screenProtect.value
+
     init {
         scope.launch {
             socket.events.collect { event ->
@@ -185,6 +197,19 @@ class ChatRepository(
     suspend fun sendSticker(to: String, chatId: String, reference: String, reply: ChatMessage? = null): ChatMessage =
         sendTextInternal(to, reference, chatId, reply, true)
 
+    /** A phone contact as a card message. The card JSON is
+     * the message text, so it encrypts like any text. */
+    suspend fun sendContact(to: String, chatId: String, name: String, phones: List<String>, reply: ChatMessage? = null): ChatMessage =
+        sendTextInternal(
+            to,
+            com.example.app.data.model.buildContactCard(name, phones),
+            chatId,
+            reply,
+            sticker = false,
+            contactCard = true,
+            previewOverride = "👤 $name",
+        )
+
     /** Encrypt, refreshing the peer's key once on failure. Null
      * means "cannot encrypt" — callers must not send plaintext. */
     private suspend fun encryptTextWithRetry(to: String, text: String, replyTo: String? = null): com.example.app.data.remote.EncryptedText? {
@@ -193,16 +218,26 @@ class ChatRepository(
         return e2ee.encryptFor(to, text, replyTo)
     }
 
-    private suspend fun sendTextInternal(to: String, text: String, chatId: String, reply: ChatMessage?, sticker: Boolean): ChatMessage {
+    private suspend fun sendTextInternal(
+        to: String,
+        text: String,
+        chatId: String,
+        reply: ChatMessage?,
+        sticker: Boolean,
+        contactCard: Boolean = false,
+        previewOverride: String? = null,
+    ): ChatMessage {
         val clean = text.trim()
         require(clean.isNotEmpty()) { "Message cannot be empty." }
         val existing = dao.contact(_owner.value, chatId)?.toContact()
         val localOnly = chatId == "note-self"
         val isRequest = !localOnly && (existing == null || existing.kind == "outgoing")
         if (chatId.startsWith("group-")) {
-            return sendGroupText(chatId.removePrefix("group-"), existing, clean, reply, sticker)
+            return sendGroupText(chatId.removePrefix("group-"), existing, clean, reply, sticker, contactCard, previewOverride)
         }
-        val kind = if (isRequest) MessageKind.REQUEST else if (sticker) MessageKind.STICKER else MessageKind.TEXT
+        val kind = if (isRequest) MessageKind.REQUEST else if (contactCard) MessageKind.CONTACT else if (sticker) MessageKind.STICKER else MessageKind.TEXT
+        val localKind = if (contactCard) MessageKind.CONTACT else if (sticker) MessageKind.STICKER else MessageKind.TEXT
+        val listPreview = previewOverride ?: clean
         // Every message that leaves this phone is encrypted —
         // including the first request to a new contact. If
         // encryption is not possible the message is kept on this
@@ -214,7 +249,7 @@ class ChatRepository(
                 chatId = chatId,
                 text = clean,
                 mine = true,
-                kind = if (sticker) MessageKind.STICKER else MessageKind.TEXT,
+                kind = localKind,
                 status = DeliveryStatus.PENDING,
                 replyTo = reply?.text,
                 replySender = if (reply == null) null else if (reply.mine) _owner.value else to,
@@ -227,7 +262,7 @@ class ChatRepository(
             putMessage(blocked)
             val contact = existing?.copy(
                 kind = if (isRequest) "outgoing" else existing.kind,
-                lastMessage = clean,
+                lastMessage = listPreview,
                 lastTime = blocked.timestamp,
             ) ?: Contact(
                 owner = _owner.value,
@@ -235,7 +270,7 @@ class ChatRepository(
                 username = to,
                 name = to,
                 kind = "outgoing",
-                lastMessage = clean,
+                lastMessage = listPreview,
                 lastTime = blocked.timestamp,
             )
             putContact(contact)
@@ -258,7 +293,7 @@ class ChatRepository(
             chatId = chatId,
             text = clean,
             mine = true,
-            kind = if (sticker) MessageKind.STICKER else MessageKind.TEXT,
+            kind = localKind,
             status = DeliveryStatus.PENDING,
             replyTo = reply?.text,
             replySender = outgoing.replySender,
@@ -275,7 +310,7 @@ class ChatRepository(
         dao.enqueue(OutboxEntity(outgoing.id, _owner.value, MessageCodec.encodeOutgoing(outgoing), System.currentTimeMillis()))
         val contact = existing?.copy(
             kind = if (isRequest) "outgoing" else existing.kind,
-            lastMessage = clean,
+            lastMessage = listPreview,
             lastTime = local.timestamp,
         ) ?: Contact(
             owner = _owner.value,
@@ -283,7 +318,7 @@ class ChatRepository(
             username = to,
             name = to,
             kind = "outgoing",
-            lastMessage = clean,
+            lastMessage = listPreview,
             lastTime = local.timestamp,
         )
         putContact(contact)
@@ -588,6 +623,7 @@ class ChatRepository(
         sendGroupControl(
             groupId,
             JSONObject().put("tabut_control", "group_photo_key").put("material", material).put("version", version),
+            notify = false,
         )
         return groupDetails(groupId)
     }
@@ -654,7 +690,7 @@ class ChatRepository(
             .put("tabut_control", "avatar_key")
             .put("material", key.first)
             .put("version", key.second)
-        sendControl(username.lowercase(), MessageKind.REACT, payload.toString(), encrypt = true)
+        sendControl(username.lowercase(), MessageKind.REACT, payload.toString(), encrypt = true, notify = false)
     }
 
     private suspend fun requestAvatarKey(username: String) {
@@ -664,14 +700,14 @@ class ChatRepository(
             if (!avatarKeyRequested.add(user)) return
         }
         val payload = JSONObject().put("tabut_control", "avatar_key_request")
-        sendControl(user, MessageKind.REACT, payload.toString(), encrypt = true)
+        sendControl(user, MessageKind.REACT, payload.toString(), encrypt = true, notify = false)
     }
 
     private suspend fun requestGroupPhotoKey(groupId: String) {
         synchronized(groupPhotoKeyRequested) {
             if (!groupPhotoKeyRequested.add(groupId)) return
         }
-        sendGroupControl(groupId, JSONObject().put("tabut_control", "group_photo_key_request"))
+        sendGroupControl(groupId, JSONObject().put("tabut_control", "group_photo_key_request"), notify = false)
     }
 
     /** Decrypted avatar bitmap for [username], or null when
@@ -827,7 +863,17 @@ class ChatRepository(
             .distinctBy { it.lowercase() }
     }
 
-    private suspend fun sendGroupText(groupId: String, existing: Contact?, text: String, reply: ChatMessage?, sticker: Boolean = false): ChatMessage {
+    private suspend fun sendGroupText(
+        groupId: String,
+        existing: Contact?,
+        text: String,
+        reply: ChatMessage?,
+        sticker: Boolean = false,
+        contactCard: Boolean = false,
+        previewOverride: String? = null,
+    ): ChatMessage {
+        val localKind = if (contactCard) MessageKind.CONTACT else if (sticker) MessageKind.STICKER else MessageKind.TEXT
+        val listPreview = previewOverride ?: text
         val token = currentTokenOrThrow()
         val owner = _owner.value
         val members = freshGroupMembers(groupId, existing)
@@ -840,7 +886,7 @@ class ChatRepository(
                 text = text,
                 mine = true,
                 timestamp = System.currentTimeMillis(),
-                kind = if (sticker) MessageKind.STICKER else MessageKind.TEXT,
+                kind = localKind,
                 status = DeliveryStatus.PENDING,
                 replyTo = reply?.text,
                 replySender = if (reply == null) null else if (reply.mine) owner else existing?.name.orEmpty(),
@@ -851,8 +897,8 @@ class ChatRepository(
                 localOnly = true,
             )
             putMessage(blocked)
-            val contact = existing?.copy(lastMessage = text, lastTime = blocked.timestamp)
-                ?: Contact(owner, "group-$groupId", groupId, "Group", "group", text, blocked.timestamp)
+            val contact = existing?.copy(lastMessage = listPreview, lastTime = blocked.timestamp)
+                ?: Contact(owner, "group-$groupId", groupId, "Group", "group", listPreview, blocked.timestamp)
             putContact(contact)
             _warnings.tryEmit(
                 if (blockedBy != null) "Could not encrypt for @$blockedBy — ask them to open Tabut once, then try again. Message not sent."
@@ -867,7 +913,7 @@ class ChatRepository(
             text = text,
             mine = true,
             timestamp = now,
-            kind = if (sticker) MessageKind.STICKER else MessageKind.TEXT,
+            kind = localKind,
             status = DeliveryStatus.SENT,
             replyTo = reply?.text,
             replySender = if (reply == null) null else if (reply.mine) owner else existing?.name.orEmpty(),
@@ -887,7 +933,7 @@ class ChatRepository(
                 replyMine = local.replyMine,
                 replyKind = local.replyKind,
                 replyId = local.replyId,
-                mediaKind = if (sticker) "sticker" else null,
+                mediaKind = if (contactCard) "contact" else if (sticker) "sticker" else null,
             )
         }.isSuccess
         val displayed = if (sent) local else local.copy(localOnly = true)
@@ -895,8 +941,8 @@ class ChatRepository(
             putMessage(displayed)
             _warnings.tryEmit("Could not send — saved on this phone only.")
         }
-        val contact = existing?.copy(lastMessage = text, lastTime = now)
-            ?: Contact(owner, "group-$groupId", groupId, "Group", "group", text, now)
+        val contact = existing?.copy(lastMessage = listPreview, lastTime = now)
+            ?: Contact(owner, "group-$groupId", groupId, "Group", "group", listPreview, now)
         putContact(contact)
         return displayed
     }
@@ -919,6 +965,56 @@ class ChatRepository(
         )
     }
 
+    /**
+     * Screen protect for one chat, synced to the other side so
+     * it holds in both inboxes: applied on this phone at once,
+     * then sent as an encrypted control. If the peer's key is
+     * not ready the send reports it (and the state re-syncs
+     * silently the next time the chat opens — see warmPeerKey).
+     */
+    suspend fun setScreenProtect(chatId: String, on: Boolean, peerUsername: String? = null) {
+        val at = System.currentTimeMillis()
+        applyScreenProtect(chatId, on, at)
+        val peer = peerUsername?.takeIf { it.isNotBlank() } ?: return
+        if (chatId == "live-$peer") {
+            sendControl(
+                peer,
+                MessageKind.SCREEN_PROTECT,
+                JSONObject().put("tabut_control", "screen_protect").put("on", on).put("at", at).toString(),
+                encrypt = true,
+            )
+        }
+    }
+
+    /** Group screen protect: stored locally and synced to
+     * every member over the group-encrypted control channel. */
+    suspend fun setGroupScreenProtect(groupId: String, on: Boolean) {
+        val at = System.currentTimeMillis()
+        applyScreenProtect("group-$groupId", on, at)
+        sendGroupControl(
+            groupId,
+            JSONObject().put("tabut_control", "screen_protect").put("on", on).put("at", at),
+        )
+    }
+
+    /** Re-sends this chat's screen-protect state (with its
+     * original timestamp) so a toggle that could not reach the
+     * peer earlier still lands. Last-writer-wins on the other
+     * side makes a stale re-send harmless. */
+    private suspend fun resyncScreenProtect(username: String) {
+        val chatId = "live-$username"
+        val at = settingsPrefs.getLong("chat_screen_protect_at_$chatId", 0L)
+        if (at <= 0L) return
+        sendControl(
+            username,
+            MessageKind.SCREEN_PROTECT,
+            JSONObject().put("tabut_control", "screen_protect")
+                .put("on", isScreenProtected(chatId)).put("at", at).toString(),
+            encrypt = true,
+            notify = false,
+        )
+    }
+
     suspend fun pruneExpired(chatId: String, seconds: Int) {
         if (seconds <= 0) return
         val owner = _owner.value
@@ -938,23 +1034,25 @@ class ChatRepository(
      * encrypted in groups exactly like message text. If any
      * member cannot be encrypted for, nothing is sent.
      */
-    private suspend fun sendGroupControl(groupId: String, payload: JSONObject): Boolean {
+    private suspend fun sendGroupControl(groupId: String, payload: JSONObject, notify: Boolean = true): Boolean {
         val token = activeToken ?: return false
         val existing = dao.contact(_owner.value, "group-$groupId")?.toContact()
         val members = freshGroupMembers(groupId, existing)
         members.forEach { e2ee.warmPeerKey(it) }
         val (cipher, blockedBy) = e2ee.encryptGroupDetailed(members, payload.toString())
         if (cipher == null) {
-            _warnings.tryEmit(
-                if (blockedBy != null) "Could not encrypt for @$blockedBy — the change was not sent."
-                else "Could not encrypt — the change was not sent.",
-            )
+            if (notify) {
+                _warnings.tryEmit(
+                    if (blockedBy != null) "Could not encrypt for @$blockedBy — the change was not sent."
+                    else "Could not encrypt — the change was not sent.",
+                )
+            }
             return false
         }
         val sent = runCatching {
             api.sendGroupMessage(token = token, groupId = groupId, text = cipher, mediaKind = "control")
         }.isSuccess
-        if (!sent) _warnings.tryEmit("Could not send — saved on this phone only.")
+        if (!sent && notify) _warnings.tryEmit("Could not send — saved on this phone only.")
         return sent
     }
 
@@ -1018,12 +1116,15 @@ class ChatRepository(
     }
 
     private suspend fun sendDeleteControl(to: String, chatId: String, targetId: String): Boolean {
+        // Silent on failure: deleteForBoth shows the one user
+        // message ("Delete saved — ...") and the retry loop
+        // must never toast on every attempt.
         return if (chatId.startsWith("group-")) {
             val payload = JSONObject().put("tabut_control", "delete").put("id", targetId)
-            sendGroupControl(chatId.removePrefix("group-"), payload)
+            sendGroupControl(chatId.removePrefix("group-"), payload, notify = false)
         } else if (chatId == "live-$to") {
             val payload = JSONObject().put("id", targetId)
-            sendControl(to, MessageKind.DELETE, payload.toString(), encrypt = true)
+            sendControl(to, MessageKind.DELETE, payload.toString(), encrypt = true, notify = false)
         } else {
             // Note-to-self and other local-only chats have no
             // peer to notify; the local tombstone is the delete.
@@ -1050,10 +1151,32 @@ class ChatRepository(
     private suspend fun retryPendingDeletes() {
         val pending = pendingDeleteSends()
         if (pending.isEmpty()) return
+        val now = System.currentTimeMillis()
         val remaining = mutableListOf<JSONObject>()
         for (item in pending) {
-            val sent = sendDeleteControl(item.optString("to"), item.optString("chatId"), item.optString("targetId"))
-            if (!sent) remaining += item
+            val targetId = item.optString("targetId")
+            val chatId = item.optString("chatId")
+            val to = item.optString("to")
+            // A delete whose message is gone from this phone
+            // (chat deleted, data cleared) can never complete;
+            // drop it instead of retrying it forever.
+            if (targetId.isBlank() || dao.message(_owner.value, targetId) == null) continue
+            if (chatId.startsWith("live-") && to.isBlank()) continue
+            // Back off between attempts: this runs on every
+            // reconnect and every chat open, so an unthrottled
+            // retry of a peer whose key is not ready yet would
+            // fire constantly. Silent either way (see
+            // sendDeleteControl).
+            if (item.optLong("nextAt", 0L) > now) {
+                remaining += item
+                continue
+            }
+            val sent = sendDeleteControl(to, chatId, targetId)
+            if (!sent) {
+                item.put("attempts", item.optInt("attempts", 0) + 1)
+                item.put("nextAt", now + 5 * 60_000L)
+                remaining += item
+            }
         }
         savePendingDeleteSends(remaining)
     }
@@ -1086,14 +1209,23 @@ class ChatRepository(
         return existed
     }
 
-    private suspend fun sendControl(to: String, kind: MessageKind, text: String, encrypt: Boolean = true): Boolean {
+    private suspend fun sendControl(to: String, kind: MessageKind, text: String, encrypt: Boolean = true, notify: Boolean = true): Boolean {
         // Control payloads (reactions, edits, deletes, timers) are
         // encrypted like message text; if that fails the change is
         // kept local instead of leaking readable. Returns true
         // when the encrypted control is queued for delivery.
+        // Background housekeeping (delete retries, avatar-key and
+        // resend requests) passes notify = false: it retries on
+        // its own, so a toast on every failed attempt is spam.
         val wire = if (encrypt) {
             encryptTextWithRetry(to, text)?.text ?: run {
-                _warnings.tryEmit("Could not encrypt — the change was not sent.")
+                if (notify) {
+                    val peerKeyReady = runCatching { e2ee.peerPublicKey(to) }.getOrNull() != null
+                    _warnings.tryEmit(
+                        if (!peerKeyReady) "Could not encrypt for @${to.lowercase()} — ask them to open Tabut once, then try again. The change was not sent."
+                        else "Could not encrypt — the change was not sent.",
+                    )
+                }
                 return false
             }
         } else text
@@ -1194,6 +1326,19 @@ class ChatRepository(
             socket.sendAck(message.id)
             return
         }
+        if (message.kind == MessageKind.SCREEN_PROTECT) {
+            // Screen-protect toggles are encrypted like timers;
+            // a readable one is never applied.
+            val plain = if (message.encrypted) {
+                runCatching { e2ee.decryptText(message.fromUsername, message.rawText) }.getOrNull()
+            } else null
+            val payload = plain?.let { runCatching { JSONObject(it) }.getOrNull() }
+            if (payload != null && payload.optString("tabut_control") == "screen_protect") {
+                applyScreenProtect(chatId, payload.optBoolean("on", false), payload.optLong("at", 0L))
+            }
+            socket.sendAck(message.id)
+            return
+        }
         if (message.groupId != null && message.mediaKind == "control") {
             // Group reaction / edit / delete: the payload is
             // inside the group cipher, never readable.
@@ -1265,6 +1410,11 @@ class ChatRepository(
         }.let { base ->
             val stickerText = base.text
             if ((base.kind == MessageKind.STICKER || message.mediaKind == "sticker" || stickerText.startsWith("sticker:")) && com.example.app.ui.components.StickerCatalog.parse(stickerText) != null) base.copy(kind = MessageKind.STICKER, mediaKind = "sticker") else base
+        }.let { base ->
+            // Group contact cards arrive as text with a
+            // "contact" media kind (1:1 cards carry the kind
+            // on the wire directly).
+            if (message.mediaKind == "contact" || base.kind == MessageKind.CONTACT) base.copy(kind = MessageKind.CONTACT, mediaKind = "contact") else base
         }.let { base ->
             val withKey = if (mediaMaterial != null) base.copy(mediaKey = mediaMaterial) else base
             if (message.mediaKeyWire != null && mediaMaterial == null) {
@@ -1350,7 +1500,11 @@ class ChatRepository(
         if (!resendRequestedIds.add(messageId)) return
         scope.launch {
             val payload = JSONObject().put("tabut_control", "resend_request").put("id", messageId)
-            sendControl(sender, MessageKind.REACT, payload.toString(), encrypt = true)
+            val sent = sendControl(sender, MessageKind.REACT, payload.toString(), encrypt = true, notify = false)
+            // A failed request (key not ready yet) may be asked
+            // again on a later chat open instead of being
+            // forgotten for the rest of the app run.
+            if (!sent) resendRequestedIds.remove(messageId)
         }
     }
 
@@ -1383,6 +1537,51 @@ class ChatRepository(
                 ChatMessage(
                     chatId = chatId,
                     text = if (seconds > 0) "Messages disappear after ${disappearingLabelText(seconds)}" else "Disappearing messages turned off",
+                    mine = false,
+                    timestamp = System.currentTimeMillis(),
+                    kind = MessageKind.SYSTEM,
+                    status = DeliveryStatus.READ,
+                    localOnly = true,
+                ),
+            )
+            syncContactPreview(chatId)
+        }
+    }
+
+    private fun loadScreenProtectChats(): Set<String> {
+        val prefix = "chat_screen_protect_"
+        val out = linkedSetOf<String>()
+        for ((key, value) in settingsPrefs.all) {
+            // The timestamp keys share the prefix; only the
+            // boolean state keys count as protected chats.
+            if (key.startsWith(prefix) && !key.startsWith("chat_screen_protect_at_") && value == true) {
+                out += key.removePrefix(prefix)
+            }
+        }
+        return out
+    }
+
+    /**
+     * Applies a screen-protect state with last-writer-wins:
+     * an older toggle (or a re-sync of the current one) never
+     * overrides a newer state, so both phones settle on the
+     * most recent switch either side made. A real change
+     * drops a system pill in the chat on both sides.
+     */
+    private suspend fun applyScreenProtect(chatId: String, on: Boolean, at: Long) {
+        val storedAt = settingsPrefs.getLong("chat_screen_protect_at_$chatId", 0L)
+        val current = isScreenProtected(chatId)
+        if (at < storedAt || (at == storedAt && current == on)) return
+        settingsPrefs.edit()
+            .putBoolean("chat_screen_protect_$chatId", on)
+            .putLong("chat_screen_protect_at_$chatId", at)
+            .commit()
+        _screenProtect.value = if (on) _screenProtect.value + chatId else _screenProtect.value - chatId
+        if (current != on && _owner.value.isNotBlank()) {
+            putMessage(
+                ChatMessage(
+                    chatId = chatId,
+                    text = if (on) "Screen protect turned on" else "Screen protect turned off",
                     mine = false,
                     timestamp = System.currentTimeMillis(),
                     kind = MessageKind.SYSTEM,
@@ -1480,12 +1679,17 @@ class ChatRepository(
                 sendGroupControl(
                     groupId,
                     JSONObject().put("tabut_control", "group_photo_key").put("material", key.first).put("version", key.second),
+                    notify = false,
                 )
                 return
             }
             "disappearing" -> {
                 val seconds = payload.optInt("seconds", -1)
                 if (seconds >= 0) applyDisappearing(chatId, seconds)
+                return
+            }
+            "screen_protect" -> {
+                applyScreenProtect(chatId, payload.optBoolean("on", false), payload.optLong("at", 0L))
                 return
             }
         }
@@ -1673,6 +1877,12 @@ class ChatRepository(
      */
     suspend fun forwardMessage(message: ChatMessage, target: Contact): Boolean {
         if (message.deletedBy != null || message.decryptFailed || message.viewOnce) return false
+        // Screen protect: a photo, video or drawing from a
+        // protected chat never forwards out — forwarding it to
+        // an unprotected chat would defeat the save block.
+        if (isScreenProtected(message.chatId) &&
+            message.kind in setOf(MessageKind.IMAGE, MessageKind.VIDEO, MessageKind.DRAWING)
+        ) return false
         return runCatching {
             when (message.kind) {
                 MessageKind.TEXT -> {
@@ -1688,6 +1898,11 @@ class ChatRepository(
                         target.chatId,
                         com.example.app.ui.components.StickerCatalog.reference(sticker.first, sticker.second),
                     )
+                    !sent.localOnly
+                }
+                MessageKind.CONTACT -> {
+                    val (name, phones) = com.example.app.data.model.parseContactCard(message.text)
+                    val sent = sendContact(target.username, target.chatId, name, phones)
                     !sent.localOnly
                 }
                 MessageKind.IMAGE, MessageKind.VIDEO, MessageKind.VOICE,
@@ -1892,6 +2107,9 @@ class ChatRepository(
     suspend fun deleteChat(chatId: String) {
         dao.deleteContact(_owner.value, chatId)
         dao.clearMessages(_owner.value, chatId)
+        // Pending delete-for-everyone sends for a chat that no
+        // longer exists here have nothing left to act on.
+        savePendingDeleteSends(pendingDeleteSends().filter { it.optString("chatId") != chatId })
     }
 
     fun sendShareInvite(to: String, payload: org.json.JSONObject) = socket.sendSignal(to, payload)
@@ -1902,6 +2120,9 @@ class ChatRepository(
         e2ee.warmPeerKey(username)
         // A delete that was waiting on this peer's key can go now.
         retryPendingDeletes()
+        // A screen-protect toggle that could not reach this
+        // peer earlier goes now, silently.
+        resyncScreenProtect(username)
     }
 
     suspend fun searchUser(username: String): Contact {
@@ -1953,6 +2174,22 @@ class ChatRepository(
     suspend fun putMessage(message: ChatMessage) {
         val owner = _owner.value
         dao.putMessage(MessageEntity(owner, message.id, message.chatId, MessageCodec.encode(message), message.timestamp))
+        // Media downloads itself the moment it lands — voice,
+        // photo, video, document — so opening the chat (or
+        // tapping the bubble) never waits on the network.
+        // The in-flight guard in downloadAndDecryptMedia
+        // keeps repeat stores of the same message from
+        // downloading twice, and a stored mediaPath stops
+        // this from firing again.
+        if (!message.mine && message.mediaId != null && message.mediaPath == null &&
+            !message.mediaUnavailable && message.deletedBy == null && !message.decryptFailed &&
+            message.kind in setOf(
+                MessageKind.IMAGE, MessageKind.VIDEO, MessageKind.VOICE,
+                MessageKind.DOCUMENT, MessageKind.DRAWING,
+            )
+        ) {
+            scope.launch { ensureMedia(message) }
+        }
     }
 
     /**

@@ -176,12 +176,34 @@ fun StoriesScreen(session: Session, api: ApiClient, repository: ChatRepository, 
     fun visibilityFor(kind: String) = audiencePrefs.getString("vis_$kind", "friends") ?: "friends"
     fun specificFor(kind: String) = audiencePrefs.getStringSet("spec_$kind", emptySet()) ?: emptySet()
 
+    // Story media downloads itself as soon as the feed
+    // lands — every photo and video is fetched and decrypted
+    // into permanent storage in the background, so opening
+    // a story never waits on the network, not even the
+    // first time. Files for stories that left the feed
+    // (expired or deleted) are pruned in the same pass.
+    fun prefetchStories(list: List<Story>) {
+        scope.launch(Dispatchers.IO) {
+            list.forEach { story ->
+                if (story.kind == "photo" || story.kind == "video") {
+                    ensureStoryMedia(context, story, api, session.token, repository)
+                }
+            }
+            val liveIds = list.map { it.id }.toSet()
+            storyDir(context).listFiles()?.forEach { file ->
+                val id = file.name.removePrefix("story_").substringBefore('.').removeSuffix("_thumb")
+                if (id !in liveIds) file.delete()
+            }
+        }
+    }
+
     suspend fun load() {
         loading = true; error = null
         runCatching { api.storyFeed(session.token) }.onSuccess { array ->
             stories = (0 until array.length()).map { Story.from(array.getJSONObject(it)) }
                 .filter { it.id.isNotBlank() && it.expiresAt > System.currentTimeMillis() }
             prefs.edit().putString("feed_cache", JSONArray(stories.map { it.toJson() }).toString()).apply()
+            prefetchStories(stories)
         }.onFailure {
             error = it.message
             val cached = runCatching { JSONArray(prefs.getString("feed_cache", "[]")) }.getOrNull()
@@ -300,7 +322,7 @@ fun StoriesScreen(session: Session, api: ApiClient, repository: ChatRepository, 
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        item { AddStoryTile { createOpen = true } }
+                        item { AddStoryTile(session, repository) { createOpen = true } }
                         items(ownStories, key = { "own-${it.id}" }) { story ->
                             Box(Modifier.animateItem()) { StoryTile(story, api, session.token, context, repository, true) { viewing = ownStories; viewIndex = ownStories.indexOf(story) } }
                         }
@@ -398,13 +420,36 @@ fun StoriesScreen(session: Session, api: ApiClient, repository: ChatRepository, 
     }
 }
 
-@Composable private fun AddStoryTile(onClick: () -> Unit) {
+@Composable private fun AddStoryTile(session: Session, repository: ChatRepository, onClick: () -> Unit) {
+    // My own profile picture sits behind the + as a soft
+    // watermark — the tile reads as "your story" at a
+    // glance. No picture yet: the plain card stays.
+    var ownPhoto by remember(session.username) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    LaunchedEffect(session.username) {
+        ownPhoto = repository.loadAvatarBitmap(session.username, 512)
+    }
     Column {
         Box(
             Modifier.fillMaxWidth().aspectRatio(0.78f).clip(RoundedCornerShape(18.dp))
                 .background(MaterialTheme.colorScheme.surfaceContainerHigh).clickable(onClick = onClick),
             contentAlignment = Alignment.Center,
         ) {
+            ownPhoto?.let { photo ->
+                Image(
+                    photo.asImageBitmap(),
+                    null,
+                    Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop,
+                    alpha = 0.45f,
+                )
+                Box(
+                    Modifier.fillMaxSize().background(
+                        Brush.verticalGradient(
+                            listOf(Color.Black.copy(alpha = 0.18f), Color.Black.copy(alpha = 0.38f)),
+                        ),
+                    ),
+                )
+            }
             Box(Modifier.size(44.dp).clip(CircleShape).background(TabutColors.Blue), contentAlignment = Alignment.Center) {
                 Icon(Icons.Outlined.Add, null, Modifier.size(24.dp), tint = Color.White)
             }
@@ -435,31 +480,71 @@ private suspend fun loadStoryMediaBytes(story: Story, api: ApiClient, token: Str
     return repository.decryptStoryMedia(bytes, material)
 }
 
+/** Permanent home for downloaded story media. The cache
+ * folder can be purged by the system, which made stories
+ * load all over again; filesDir survives until the story
+ * itself expires and the prune pass removes it. */
+private fun storyDir(context: android.content.Context): File =
+    File(context.filesDir, "stories").apply { mkdirs() }
+
+private fun storyMediaFile(context: android.content.Context, story: Story): File =
+    File(storyDir(context), if (story.kind == "video") "story_${story.id}.mp4" else "story_${story.id}.img")
+
+/**
+ * The story's decrypted media file, downloading it first
+ * when needed. Once a story has loaded once its file stays
+ * on the phone, so every later open is instant. Writes go
+ * through a temp file so a half-finished download is never
+ * read as the story.
+ */
+private suspend fun ensureStoryMedia(
+    context: android.content.Context,
+    story: Story,
+    api: ApiClient,
+    token: String,
+    repository: ChatRepository,
+): File? {
+    val file = storyMediaFile(context, story)
+    if (file.exists() && file.length() > 0) return file
+    // Older builds kept story media in the cache folder;
+    // move a surviving copy instead of downloading again.
+    val legacy = File(context.cacheDir, file.name)
+    if (legacy.exists() && legacy.length() > 0) {
+        val moved = runCatching { legacy.copyTo(file, overwrite = true); legacy.delete() }.isSuccess
+        if (moved) return file
+    }
+    val bytes = loadStoryMediaBytes(story, api, token, repository) ?: return null
+    val tmp = File(storyDir(context), "story_${story.id}.tmp")
+    val written = runCatching {
+        tmp.writeBytes(bytes)
+        if (!tmp.renameTo(file)) {
+            tmp.copyTo(file, overwrite = true)
+            tmp.delete()
+        }
+    }.isSuccess
+    return if (written && file.exists()) file else null
+}
+
 @Composable private fun StoryTile(story: Story, api: ApiClient, token: String, context: android.content.Context, repository: ChatRepository, mine: Boolean, onClick: () -> Unit) {
     var image by remember(story.id) { mutableStateOf<android.graphics.Bitmap?>(null) }
     val storyText = rememberStoryText(story, repository)
     LaunchedEffect(story.id, story.kind, story.keyEnvelope) {
       // File IO + bitmap decode off the main thread: doing
       // this in composition made the story grid stutter.
+      // The media file itself is prefetched when the feed
+      // loads, so this normally just decodes from disk.
       kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         if (story.kind == "photo") {
-            val file = File(context.cacheDir, "story_${story.id}.img")
-            if (file.exists()) image = BitmapFactory.decodeFile(file.absolutePath)
-            else loadStoryMediaBytes(story, api, token, repository)?.let { bytes ->
-                file.writeBytes(bytes)
-                image = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            ensureStoryMedia(context, story, api, token, repository)?.let { file ->
+                image = BitmapFactory.decodeFile(file.absolutePath)
             }
         } else if (story.kind == "video") {
-            val thumbFile = File(context.cacheDir, "story_${story.id}_thumb.jpg")
+            val thumbFile = File(storyDir(context), "story_${story.id}_thumb.jpg")
             if (thumbFile.exists()) image = BitmapFactory.decodeFile(thumbFile.absolutePath)
             else {
                 // Encrypted videos have no server thumbnail; take
                 // a frame from the decrypted file instead.
-                val videoFile = File(context.cacheDir, "story_${story.id}.mp4")
-                if (!videoFile.exists()) {
-                    loadStoryMediaBytes(story, api, token, repository)?.let { videoFile.writeBytes(it) }
-                }
-                if (videoFile.exists()) {
+                ensureStoryMedia(context, story, api, token, repository)?.let { videoFile ->
                     val retriever = android.media.MediaMetadataRetriever()
                     runCatching {
                         retriever.setDataSource(videoFile.absolutePath)
@@ -680,22 +765,22 @@ private fun StoryViewer(stories: List<Story>, index: Int, session: Session, api:
     val storyText = rememberStoryText(story, repository)
     LaunchedEffect(story.id, story.keyEnvelope) {
       kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        // The file was prefetched with the feed, so this is
+        // a disk read; the download path only runs for a
+        // story whose prefetch has not landed yet.
         if (story.kind == "video") {
-            val file = File(context.cacheDir, "story_${story.id}.mp4")
-            if (!file.exists()) {
-                val bytes = loadStoryMediaBytes(story, api, session.token, repository)
-                if (bytes != null) file.writeBytes(bytes) else mediaError = "Could not load this story."
-            }
-            if (file.exists()) videoFile = file
+            val file = ensureStoryMedia(context, story, api, session.token, repository)
+            if (file != null) videoFile = file else mediaError = "Could not load this story."
         } else if (story.kind != "text") {
-            val file = File(context.cacheDir, "story_${story.id}.img")
-            if (file.exists()) bitmap = BitmapFactory.decodeFile(file.absolutePath)
-            else {
-                val bytes = loadStoryMediaBytes(story, api, session.token, repository)
-                if (bytes != null) {
-                    file.writeBytes(bytes)
-                    bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                } else mediaError = "Could not load this story."
+            val file = ensureStoryMedia(context, story, api, session.token, repository)
+            if (file != null) bitmap = BitmapFactory.decodeFile(file.absolutePath)
+            else mediaError = "Could not load this story."
+        }
+        // Warm the next story too, so a tap forward never
+        // waits either.
+        stories.getOrNull(index + 1)?.let { next ->
+            if (next.kind == "photo" || next.kind == "video") {
+                ensureStoryMedia(context, next, api, session.token, repository)
             }
         }
         if (!story.author.equals(session.username, true) && !story.viewed) runCatching { api.viewStory(session.token, story.id) }

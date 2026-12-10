@@ -138,6 +138,8 @@ fun ShareScreen(
     val viewerCount by engine.viewerCount.collectAsState()
     val webViewerCount by engine.webViewerCount.collectAsState()
     val error by engine.error.collectAsState()
+    val networkQuality by engine.networkQuality.collectAsState()
+    val reconnecting by engine.reconnecting.collectAsState()
     // Reopening Share during a live session shows that
     // session's kind (camera controls for a camera share).
     var kind by remember(autoStart) { mutableStateOf(autoStart ?: share?.kind ?: "screen") }
@@ -366,22 +368,68 @@ fun ShareScreen(
                                     animationSpec = infiniteRepeatable(tween(650), RepeatMode.Reverse),
                                     label = "liveDot",
                                 )
-                                Surface(
+                                Row(
                                     Modifier.align(Alignment.TopStart).padding(12.dp),
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = Color(0xFFE5484D),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Row(
-                                        Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
+                                    Surface(
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = Color(0xFFE5484D),
                                     ) {
-                                        Box(Modifier.size(8.dp).clip(CircleShape).background(Color.White.copy(alpha = dotAlpha)))
-                                        Text(
-                                            " LIVE · %02d:%02d".format(elapsed / 60, elapsed % 60),
-                                            color = Color.White,
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.W700,
-                                        )
+                                        Row(
+                                            Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Box(Modifier.size(8.dp).clip(CircleShape).background(Color.White.copy(alpha = dotAlpha)))
+                                            Text(
+                                                " LIVE · %02d:%02d".format(elapsed / 60, elapsed % 60),
+                                                color = Color.White,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.W700,
+                                            )
+                                        }
+                                    }
+                                    // Network dot: green HD-clear,
+                                    // yellow slow, red very bad /
+                                    // reconnecting. Just the dot
+                                    // normally; the word appears
+                                    // only while reconnecting.
+                                    Surface(shape = RoundedCornerShape(14.dp), color = Color.Black.copy(alpha = 0.5f)) {
+                                        Row(
+                                            Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            com.example.app.ui.components.NetworkQualityDot(networkQuality, reconnecting)
+                                            if (reconnecting) {
+                                                Text(
+                                                    " Reconnecting…",
+                                                    color = Color.White,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.W700,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                if (reconnecting) {
+                                    Surface(
+                                        Modifier.align(Alignment.Center),
+                                        shape = RoundedCornerShape(18.dp),
+                                        color = Color.Black.copy(alpha = 0.55f),
+                                    ) {
+                                        Row(
+                                            Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            com.example.app.ui.components.NetworkQualityDot(networkQuality, true)
+                                            Text(
+                                                if (isHost) "  Reconnecting…" else "  Host reconnecting…",
+                                                color = Color.White,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.W600,
+                                            )
+                                        }
                                     }
                                 }
                                 Row(
@@ -481,14 +529,20 @@ fun ShareScreen(
                                     Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Icon(
-                                        Icons.Rounded.Check,
-                                        null,
-                                        Modifier.size(15.dp),
-                                        tint = AppColors.Success,
-                                    )
+                                    if (live) {
+                                        com.example.app.ui.components.NetworkQualityDot(networkQuality, reconnecting)
+                                    } else {
+                                        Icon(
+                                            Icons.Rounded.Check,
+                                            null,
+                                            Modifier.size(15.dp),
+                                            tint = AppColors.Success,
+                                        )
+                                    }
                                     Text(
                                         when {
+                                            live && reconnecting && isHost -> "Reconnecting…"
+                                            live && reconnecting -> "Host reconnecting…"
                                             live && isHost -> hostViewerLine(viewerName, webViewerCount, viewerCount)
                                             live -> "Watching ${share?.kind ?: kind} share"
                                             starting || state == ShareEngine.State.STARTING -> "Starting…"

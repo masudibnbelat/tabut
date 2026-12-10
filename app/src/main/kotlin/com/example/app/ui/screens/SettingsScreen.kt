@@ -4,7 +4,6 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
-import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
@@ -115,6 +114,7 @@ import com.example.app.ui.components.SheetTitle
 import com.example.app.ui.components.TabutBottomSheet
 import com.example.app.ui.components.TabutLogo
 import com.example.app.ui.components.TabutSwitch
+import com.example.app.ui.components.TabutToast
 import com.example.app.ui.components.AboutUpdateCard
 import com.example.app.ui.components.builtInAvatarAsset
 import com.example.app.ui.components.builtInAvatarIndex
@@ -244,7 +244,7 @@ fun SettingsScreen(
                 avatarFile().writeBytes(bytes)
                 localAvatar = avatarFile()
             }.onSuccess {
-                Toast.makeText(context, "Profile photo updated", Toast.LENGTH_SHORT).show()
+                TabutToast.show("Profile photo updated")
             }.onFailure { message = it.message }
             busy = false
         }
@@ -331,7 +331,7 @@ fun SettingsScreen(
                         runCatching { repository.deleteMyAvatar() }.onSuccess {
                             localAvatar = null
                             avatarFile().delete()
-                            Toast.makeText(context, "Profile photo removed", Toast.LENGTH_SHORT).show()
+                            TabutToast.show("Profile photo removed")
                         }.onFailure { message = it.message }
                     }
                 }) { Text("Remove photo", color = TabutColors.Blue, fontWeight = FontWeight.W600) }

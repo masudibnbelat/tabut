@@ -72,16 +72,17 @@ import com.example.app.ui.theme.scaled
 import kotlinx.coroutines.launch
 
 private enum class BuddiesFilter(val label: String) {
-    ACTIVE("Active"), REQUEST("Request"), BUDDIES("Buddies")
+    REQUEST("Request"), ACTIVE("Active"), BUDDIES("Buddies")
 }
 
 /**
  * The Buddies tab. The filter pills run left to right as
- * Active, Request, Buddies: requests I sent that are still
- * waiting (Active), incoming friend requests (Request),
- * and my accepted buddies (Buddies). The tab still opens
- * on the Buddies list. Swipe left or right on the list
- * to move between the three, the same as the Chats filters.
+ * Request, Active, Buddies: incoming friend requests
+ * (Request), requests I sent that are still waiting
+ * (Active), and my accepted buddies (Buddies). The tab
+ * opens on the Request list. Swipe left or right on the
+ * list to move between the three, the same as the Chats
+ * filters.
  */
 @Composable
 fun BuddiesScreen(
@@ -102,12 +103,12 @@ fun BuddiesScreen(
             listState.animateScrollToItem(0)
         }
     }
-    // Opens on the Buddies list, even though the Buddies
-    // pill sits last in the Active → Request → Buddies row.
-    var filter by remember { mutableStateOf(BuddiesFilter.BUDDIES) }
+    // Opens on the Request list: the Request pill sits
+    // first in the row and is the default active filter.
+    var filter by remember { mutableStateOf(BuddiesFilter.REQUEST) }
     // One search for the whole tab: the bar stays put under the
     // title, the text survives filter switches, and it filters
-    // whichever list (Active / Request / Buddies) is showing.
+    // whichever list (Request / Active / Buddies) is showing.
     var search by remember { mutableStateOf("") }
     val contacts by repository.contacts().collectAsState(initial = emptyList())
 
@@ -136,7 +137,7 @@ fun BuddiesScreen(
     }
 
     // Swipe left or right anywhere on the list to change
-    // the filter: Active → Request → Buddies, wrapping
+    // the filter: Request → Active → Buddies, wrapping
     // around at the ends — the same swipe as the Chats
     // filters. The pills stay small and tappable; vertical
     // scrolling, taps and the Accept/Decline buttons keep

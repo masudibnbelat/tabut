@@ -29,8 +29,13 @@ import io.livekit.android.events.DisconnectReason
 import io.livekit.android.events.RoomEvent
 import io.livekit.android.renderer.SurfaceViewRenderer
 import io.livekit.android.room.Room
+import io.livekit.android.room.participant.ConnectionQuality
 import io.livekit.android.room.track.LocalVideoTrack
+import io.livekit.android.room.track.RemoteTrackPublication
 import io.livekit.android.room.track.Track
+import io.livekit.android.room.track.VideoCaptureParameter
+import io.livekit.android.room.track.VideoEncoding
+import io.livekit.android.room.track.VideoQuality
 import io.livekit.android.room.track.VideoTrack
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -87,6 +92,14 @@ data class CallState(
     val error: String = "",
     /** True when this call's media is end-to-end encrypted. */
     val e2ee: Boolean = false,
+    /** Live link health for the quality dot: GOOD = HD-clear,
+     * SLOW = weak link (video steps down), BAD = very bad or
+     * no network. */
+    val networkQuality: com.example.app.data.model.NetworkQuality = com.example.app.data.model.NetworkQuality.GOOD,
+    /** True while the call is rejoining after a network drop.
+     * The call itself stays up — only the End button, the
+     * peer ending, or a fatal server refusal ends it. */
+    val reconnecting: Boolean = false,
 )
 
 /** LiveKit carries call media only. Tabut's WebSocket carries invites and hangup.
@@ -126,6 +139,15 @@ class LiveKitCallManager(
     private var declinedMembers: MutableSet<String> = mutableSetOf()
     private var elapsedJob: Job? = null
     private var ringJob: Job? = null
+    // Network resilience: a dropped LiveKit connection rejoins
+    // with backoff until the call is ended by a person — a
+    // weak network degrades the video, it never ends the call.
+    private var reconnectJob: Job? = null
+    private var reconnectAttempt = 0
+    private var reconnectStartedAt = 0L
+    private var qualityUpgradeJob: Job? = null
+    private var lastReceiveQuality: VideoQuality? = null
+    @Volatile private var networkOffline = false
     private var cleanupJob: Job? = null
     private var ringbackJob: Job? = null
     private var ringbackTone: ToneGenerator? = null
@@ -141,6 +163,25 @@ class LiveKitCallManager(
 
     init {
         LiveKit.init(appContext)
+        // The phone itself knows when the network vanishes;
+        // that flips the quality dot red at once instead of
+        // waiting for LiveKit's slower quality reports.
+        runCatching {
+            val connectivity = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+            connectivity.registerDefaultNetworkCallback(object : android.net.ConnectivityManager.NetworkCallback() {
+                override fun onLost(network: android.net.Network) {
+                    networkOffline = true
+                    if (_state.value.phase in listOf(CallPhase.DIALING, CallPhase.CONNECTING, CallPhase.CONNECTED)) {
+                        _state.value = _state.value.copy(networkQuality = com.example.app.data.model.NetworkQuality.BAD)
+                    }
+                }
+
+                override fun onAvailable(network: android.net.Network) {
+                    networkOffline = false
+                    refreshNetworkQuality()
+                }
+            })
+        }
         audioHandler.audioDeviceChangeListener = object : AudioDeviceChangeListener {
             override fun invoke(audioDevices: List<AudioDevice>, selectedAudioDevice: AudioDevice?) {
                 val route = selectedAudioDevice?.toRoute()
@@ -246,6 +287,10 @@ class LiveKitCallManager(
         invitedMembers = mutableSetOf()
         declinedMembers = mutableSetOf()
         routePickedByUser = false
+        reconnectJob?.cancel()
+        reconnectAttempt = 0
+        reconnectStartedAt = 0L
+        lastReceiveQuality = null
         callId = "tabut-${UUID.randomUUID()}"
         val availability = detectAvailability()
         _state.value = CallState(
@@ -436,18 +481,68 @@ class LiveKitCallManager(
             RoomOptions(adaptiveStream = true, dynacast = true, e2eeOptions = e2eeOptions),
             LiveKitOverrides(audioOptions = AudioOptions(audioHandler = audioHandler)),
         ).also { room = it }
+        // Publish three simulcast layers (720p + 360p + 180p)
+        // with dynacast: the relay forwards whichever layer
+        // each receiver's link can carry, so video quality
+        // follows the network instead of freezing. Under
+        // bandwidth pressure the encoder keeps the frame rate
+        // and sheds resolution first — motion survives a weak
+        // uplink, and audio (far cheaper) always gets through.
+        runCatching {
+            val local = newRoom.localParticipant
+            local.videoTrackPublishDefaults = local.videoTrackPublishDefaults.copy(
+                simulcast = true,
+                videoEncoding = VideoEncoding(1_700_000, 30),
+                degradationPreference = livekit.org.webrtc.RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE,
+            )
+            local.videoTrackCaptureDefaults = local.videoTrackCaptureDefaults.copy(
+                captureParams = VideoCaptureParameter(1280, 720, 30),
+            )
+        }
         scope.launch {
             newRoom.events.events.collect { event ->
               runCatching {
+                // Events from a room we already replaced (a
+                // reconnect built a fresh one) must not act.
+                if (room !== newRoom) return@runCatching
                 when (event) {
-                    is RoomEvent.Connected, is RoomEvent.Reconnected, is RoomEvent.ParticipantConnected,
+                    is RoomEvent.Connected, is RoomEvent.ParticipantConnected,
                     is RoomEvent.ParticipantDisconnected, is RoomEvent.TrackSubscribed, is RoomEvent.TrackUnsubscribed,
                     is RoomEvent.TrackPublished, is RoomEvent.TrackUnpublished,
                     is RoomEvent.TrackMuted, is RoomEvent.TrackUnmuted -> refreshTracks()
-                    is RoomEvent.Disconnected -> if (_state.value.phase !in listOf(CallPhase.IDLE, CallPhase.ENDED)) {
-                        fail(if (event.reason == DisconnectReason.CLIENT_INITIATED) "Call ended" else "LiveKit disconnected: ${event.reason}")
+                    is RoomEvent.Reconnected -> {
+                        reconnectAttempt = 0
+                        _state.value = _state.value.copy(reconnecting = false)
+                        refreshNetworkQuality()
+                        refreshTracks()
                     }
-                    is RoomEvent.FailedToConnect -> fail(event.error.message ?: "LiveKit connection failed.")
+                    is RoomEvent.Reconnecting -> {
+                        _state.value = _state.value.copy(
+                            reconnecting = true,
+                            networkQuality = com.example.app.data.model.NetworkQuality.BAD,
+                        )
+                    }
+                    is RoomEvent.ConnectionQualityChanged -> {
+                        if (event.participant === newRoom.localParticipant) {
+                            onConnectionQuality(event.quality)
+                        }
+                    }
+                    is RoomEvent.Disconnected -> {
+                        if (_state.value.phase !in listOf(CallPhase.IDLE, CallPhase.ENDED)) {
+                            when (event.reason) {
+                                // The server removed us or deleted
+                                // the room: the call is truly over.
+                                DisconnectReason.PARTICIPANT_REMOVED,
+                                DisconnectReason.ROOM_DELETED -> fail("Call ended")
+                                // Our own disconnect lands here too,
+                                // but endCall flips the phase first,
+                                // so an active call reaching this
+                                // point lost its network — rejoin.
+                                else -> scheduleReconnect()
+                            }
+                        }
+                    }
+                    is RoomEvent.FailedToConnect -> scheduleReconnect()
                     else -> Unit
                 }
               }
@@ -462,23 +557,135 @@ class LiveKitCallManager(
             // state, so the self-view mini preview appears as
             // soon as the camera track lands.
             runCatching {
-                newRoom.localParticipant.events.events.collect { refreshTracks() }
+                newRoom.localParticipant.events.events.collect { if (room === newRoom) refreshTracks() }
             }
         }
         scope.launch {
             try {
                 newRoom.connect(url, token, ConnectOptions())
+                if (room !== newRoom) return@launch
                 // Respect toggles the user already made while ringing.
                 newRoom.localParticipant.setMicrophoneEnabled(!_state.value.muted)
                 if (video) newRoom.localParticipant.setCameraEnabled(_state.value.cameraOn)
                 // Audio routing is owned by AudioSwitchHandler now:
                 // it applies the preferred / selected device (BT >
                 // wired > earpiece > speaker) to the call audio.
-                _state.value = _state.value.copy(elapsedSeconds = 0)
+                // A reconnect keeps the running timer; only the
+                // first join zeroes it.
+                reconnectAttempt = 0
+                reconnectStartedAt = 0L
+                _state.value = _state.value.copy(
+                    reconnecting = false,
+                    elapsedSeconds = if (connectedAtMs == 0L) 0 else _state.value.elapsedSeconds,
+                )
+                refreshNetworkQuality()
                 refreshTracks()
                 markConnectedIfPeerPresent()
             } catch (e: Exception) {
-                fail(e.message ?: "LiveKit connection failed.")
+                if (room === newRoom) scheduleReconnect()
+            }
+        }
+    }
+
+    /**
+     * Rejoin the call room after a network drop, retrying
+     * with backoff (1s → 15s) for as long as the call is up.
+     * A fresh LiveKit token is fetched per attempt, the same
+     * per-call E2EE key is reused, and the mic/camera toggles
+     * are reapplied — the peer sees a brief freeze, not a
+     * dropped call. Only a call that never connected at all
+     * gives up (after two minutes), so a dead first join
+     * still fails honestly instead of spinning forever.
+     */
+    private fun scheduleReconnect() {
+        val phase = _state.value.phase
+        if (phase !in listOf(CallPhase.DIALING, CallPhase.CONNECTING, CallPhase.CONNECTED)) return
+        if (reconnectStartedAt == 0L) reconnectStartedAt = System.currentTimeMillis()
+        _state.value = _state.value.copy(
+            reconnecting = true,
+            networkQuality = com.example.app.data.model.NetworkQuality.BAD,
+        )
+        reconnectJob?.cancel()
+        reconnectJob = scope.launch {
+            while (_state.value.phase in listOf(CallPhase.DIALING, CallPhase.CONNECTING, CallPhase.CONNECTED)) {
+                if (connectedAtMs == 0L && System.currentTimeMillis() - reconnectStartedAt > 120_000L) {
+                    fail("Could not connect. Check your network and try again.")
+                    return@launch
+                }
+                val backoffMs = minOf(15_000L, 1_000L shl minOf(reconnectAttempt, 4))
+                delay(backoffMs)
+                if (_state.value.phase !in listOf(CallPhase.DIALING, CallPhase.CONNECTING, CallPhase.CONNECTED)) return@launch
+                reconnectAttempt++
+                val current = session() ?: return@launch
+                val credentials = runCatching {
+                    api.liveKitToken(current.token, callId, _state.value.video)
+                }.getOrNull() ?: continue
+                connect(credentials.url, credentials.token, _state.value.video)
+                return@launch
+            }
+        }
+    }
+
+    /** Map LiveKit's link report onto the dot + video caps. */
+    private fun onConnectionQuality(quality: ConnectionQuality) {
+        val mapped = when (quality) {
+            ConnectionQuality.EXCELLENT, ConnectionQuality.GOOD -> com.example.app.data.model.NetworkQuality.GOOD
+            ConnectionQuality.POOR -> com.example.app.data.model.NetworkQuality.SLOW
+            ConnectionQuality.LOST -> com.example.app.data.model.NetworkQuality.BAD
+            ConnectionQuality.UNKNOWN -> return
+        }
+        if (!networkOffline) {
+            _state.value = _state.value.copy(networkQuality = mapped)
+        }
+        applyReceiveQuality(mapped)
+    }
+
+    private fun refreshNetworkQuality() {
+        val current = room ?: return
+        if (networkOffline) {
+            _state.value = _state.value.copy(networkQuality = com.example.app.data.model.NetworkQuality.BAD)
+            return
+        }
+        onConnectionQuality(current.localParticipant.connectionQuality)
+    }
+
+    /**
+     * Cap what the relay sends us to what our link can carry:
+     * HD on a clear link, the low layer on a slow one. Drops
+     * apply at once; upgrades wait for a few stable seconds
+     * so the picture does not flap between layers.
+     */
+    private fun applyReceiveQuality(quality: com.example.app.data.model.NetworkQuality) {
+        val target = when (quality) {
+            com.example.app.data.model.NetworkQuality.GOOD -> VideoQuality.HIGH
+            com.example.app.data.model.NetworkQuality.SLOW -> VideoQuality.LOW
+            com.example.app.data.model.NetworkQuality.BAD -> VideoQuality.LOW
+        }
+        if (target == lastReceiveQuality) return
+        val downgrade = lastReceiveQuality == VideoQuality.HIGH && target == VideoQuality.LOW
+        qualityUpgradeJob?.cancel()
+        if (downgrade || lastReceiveQuality == null) {
+            setReceiveQuality(target)
+        } else {
+            qualityUpgradeJob = scope.launch {
+                delay(4_000)
+                if (_state.value.networkQuality == com.example.app.data.model.NetworkQuality.GOOD) {
+                    setReceiveQuality(VideoQuality.HIGH)
+                }
+            }
+        }
+    }
+
+    private fun setReceiveQuality(target: VideoQuality) {
+        lastReceiveQuality = target
+        val current = room ?: return
+        runCatching {
+            current.remoteParticipants.values.forEach { participant ->
+                participant.trackPublications.values.forEach { publication ->
+                    (publication as? RemoteTrackPublication)?.let {
+                        if (it.kind == Track.Kind.VIDEO) it.setVideoQuality(target)
+                    }
+                }
             }
         }
     }
@@ -514,6 +721,9 @@ class LiveKitCallManager(
             cameraOn = local.isCameraEnabled(),
             muted = !local.isMicrophoneEnabled(),
         )
+        // A camera that subscribed after the last quality
+        // change still gets the current receive cap.
+        lastReceiveQuality?.let { setReceiveQuality(it) }
     }
 
     private fun startTimer() {
@@ -729,10 +939,15 @@ class LiveKitCallManager(
         if (s.phase == CallPhase.IDLE || s.phase == CallPhase.ENDED) return
         // Show ENDED immediately so the End button feels instant;
         // signaling and room teardown follow right after.
-        _state.value = s.copy(phase = CallPhase.ENDED, error = reason, remoteVideo = null, remoteVideos = emptyList(), remoteAudio = null, localVideo = null, localAudio = null, elapsedSeconds = 0)
+        _state.value = s.copy(phase = CallPhase.ENDED, error = reason, remoteVideo = null, remoteVideos = emptyList(), remoteAudio = null, localVideo = null, localAudio = null, elapsedSeconds = 0, reconnecting = false)
         recordCallHistory(s, notifyPeer, reason)
         elapsedJob?.cancel()
         ringJob?.cancel()
+        reconnectJob?.cancel()
+        qualityUpgradeJob?.cancel()
+        reconnectAttempt = 0
+        reconnectStartedAt = 0L
+        lastReceiveQuality = null
         stopRingback()
         stopIncomingRing()
         releaseWakeLock()
@@ -781,7 +996,9 @@ class LiveKitCallManager(
                 it.setReferenceCounted(false)
                 wakeLock = it
             }
-            if (!lock.isHeld) lock.acquire(4 * 60 * 60 * 1000L)
+            // No timeout: a call runs until a person ends it,
+            // and releaseWakeLock runs on every end path.
+            if (!lock.isHeld) lock.acquire()
         }
     }
 

@@ -38,6 +38,8 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -438,6 +440,37 @@ fun TabutRoot(app: TabutApplication, inPip: Boolean = false) {
         else -> "home"
     }
 
+    // Screen protect: while a protected chat is on screen —
+    // the chat itself, its profile, its media/files, or a
+    // call with that chat — the window is FLAG_SECURE, so
+    // Android blocks screenshots, screen recording and the
+    // recents thumbnail for it. Leaving the chat clears it.
+    val screenProtect by app.chatRepository.screenProtect.collectAsState()
+    val callChatId = when {
+        callState.phase == com.example.app.call.CallPhase.IDLE -> null
+        callState.peer.startsWith("group-") -> callState.peer
+        callState.peer.isNotBlank() -> "live-${callState.peer}"
+        else -> null
+    }
+    val secureChatId = when (routeKey) {
+        "chat" -> selectedContact?.chatId
+        "profile" -> (profileContact ?: searchProfile)?.chatId
+        "media" -> mediaChat
+        else -> null
+    } ?: callChatId
+    val screenSecure = secureChatId != null && secureChatId in screenProtect
+    val rootView = LocalView.current
+    SideEffect {
+        val window = (rootView.context as? android.app.Activity)?.window
+        if (window != null) {
+            if (screenSecure) {
+                window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+            } else {
+                window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+            }
+        }
+    }
+
     TabutTheme(mode) {
         Scaffold(
             snackbarHost = {},
@@ -638,18 +671,25 @@ fun TabutRoot(app: TabutApplication, inPip: Boolean = false) {
                                 Spacer(Modifier.width(10.dp))
                                 androidx.compose.foundation.layout.Column(Modifier.weight(1f)) {
                                     Text(callState.peerName, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.W700, maxLines = 1)
-                                    Text(
-                                        when (callState.phase) {
-                                            com.example.app.call.CallPhase.DIALING -> "Ringing..."
-                                            com.example.app.call.CallPhase.CONNECTING -> "Connecting..."
-                                            com.example.app.call.CallPhase.CONNECTED ->
-                                                if (showCallTimer) com.example.app.call.formatCallDuration(callState.elapsedSeconds) else "In call"
-                                            else -> ""
-                                        },
-                                        color = Color(0xFF9A9AA0),
-                                        fontSize = 13.sp,
-                                        maxLines = 1,
-                                    )
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        com.example.app.ui.components.NetworkQualityDot(callState.networkQuality, callState.reconnecting)
+                                        Text(
+                                            when {
+                                                callState.reconnecting -> "Reconnecting…"
+                                                else -> when (callState.phase) {
+                                                    com.example.app.call.CallPhase.DIALING -> "Ringing..."
+                                                    com.example.app.call.CallPhase.CONNECTING -> "Connecting..."
+                                                    com.example.app.call.CallPhase.CONNECTED ->
+                                                        if (showCallTimer) com.example.app.call.formatCallDuration(callState.elapsedSeconds) else "In call"
+                                                    else -> ""
+                                                }
+                                            },
+                                            color = Color(0xFF9A9AA0),
+                                            fontSize = 13.sp,
+                                            maxLines = 1,
+                                            modifier = Modifier.padding(start = 6.dp),
+                                        )
+                                    }
                                 }
                                 Box(
                                     Modifier.size(46.dp).clip(CircleShape).background(AppColors.DarkSurface)
@@ -699,17 +739,26 @@ fun TabutRoot(app: TabutApplication, inPip: Boolean = false) {
                         com.example.app.call.CallPhase.CONNECTED,
                     )
                 ) {
-                    Text(
-                        when (callState.phase) {
-                            com.example.app.call.CallPhase.DIALING -> "Ringing..."
-                            com.example.app.call.CallPhase.CONNECTING -> "Connecting..."
-                            else -> com.example.app.call.formatCallDuration(callState.elapsedSeconds)
-                        },
-                        modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 4.dp),
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.W600,
-                    )
+                    Row(
+                        Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        com.example.app.ui.components.NetworkQualityDot(callState.networkQuality, callState.reconnecting)
+                        Text(
+                            when {
+                                callState.reconnecting -> "Reconnecting…"
+                                else -> when (callState.phase) {
+                                    com.example.app.call.CallPhase.DIALING -> "Ringing..."
+                                    com.example.app.call.CallPhase.CONNECTING -> "Connecting..."
+                                    else -> com.example.app.call.formatCallDuration(callState.elapsedSeconds)
+                                }
+                            },
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.W600,
+                            modifier = Modifier.padding(start = 6.dp),
+                        )
+                    }
                 }
                 if (groupCreateOpen) {
                     session?.let { currentSession ->

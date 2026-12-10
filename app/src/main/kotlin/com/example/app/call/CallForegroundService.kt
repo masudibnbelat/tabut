@@ -126,12 +126,15 @@ class CallForegroundService : Service() {
         )
         val endPending = endPendingIntent(this)
         val incoming = state.phase == CallPhase.INCOMING
-        val status = when (state.phase) {
-            CallPhase.INCOMING -> if (state.video) "Incoming video call" else "Incoming voice call"
-            CallPhase.DIALING -> "Ringing..."
-            CallPhase.CONNECTING -> "Connecting..."
-            CallPhase.CONNECTED -> formatCallDuration(state.elapsedSeconds)
-            else -> ""
+        val status = when {
+            state.reconnecting -> "Reconnecting…"
+            else -> when (state.phase) {
+                CallPhase.INCOMING -> if (state.video) "Incoming video call" else "Incoming voice call"
+                CallPhase.DIALING -> "Ringing..."
+                CallPhase.CONNECTING -> "Connecting..."
+                CallPhase.CONNECTED -> formatCallDuration(state.elapsedSeconds)
+                else -> ""
+            }
         }
         // Only an incoming call may pop up over the screen. A call
         // the user started (or one already running) stays quiet in

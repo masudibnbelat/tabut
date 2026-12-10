@@ -61,6 +61,16 @@ object TabutColors {
     val StoryTeal = Color(0xFF00897B)
     val CallRed = AppColors.Danger
     val RecordGreen = AppColors.RecordGreen
+    // Toast colours — the real values live in AppColors;
+    // [toastBackground], [toastText] and [toastBorder] pick
+    // the light-page or dark-page set for the theme on screen.
+    val ToastBackgroundLight = AppColors.ToastBackgroundLight
+    val ToastBackgroundDark = AppColors.ToastBackgroundDark
+    val ToastTextLight = AppColors.ToastTextLight
+    val ToastTextDark = AppColors.ToastTextDark
+    val ToastBorderLight = AppColors.ToastBorderLight
+    val ToastBorderDark = AppColors.ToastBorderDark
+    val ToastAccent = AppColors.ToastAccent
 }
 
 /**
@@ -75,6 +85,33 @@ fun destructiveRed(): Color {
     val luminance = 0.299f * background.red + 0.587f * background.green + 0.114f * background.blue
     return if (luminance < 0.5f) TabutColors.DeleteRedDark else TabutColors.DeleteRedLight
 }
+
+/**
+ * Whether the page behind the UI is dark, read from the
+ * scheme background so it always matches the theme actually
+ * on screen (light, dark or AMOLED).
+ */
+@Composable
+private fun isDarkPage(): Boolean {
+    val background = MaterialTheme.colorScheme.background
+    val luminance = 0.299f * background.red + 0.587f * background.green + 0.114f * background.blue
+    return luminance < 0.5f
+}
+
+/** Toast card colour for the current theme: light card on dark pages, dark card on light pages. */
+@Composable
+fun toastBackground(): Color =
+    if (isDarkPage()) TabutColors.ToastBackgroundDark else TabutColors.ToastBackgroundLight
+
+/** Toast text colour for the current theme, paired with [toastBackground]. */
+@Composable
+fun toastText(): Color =
+    if (isDarkPage()) TabutColors.ToastTextDark else TabutColors.ToastTextLight
+
+/** Toast border colour for the current theme, so the card edge stays visible over any page. */
+@Composable
+fun toastBorder(): Color =
+    if (isDarkPage()) TabutColors.ToastBorderDark else TabutColors.ToastBorderLight
 
 private val LightScheme = lightColorScheme(
     primary = AppColors.Primary,

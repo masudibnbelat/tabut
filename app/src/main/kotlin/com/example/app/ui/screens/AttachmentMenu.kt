@@ -15,9 +15,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Brush
+import androidx.compose.material.icons.outlined.Contacts
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.EmojiEmotions
 import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -38,7 +40,7 @@ import androidx.compose.ui.unit.sp
 import com.example.app.ui.components.clickableScale
 import com.example.app.ui.theme.TabutColors
 
-enum class AttachmentChoice { PHOTO, VIDEO, DRAWING, DOCUMENT, STICKER }
+enum class AttachmentChoice { PHOTO, VIDEO, DRAWING, DOCUMENT, STICKER, CONTACTS, TEXT_REPEATER }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -64,6 +66,12 @@ fun AttachmentMenu(onDismiss: () -> Unit, onChoice: (AttachmentChoice) -> Unit) 
             Row(Modifier.fillMaxWidth()) {
                 AttachmentTile(Icons.Outlined.Description, "Document", AttachmentChoice.DOCUMENT, onChoice, Modifier.weight(1f))
                 AttachmentTile(Icons.Outlined.EmojiEmotions, "Sticker", AttachmentChoice.STICKER, onChoice, Modifier.weight(1f))
+                AttachmentTile(Icons.Outlined.Contacts, "Contacts", AttachmentChoice.CONTACTS, onChoice, Modifier.weight(1f))
+            }
+            Spacer(Modifier.padding(top = 20.dp))
+            Row(Modifier.fillMaxWidth()) {
+                AttachmentTile(Icons.Outlined.Repeat, "Text repeater", AttachmentChoice.TEXT_REPEATER, onChoice, Modifier.weight(1f))
+                Spacer(Modifier.weight(1f))
                 Spacer(Modifier.weight(1f))
             }
         }

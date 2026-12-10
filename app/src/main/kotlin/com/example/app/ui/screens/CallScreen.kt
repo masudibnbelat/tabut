@@ -465,19 +465,33 @@ fun CallScreen(state: CallState, manager: LiveKitCallManager, onMinimize: () -> 
 }
 
 /** While connected, the elapsed time is plain small text with no
- * background (and can be hidden from Settings); ringing states
- * keep the pill. */
+ * background (and can be hidden from Settings), with the
+ * network-quality dot beside it — green HD-clear, yellow slow,
+ * red very bad. While the call rejoins after a network drop
+ * the dot pulses red and the text says so; the call itself
+ * never ends over a weak link. Ringing states keep the pill. */
 @Composable
 private fun CallStatusText(state: CallState, showTimer: Boolean) {
     if (state.phase == CallPhase.CONNECTED) {
-        if (showTimer) {
-            Text(
-                com.example.app.call.formatCallDuration(state.elapsedSeconds),
-                color = Color.White.copy(alpha = 0.9f),
-                fontSize = 14.sp,
-                fontWeight = FontWeight.W600,
-                modifier = Modifier.padding(top = 10.dp),
-            )
+        Row(
+            Modifier.padding(top = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            com.example.app.ui.components.NetworkQualityDot(state.networkQuality, state.reconnecting)
+            val label = when {
+                state.reconnecting -> "Reconnecting…"
+                showTimer -> com.example.app.call.formatCallDuration(state.elapsedSeconds)
+                else -> ""
+            }
+            if (label.isNotEmpty()) {
+                Text(
+                    label,
+                    color = Color.White.copy(alpha = 0.9f),
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.W600,
+                    modifier = Modifier.padding(start = 7.dp),
+                )
+            }
         }
     } else {
         StatusPill(callSubtitle(state))
@@ -577,13 +591,16 @@ private fun routeLabel(route: AudioRoute): String = when (route) {
     AudioRoute.EARPIECE -> "Earpiece"
 }
 
-private fun callSubtitle(state: CallState): String = when (state.phase) {
+private fun callSubtitle(state: CallState): String = when {
+    state.reconnecting -> "Reconnecting…"
+    else -> when (state.phase) {
     CallPhase.DIALING -> "Ringing..."
     CallPhase.INCOMING -> "Ringing..."
     CallPhase.CONNECTING -> "Connecting..."
     CallPhase.CONNECTED -> com.example.app.call.formatCallDuration(state.elapsedSeconds)
     CallPhase.ENDED -> state.error
     CallPhase.IDLE -> ""
+    }
 }
 
 /** Group video: two cameras split the screen, more form a grid. */

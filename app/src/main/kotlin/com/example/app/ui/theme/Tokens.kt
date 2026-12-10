@@ -71,6 +71,12 @@ object AppColors {
 
     // Status
     val Success = Color(0xFF2ECC71)
+
+    // Network-quality dot in calls and shares: green = HD
+    // clear, yellow = slow link, red = very bad / no network.
+    val NetworkGood = Color(0xFF34C759)
+    val NetworkSlow = Color(0xFFFFC107)
+    val NetworkBad = Color(0xFFE5484D)
     val Danger = Color(0xFFFF3B30)
     val DangerContainerLight = Color(0xFFFFE9E8)
     val DangerContainerDark = Color(0xFF3A1D1B)
@@ -79,6 +85,21 @@ object AppColors {
     val RecordRed = Color(0xFFFF3B30)
     val RecordGreen = Color(0xFF2ECC71)
     val CallControlDark = DarkSurface
+
+    // Toast: the floating message that drops in and rests at
+    // the top third of the screen. It has its own colour
+    // variables so the toast look changes in this one place:
+    // a dark card on light pages and a light card on dark
+    // pages — always opposite to the page behind it, with a
+    // border and a small brand accent dot, so it reads
+    // instantly over any screen.
+    val ToastBackgroundLight = Color(0xFF111111)
+    val ToastBackgroundDark = Color(0xFFF2F2F4)
+    val ToastTextLight = Color.White
+    val ToastTextDark = Color(0xFF111111)
+    val ToastBorderLight = Color(0xFF3A3A3C)
+    val ToastBorderDark = Color(0xFFDEDEE2)
+    val ToastAccent = Primary
 }
 
 /**
@@ -127,6 +148,11 @@ object AppDimens {
     val SearchHeight = 56.dp
     val ComposerHeight = 54.dp
     val BottomNavHeight = 72.dp
+
+    // The toast rests with its top edge this far down the
+    // screen — the top third — instead of hugging the status
+    // bar, so it lands where the eye already is.
+    val ToastTopPercent = 33f
 
     // Text sizes
     val TextDisplay = 34.sp

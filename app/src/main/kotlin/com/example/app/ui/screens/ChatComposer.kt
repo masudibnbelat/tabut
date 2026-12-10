@@ -86,6 +86,9 @@ fun ChatComposer(
     /** Text to restore after a failed send (null = nothing to restore). */
     restoreDraft: String? = null,
     onDraftRestored: () -> Unit = {},
+    /** Text to insert at the cursor (the text repeater). */
+    insertDraft: String? = null,
+    onDraftInserted: () -> Unit = {},
     /** Fired on every keystroke so the chat can stay pinned to the bottom. */
     onInputActivity: () -> Unit = {},
     onAttach: () -> Unit,
@@ -121,9 +124,48 @@ fun ChatComposer(
             onDraftRestored()
         }
     }
+    androidx.compose.runtime.LaunchedEffect(insertDraft) {
+        if (insertDraft != null) {
+            inputState.edit {
+                val at = selection.start
+                val needsBreak = at > 0 && asCharSequence()[at - 1] != '\n'
+                val insertion = if (needsBreak) "\n$insertDraft" else insertDraft
+                replace(selection.start, selection.end, insertion)
+                selection = TextRange(at + insertion.length)
+            }
+            onDraftInserted()
+        }
+    }
+    // Markdown lists: Enter inside a list item writes the
+    // next marker (1. → 2., a. → b., i. → ii., * → *), and
+    // Enter on an empty item ends the list. The snapshot
+    // diff spots a single inserted newline; pastes and IME
+    // composition never match that shape, so they pass
+    // through untouched.
+    var lastDraftText by androidx.compose.runtime.remember(username) { androidx.compose.runtime.mutableStateOf("") }
+    var applyingListEdit by androidx.compose.runtime.remember(username) { androidx.compose.runtime.mutableStateOf(false) }
     androidx.compose.runtime.LaunchedEffect(inputState) {
         androidx.compose.runtime.snapshotFlow { inputState.text.toString() }
-            .collect { onInputActivity() }
+            .collect { newText ->
+                onInputActivity()
+                if (applyingListEdit) {
+                    applyingListEdit = false
+                    lastDraftText = newText
+                    return@collect
+                }
+                val edit = com.example.app.ui.components.ListMarkdown.continuationEdit(
+                    lastDraftText, newText, inputState.selection.start,
+                )
+                lastDraftText = newText
+                if (edit != null) {
+                    applyingListEdit = true
+                    inputState.edit {
+                        replace(edit.start, edit.end, edit.text)
+                        selection = TextRange(edit.cursor)
+                    }
+                    lastDraftText = inputState.text.toString()
+                }
+            }
     }
     // Copied image/GIF support: watch the clipboard and offer
     // a one-tap paste chip while it holds an image.

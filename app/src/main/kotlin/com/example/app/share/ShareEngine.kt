@@ -68,6 +68,16 @@ class ShareEngine(private val context: Context, private val token: String, priva
     val appViewerCount = _appViewerCount.asStateFlow()
     private val _error = MutableStateFlow<String?>(null)
     val error = _error.asStateFlow()
+    /** Link health for the quality dot: GOOD = HD-clear,
+     * SLOW = weak link (capture quality steps down), BAD =
+     * very bad or no network. */
+    private val _networkQuality = MutableStateFlow(com.example.app.data.model.NetworkQuality.GOOD)
+    val networkQuality = _networkQuality.asStateFlow()
+    /** True while the relay socket is being re-established
+     * (or, for a viewer, while the host is). The share stays
+     * LIVE and capture keeps running through it. */
+    private val _reconnecting = MutableStateFlow(false)
+    val reconnecting = _reconnecting.asStateFlow()
 
     @Volatile private var socket: WebSocket? = null
     @Volatile private var key: ByteArray? = null
@@ -88,21 +98,56 @@ class ShareEngine(private val context: Context, private val token: String, priva
     @Volatile private var windowStartedAt = 0L
     @Volatile private var pendingRemoteVideo: ByteArray? = null
     @Volatile private var remoteDecodeScheduled = false
+    // Reconnect loop: a lost relay socket is rebuilt with
+    // backoff for as long as the share is LIVE. The
+    // generation counter retires stale loops (stop() and
+    // every fresh loop bump it).
+    @Volatile private var reconnectGeneration = 0
+    @Volatile private var lastFrameAt = 0L
     private var ready = java.util.concurrent.CompletableFuture<Unit>()
     private val sendExecutor = Executors.newSingleThreadExecutor()
     private val client = OkHttpClient.Builder().pingInterval(20, TimeUnit.SECONDS).readTimeout(0, TimeUnit.SECONDS).build()
     private var startedAt = 0L
     private val ticker = Thread {
         while (!Thread.currentThread().isInterrupted) {
-            if (_state.value == State.LIVE) _elapsed.value = (System.currentTimeMillis() - startedAt) / 1000
+            if (_state.value == State.LIVE) {
+                _elapsed.value = (System.currentTimeMillis() - startedAt) / 1000
+                updateViewerQuality()
+            }
             Thread.sleep(500)
         }
     }.apply { isDaemon = true; start() }
+
+    /**
+     * Viewer-side link health from frame arrival: even a
+     * static screen re-sends a frame about once a second, so
+     * a growing gap means the link (or the host) is failing.
+     * Host quality comes from the send windows instead.
+     */
+    private fun updateViewerQuality() {
+        if (host) {
+            if (_reconnecting.value) _networkQuality.value = com.example.app.data.model.NetworkQuality.BAD
+            return
+        }
+        if (_reconnecting.value) {
+            _networkQuality.value = com.example.app.data.model.NetworkQuality.BAD
+            return
+        }
+        val age = System.currentTimeMillis() - lastFrameAt
+        _networkQuality.value = when {
+            lastFrameAt == 0L -> com.example.app.data.model.NetworkQuality.SLOW
+            age < 2_500L -> com.example.app.data.model.NetworkQuality.GOOD
+            age < 6_000L -> com.example.app.data.model.NetworkQuality.SLOW
+            else -> com.example.app.data.model.NetworkQuality.BAD
+        }
+    }
 
     suspend fun start(peer: String, displayName: String, kindName: String) {
         stop()
         qualityTier = 1; sentVideoWindow = 0; droppedVideoWindow = 0; goodWindows = 0; windowStartedAt = 0L
         stopping = false; _error.value = null; _state.value = State.STARTING
+        _reconnecting.value = false; _networkQuality.value = com.example.app.data.model.NetworkQuality.SLOW
+        lastFrameAt = 0L
         host = true
         try {
             // End-to-end: the password is generated on this phone and
@@ -128,7 +173,7 @@ class ShareEngine(private val context: Context, private val token: String, priva
             }
             RelayCaptureService.setMicEnabled(context, false)
             if (peer.isNotBlank()) onInvite(peer, JSONObject().put("kind", "share-invite").put("room_id", room).put("share_kind", kindName).put("from", username))
-            startedAt = System.currentTimeMillis(); _state.value = State.LIVE
+            startedAt = System.currentTimeMillis(); lastFrameAt = startedAt; _state.value = State.LIVE
         } catch (e: Throwable) {
             _error.value = e.message ?: "Could not start the share."
             _state.value = State.ERROR
@@ -140,6 +185,8 @@ class ShareEngine(private val context: Context, private val token: String, priva
     suspend fun join(link: String) {
         stop()
         stopping = false; _error.value = null; _state.value = State.STARTING; host = false
+        _reconnecting.value = false; _networkQuality.value = com.example.app.data.model.NetworkQuality.SLOW
+        lastFrameAt = 0L
         try {
             val uri = android.net.Uri.parse(link.trim())
             val roomId = uri.lastPathSegment ?: throw IllegalArgumentException("Paste a complete share link.")
@@ -152,7 +199,7 @@ class ShareEngine(private val context: Context, private val token: String, priva
             _viewerName.value = info.optString("host_username")
             connect(false)
             sendMediaState()
-            startedAt = System.currentTimeMillis(); _state.value = State.LIVE
+            startedAt = System.currentTimeMillis(); lastFrameAt = startedAt; _state.value = State.LIVE
         } catch (e: Throwable) {
             _error.value = e.message ?: "Could not join the share."
             _state.value = State.ERROR
@@ -161,6 +208,11 @@ class ShareEngine(private val context: Context, private val token: String, priva
     }
 
     private suspend fun connect(isHost: Boolean) {
+        openSocket(isHost)
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { ready.get(75, TimeUnit.SECONDS) }
+    }
+
+    private fun openSocket(isHost: Boolean) {
         socket?.cancel()
         ready = java.util.concurrent.CompletableFuture()
         val url = ApiConfig.WS_URL.replace("/ws", "/relay/share") + "?token=" + android.net.Uri.encode(token)
@@ -171,11 +223,85 @@ class ShareEngine(private val context: Context, private val token: String, priva
             override fun onMessage(webSocket: WebSocket, text: String) = onText(text)
             override fun onMessage(webSocket: WebSocket, bytes: ByteString) = onBinary(bytes.toByteArray())
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                ready.completeExceptionally(IllegalStateException("Could not connect to the share."))
-                if (!stopping && _state.value == State.LIVE) { _error.value = "Share connection lost."; _state.value = State.ERROR }
+                if (webSocket === socket) onSocketLost()
+            }
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                if (webSocket === socket) onSocketLost()
             }
         })
-        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { ready.get(75, TimeUnit.SECONDS) }
+    }
+
+    /**
+     * The relay socket dropped. Before the share ever went
+     * LIVE that fails the start/join honestly; once LIVE it
+     * starts the reconnect loop instead — capture keeps
+     * running, the session stays open on the server (host
+     * grace), and the share resumes by itself when the
+     * network returns, however long that takes.
+     */
+    private fun onSocketLost() {
+        if (!ready.isDone) {
+            ready.completeExceptionally(IllegalStateException("Could not connect to the share."))
+        }
+        if (stopping) return
+        if (_state.value == State.LIVE) {
+            _reconnecting.value = true
+            _networkQuality.value = com.example.app.data.model.NetworkQuality.BAD
+            startReconnectLoop()
+        }
+    }
+
+    private fun startReconnectLoop() {
+        val generation = ++reconnectGeneration
+        Thread {
+            var attempt = 0
+            while (!stopping && generation == reconnectGeneration && _state.value == State.LIVE) {
+                val backoffMs = minOf(15_000L, 1_000L shl minOf(attempt, 4))
+                try {
+                    Thread.sleep(backoffMs)
+                } catch (_: InterruptedException) {
+                    return@Thread
+                }
+                if (stopping || generation != reconnectGeneration || _state.value != State.LIVE) return@Thread
+                attempt++
+                val failure = runCatching {
+                    openSocket(host)
+                    ready.get(20, TimeUnit.SECONDS)
+                }.exceptionOrNull()
+                if (failure != null && isFatalRelayError(failure.message ?: "")) {
+                    // The session is gone (host grace ran
+                    // out, link revoked): retrying cannot
+                    // resurrect it, so the share ends here.
+                    if (generation == reconnectGeneration && !stopping) {
+                        _reconnecting.value = false
+                        _error.value = failure.message
+                        _state.value = State.ERROR
+                        releaseCapture()
+                    }
+                    return@Thread
+                }
+                val joined = failure == null
+                if (joined && generation == reconnectGeneration && !stopping) {
+                    // Back on the relay: restart quality from
+                    // the bottom tier and let the send windows
+                    // ramp it back up as the link proves out.
+                    _reconnecting.value = false
+                    qualityTier = 0
+                    RelayCaptureService.setQualityTier(0)
+                    sentVideoWindow = 0; droppedVideoWindow = 0; goodWindows = 0; windowStartedAt = 0L
+                    lastFrameAt = System.currentTimeMillis()
+                    sendMediaState()
+                    return@Thread
+                }
+            }
+        }.apply { isDaemon = true; start() }
+    }
+
+    /** Server refusals that retrying cannot fix: the session
+     * is gone, the password is wrong, or we are logged out. */
+    private fun isFatalRelayError(message: String): Boolean {
+        val text = message.lowercase()
+        return "invalid or expired" in text || "wrong share password" in text || "login required" in text
     }
 
     private fun onText(text: String) {
@@ -186,7 +312,32 @@ class ShareEngine(private val context: Context, private val token: String, priva
                 if (host) _session.value = _session.value?.copy(kind = msg.optString("kind", _session.value?.kind ?: "screen"))
                 else _viewerName.value = msg.optString("host_username")
             }
-            "error" -> { val message = msg.optString("message", "Share server error."); if (!ready.isDone) ready.completeExceptionally(IllegalStateException(message)) else { _error.value = message; _state.value = State.ERROR } }
+            "error" -> {
+                val message = msg.optString("message", "Share server error.")
+                when {
+                    !ready.isDone -> ready.completeExceptionally(IllegalStateException(message))
+                    // A refusal retrying cannot fix ends the
+                    // share; anything else (a stale host slot
+                    // being reaped, rate limits) just keeps
+                    // the reconnect loop trying.
+                    isFatalRelayError(message) -> {
+                        reconnectGeneration++
+                        _reconnecting.value = false
+                        _error.value = message
+                        _state.value = State.ERROR
+                        releaseCapture()
+                    }
+                    else -> onSocketLost()
+                }
+            }
+            "host-reconnecting" -> if (!host) {
+                _reconnecting.value = true
+                _networkQuality.value = com.example.app.data.model.NetworkQuality.BAD
+            }
+            "host-back" -> if (!host) {
+                _reconnecting.value = false
+                lastFrameAt = System.currentTimeMillis()
+            }
             "viewers" -> {
                 _viewerCount.value = msg.optInt("count")
                 _webViewerCount.value = msg.optInt("web_count")
@@ -197,7 +348,12 @@ class ShareEngine(private val context: Context, private val token: String, priva
             "peer-joined" -> if (host) _viewerName.value = msg.optString("username")
             "peer-left" -> if (host) { _viewerName.value = ""; _viewerFrame.value = null; _viewerVideoOn.value = false; _viewerMicOn.value = false }
             "peer-media" -> if (host) { _viewerVideoOn.value = msg.optBoolean("video"); _viewerMicOn.value = msg.optBoolean("mic"); if (!_viewerVideoOn.value) _viewerFrame.value = null }
-            "ended" -> if (!stopping) { _state.value = State.ENDED; releaseCapture() }
+            "ended" -> if (!stopping) {
+                reconnectGeneration++
+                _reconnecting.value = false
+                _state.value = State.ENDED
+                releaseCapture()
+            }
         }
     }
 
@@ -205,6 +361,7 @@ class ShareEngine(private val context: Context, private val token: String, priva
         if (data.isEmpty()) return
         val expectedRole: Byte = if (host) 1 else 0
         if (data[0] != expectedRole) return
+        lastFrameAt = System.currentTimeMillis()
         // Video: keep only the newest frame waiting to decode,
         // so a slow decode never builds a stale backlog.
         if (data.size > 1 && data[1].toInt() == 1) {
@@ -250,6 +407,10 @@ class ShareEngine(private val context: Context, private val token: String, priva
 
     private fun sendFrame(kind: Int, payload: ByteArray) {
         if (_state.value != State.LIVE && _state.value != State.STARTING) return
+        // While the socket is being rebuilt every frame is
+        // stale on arrival — drop it here instead of queueing
+        // a burst the viewer would have to skip through.
+        if (_reconnecting.value) return
         sendExecutor.execute {
             val secret = key ?: return@execute
             // Backpressure: if the socket still holds unsent
@@ -305,6 +466,20 @@ class ShareEngine(private val context: Context, private val token: String, priva
                     }
                 }
                 else -> goodWindows = 0
+            }
+            // The host's dot follows the same windows:
+            // HD-clear only at the top tier with a clean
+            // window, red when most frames are dying in the
+            // queue, yellow in between. A viewer's dot comes
+            // from frame arrival (the ticker) — what they
+            // actually see — while these windows still drive
+            // their own camera's capture tier.
+            if (host) {
+                _networkQuality.value = when {
+                    _reconnecting.value || dropRatio >= 0.6f -> com.example.app.data.model.NetworkQuality.BAD
+                    qualityTier == 2 && dropRatio < 0.1f -> com.example.app.data.model.NetworkQuality.GOOD
+                    else -> com.example.app.data.model.NetworkQuality.SLOW
+                }
             }
         }
         sentVideoWindow = 0
@@ -375,6 +550,8 @@ class ShareEngine(private val context: Context, private val token: String, priva
     fun stop() {
         qualityTier = 1; sentVideoWindow = 0; droppedVideoWindow = 0; goodWindows = 0; windowStartedAt = 0L
         pendingRemoteVideo = null
+        reconnectGeneration++
+        _reconnecting.value = false
         stopping = true
         if (_state.value == State.LIVE || _state.value == State.STARTING) _state.value = State.ENDED
         releaseCapture()

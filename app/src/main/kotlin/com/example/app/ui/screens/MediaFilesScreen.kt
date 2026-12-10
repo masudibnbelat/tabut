@@ -156,6 +156,15 @@ fun MediaFilesScreen(repository: ChatRepository, chatId: String?, initialTab: In
     }
 
     fun open(fileMessage: ChatMessage) {
+        // Screen protect: photos, videos and drawings from a
+        // protected chat never hand off to another app (where
+        // they could be saved) — they open inside the chat.
+        if (chatId != null && repository.isScreenProtected(chatId) &&
+            fileMessage.kind in setOf(MessageKind.IMAGE, MessageKind.VIDEO, MessageKind.DRAWING)
+        ) {
+            message = "Screen protect is on — open this inside the chat."
+            return
+        }
         scope.launch {
             // ensureMedia re-downloads when the local file
             // is missing (purged cache, earlier failure),

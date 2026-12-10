@@ -30,14 +30,17 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -91,6 +94,10 @@ import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.ui.graphics.graphicsLayer
 import android.media.MediaPlayer
+import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.outlined.Call
+import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.PersonAdd
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.BrokenImage
 import androidx.compose.material3.AlertDialog
@@ -187,6 +194,9 @@ fun ChatScreen(
     var groupInfoOpen by remember { mutableStateOf(false) }
     var photoManagerOpen by remember { mutableStateOf(false) }
     var videoManagerOpen by remember { mutableStateOf(false) }
+    var contactsManagerOpen by remember { mutableStateOf(false) }
+    var repeaterOpen by remember { mutableStateOf(false) }
+    var insertDraft by remember { mutableStateOf<String?>(null) }
     var editorUri by remember { mutableStateOf<Uri?>(null) }
     val messages by remember(owner, contact.chatId) { repository.messages(contact.chatId) }
         .collectAsState(initial = emptyList())
@@ -212,6 +222,45 @@ fun ChatScreen(
     var showTimerMenu by remember { mutableStateOf(false) }
     val disappearing by repository.disappearing.collectAsState()
     val disappearingSeconds = disappearing[contact.chatId] ?: 0
+    val screenProtect by repository.screenProtect.collectAsState()
+    val screenProtected = contact.chatId in screenProtect
+    // Pinned messages, newest pin first (the store keeps
+    // them in pin order). The bar at the top and the pin
+    // badge on each pinned bubble read from this; the live
+    // message objects are used so an edited pin shows its
+    // current text, and a pin whose message was deleted
+    // drops out on its own.
+    var pins by remember(contact.chatId) { mutableStateOf(repository.pinned(contact.chatId)) }
+    val displayPins = remember(pins, messages) {
+        pins.mapNotNull { pin -> messages.firstOrNull { it.id == pin.id } }
+            .filter { it.deletedBy == null }
+    }
+    val pinnedIds = remember(displayPins) { displayPins.map { it.id }.toSet() }
+    // Which pin the top bar shows. It starts on the newest
+    // pin; each tap jumps to the shown pin and moves the
+    // bar to the previous (older) one, wrapping back to
+    // the newest after the oldest.
+    var pinCycle by remember(contact.chatId) { mutableIntStateOf(0) }
+    LaunchedEffect(displayPins.firstOrNull()?.id) { pinCycle = 0 }
+    // The last pin the bar showed, kept so unpinning the
+    // final pin still shrinks the bar away with its
+    // content visible instead of blinking out empty.
+    var lastBarPin by remember(contact.chatId) { mutableStateOf<ChatMessage?>(null) }
+    LaunchedEffect(displayPins, pinCycle) {
+        displayPins.getOrNull(pinCycle.coerceIn(0, displayPins.lastIndex.coerceAtLeast(0)))
+            ?.let { lastBarPin = it }
+    }
+    // The bubble a pin jump landed on flashes briefly so
+    // the eye finds it; the nonce restarts the flash even
+    // when the same pin is tapped twice.
+    var highlightedId by remember { mutableStateOf<String?>(null) }
+    var highlightNonce by remember { mutableIntStateOf(0) }
+    LaunchedEffect(highlightNonce) {
+        if (highlightNonce > 0) {
+            delay(1900)
+            highlightedId = null
+        }
+    }
     val clipboard = LocalClipboardManager.current
     var uploadProgress by remember { mutableStateOf(-1) }
     var sending by remember { mutableStateOf(false) }
@@ -252,8 +301,22 @@ fun ChatScreen(
         val target = jumpTargetId
         if (target != null) {
             val index = messages.indexOfFirst { it.id == target }
-            if (index >= 0) listState.animateScrollToItem(messages.size - 1 - index)
+            // +1: the typing indicator occupies LazyColumn
+            // index 0, so every message sits one slot later.
+            if (index >= 0) listState.animateScrollToItem(messages.size - index)
         }
+    }
+
+    // Jump to one message (a pinned-message tap): glide
+    // the list to it, flash its bubble, and pause the
+    // keep-at-bottom pinning until the user scrolls back
+    // down themselves (jumpTargetId does that).
+    fun jumpToMessage(id: String) {
+        jumpTargetId = id
+        highlightedId = id
+        highlightNonce++
+        val reversedIndex = reversedMessages.indexOfFirst { it.id == id }
+        if (reversedIndex >= 0) scope.launch { listState.animateScrollToItem(reversedIndex + 1) }
     }
 
     // Keep the conversation pinned to the newest message: a new
@@ -333,13 +396,14 @@ fun ChatScreen(
     // media viewer, editor, pickers, camera, panels, selection,
     // then the reply quote — only then does back leave the chat.
     androidx.activity.compose.BackHandler(
-        enabled = viewingMedia != null || cameraOpen || drawingOpen || stickerOpen || attachOpen || groupInfoOpen || photoManagerOpen || videoManagerOpen || editorUri != null || selectedMessage != null || reply != null || forwardTarget != null,
+        enabled = viewingMedia != null || cameraOpen || drawingOpen || stickerOpen || attachOpen || groupInfoOpen || photoManagerOpen || videoManagerOpen || contactsManagerOpen || editorUri != null || selectedMessage != null || reply != null || forwardTarget != null,
     ) {
         when {
             viewingMedia != null -> viewingMedia = null
             editorUri != null -> editorUri = null
             photoManagerOpen -> photoManagerOpen = false
             videoManagerOpen -> videoManagerOpen = false
+            contactsManagerOpen -> contactsManagerOpen = false
             cameraOpen -> cameraOpen = false
             drawingOpen -> drawingOpen = false
             stickerOpen -> stickerOpen = false
@@ -674,9 +738,14 @@ fun ChatScreen(
                         },
                     ) {
                         AvatarImage(contact.username, contact.name, size = 40.dp, kind = contact.kind, online = if (contact.kind == "chat") (presence[contact.username] ?: false) else null)
-                        Column(Modifier.padding(start = 10.dp)) {
+                        // The name column takes every spare dp
+                        // between the avatar and the call buttons,
+                        // and the text sits one step smaller, so
+                        // "Last seen yesterday, 3:53 PM" fits on
+                        // one line instead of cutting off.
+                        Column(Modifier.weight(1f).padding(start = 8.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(contact.name, fontSize = 17.sp, fontWeight = FontWeight.W700, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(contact.name, fontSize = 16.sp, fontWeight = FontWeight.W700, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                                 // This chat is end-to-end encrypted:
                                 // a small lock beside the name says so.
                                 if (contact.kind == "chat" || contact.kind == "group") {
@@ -700,7 +769,7 @@ fun ChatScreen(
                                     contact.kind == "note" -> "On this phone only"
                                     else -> formatLastSeen(contact.lastTime.takeIf { it > 0 })
                                 },
-                                fontSize = 13.sp,
+                                fontSize = 12.sp,
                                 color = if (online || typing.contains(contact.username)) TabutColors.Success else MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -709,14 +778,17 @@ fun ChatScreen(
                     }
                 },
                 navigationIcon = {
-                    IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") }
+                    // A tighter back button: the arrow sits
+                    // close to the avatar instead of floating
+                    // a wide gap away from it.
+                    IconButton(onClick = onBack, modifier = Modifier.size(40.dp)) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") }
                 },
                 actions = {
                     // Calls exist for people and groups only — a
                     // note or a pending request has nobody to ring.
                     if (contact.kind == "chat" || contact.kind == "group") {
-                        IconButton(onClick = { onCall(false) }) { Icon(Icons.Outlined.Phone, "Voice call") }
-                        IconButton(onClick = { onCall(true) }) { Icon(Icons.Outlined.Videocam, "Video call") }
+                        IconButton(onClick = { onCall(false) }, modifier = Modifier.size(40.dp)) { Icon(Icons.Outlined.Phone, "Voice call") }
+                        IconButton(onClick = { onCall(true) }, modifier = Modifier.size(40.dp)) { Icon(Icons.Outlined.Videocam, "Video call") }
                     }
                 },
                 // A bar that reads as a bar: its own surface tone
@@ -757,8 +829,13 @@ fun ChatScreen(
                         // button beside every message, in the
                         // empty space next to the bubble.
                         SelectionAction(Icons.Outlined.PushPin, "Pin", destructive = false, enabled = true) {
+                            // No bottom text for this: the pin
+                            // badge springs onto the bubble and
+                            // the pinned bar slides in under
+                            // the header — that is the feedback.
                             val added = repository.togglePin(contact.chatId, selectedForBar)
-                            error = if (added) "Message pinned." else "Message unpinned."
+                            pins = repository.pinned(contact.chatId)
+                            if (added) pinCycle = 0
                             selectedMessage = null
                         }
                         SelectionAction(Icons.Outlined.Delete, "Delete", destructive = true, enabled = true) {
@@ -778,12 +855,22 @@ fun ChatScreen(
                             // GIF keeps its animation); everything
                             // else copies its text.
                             val mediaPath = selectedForBar.mediaPath
-                            if ((selectedForBar.kind == MessageKind.IMAGE || selectedForBar.kind == MessageKind.DRAWING) && mediaPath != null) {
+                            if (screenProtected && (selectedForBar.kind == MessageKind.IMAGE || selectedForBar.kind == MessageKind.DRAWING)) {
+                                // Screen protect: copying the image
+                                // out would defeat the save block.
+                                error = "Screen protect is on — copying is blocked in this chat."
+                            } else if ((selectedForBar.kind == MessageKind.IMAGE || selectedForBar.kind == MessageKind.DRAWING) && mediaPath != null) {
                                 error = if (copyMediaToClipboard(context, selectedForBar)) {
                                     if (isGifMessage(selectedForBar)) "GIF copied." else "Image copied."
                                 } else {
                                     "Could not copy this image."
                                 }
+                            } else if (selectedForBar.kind == MessageKind.CONTACT) {
+                                val (contactName, contactPhones) =
+                                    com.example.app.data.model.parseContactCard(selectedForBar.text)
+                                clipboard.setText(
+                                    AnnotatedString((listOf(contactName) + contactPhones).joinToString("\n")),
+                                )
                             } else {
                                 clipboard.setText(AnnotatedString(selectedForBar.text.ifBlank { selectedForBar.fileName ?: "" }))
                             }
@@ -802,6 +889,8 @@ fun ChatScreen(
                     sending = sending,
                     restoreDraft = restoreDraft,
                     onDraftRestored = { restoreDraft = null },
+                    insertDraft = insertDraft,
+                    onDraftInserted = { insertDraft = null },
                     onInputActivity = {
                         if (jumpTargetId == null &&
                             (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0)
@@ -835,6 +924,38 @@ fun ChatScreen(
         containerColor = if (MaterialTheme.colorScheme.background.luminance() < 0.5f) TabutColors.ChatBackgroundDark else TabutColors.ChatBackgroundLight,
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
+            // The pinned-message bar sits right under the
+            // header: it shows the newest pin, a tap glides
+            // to that message and the bar moves on to the
+            // previous pin, so repeated taps walk through
+            // every pin from newest to oldest.
+            androidx.compose.animation.AnimatedVisibility(
+                visible = displayPins.isNotEmpty(),
+                enter = expandVertically(tween(260)) + fadeIn(tween(220)),
+                exit = shrinkVertically(tween(220)) + fadeOut(tween(160)),
+            ) {
+                val currentPin = displayPins.getOrNull(
+                    pinCycle.coerceIn(0, displayPins.lastIndex.coerceAtLeast(0)),
+                ) ?: lastBarPin
+                if (currentPin != null) {
+                    PinnedMessageBar(
+                        pin = currentPin,
+                        pinIndex = pinCycle.coerceIn(0, displayPins.lastIndex.coerceAtLeast(0)),
+                        pinCount = displayPins.size,
+                        contact = contact,
+                        nicknames = groupNicknames,
+                        modifier = Modifier.then(selectionBlur),
+                        onTap = {
+                            jumpToMessage(currentPin.id)
+                            pinCycle = if (pinCycle + 1 < displayPins.size) pinCycle + 1 else 0
+                        },
+                        onUnpin = {
+                            repository.togglePin(contact.chatId, currentPin)
+                            pins = repository.pinned(contact.chatId)
+                        },
+                    )
+                }
+            }
             if (contact.kind == "outgoing") {
                 Box(
                     Modifier.then(selectionBlur).fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.7f)).padding(vertical = 7.dp),
@@ -849,6 +970,14 @@ fun ChatScreen(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text("Messages disappear after ${com.example.app.ui.components.disappearingLabel(disappearingSeconds)}", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            if (screenProtected) {
+                Box(
+                    Modifier.then(selectionBlur).fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.7f)).padding(vertical = 7.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("Screen protect is on — screenshots and saving are blocked", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         LazyColumn(
@@ -896,6 +1025,8 @@ fun ChatScreen(
                         token = session.token,
                         onReply = { reply = it },
                         selected = isSelectedItem,
+                        pinned = message.id in pinnedIds,
+                        highlighted = message.id == highlightedId,
                         onSelect = { selectedMessage = it },
                         onOpenMedia = { viewingMedia = it },
                         onOpenDocument = { doc ->
@@ -911,7 +1042,17 @@ fun ChatScreen(
                                 else com.example.app.ui.components.TabutToast.show("This file is not available on this phone yet.")
                             }
                         },
-                        onForward = { forwardTarget = it },
+                        onForward = { target ->
+                            // Screen protect: photos, videos and
+                            // drawings never forward out of a
+                            // protected chat (the repository
+                            // enforces the same rule).
+                            if (screenProtected && target.kind in setOf(MessageKind.IMAGE, MessageKind.VIDEO, MessageKind.DRAWING)) {
+                                com.example.app.ui.components.TabutToast.show("Screen protect is on — forwarding is blocked in this chat.")
+                            } else {
+                                forwardTarget = target
+                            }
+                        },
                     )
                 }
             }
@@ -926,6 +1067,8 @@ fun ChatScreen(
             AttachmentChoice.DOCUMENT -> onOpenDocuments()
             AttachmentChoice.DRAWING -> drawingOpen = true
             AttachmentChoice.STICKER -> stickerOpen = true
+            AttachmentChoice.CONTACTS -> contactsManagerOpen = true
+            AttachmentChoice.TEXT_REPEATER -> repeaterOpen = true
         }
     })
     if (stickerOpen) StickerPicker(onDismiss = { stickerOpen = false }, onPick = { pack, name ->
@@ -1117,6 +1260,7 @@ fun ChatScreen(
             mediaMessages = mediaMessages,
             initialMessageId = media.id,
             token = session.token,
+            screenProtect = screenProtected,
             titleFor = { item ->
                 if (item.mine) "You" else item.senderUsername?.takeIf { it.isNotBlank() } ?: contact.name
             },
@@ -1144,6 +1288,29 @@ fun ChatScreen(
         VideoManagerScreen(
             onBack = { videoManagerOpen = false },
             onSend = { uri -> videoManagerOpen = false; sendUri(uri) },
+        )
+    }
+    if (contactsManagerOpen) {
+        ContactsManagerScreen(
+            onBack = { contactsManagerOpen = false },
+            onPick = { picked ->
+                contactsManagerOpen = false
+                scope.launch {
+                    runCatching {
+                        repository.sendContact(contact.username, contact.chatId, picked.name, picked.phones, reply)
+                    }.onSuccess { reply = null }
+                        .onFailure { error = it.message ?: "Could not send this contact." }
+                }
+            },
+        )
+    }
+    if (repeaterOpen) {
+        TextRepeaterSheet(
+            onDismiss = { repeaterOpen = false },
+            onInsert = { repeated ->
+                repeaterOpen = false
+                insertDraft = repeated
+            },
         )
     }
     editorUri?.let { uri ->
@@ -1238,6 +1405,99 @@ private fun CallRecordPill(message: ChatMessage) {
     }
 }
 
+/**
+ * The pinned-message bar under the chat header. It wears
+ * the off-colour surface tone (surfaceContainerHigh) so
+ * it stands apart from the chat background, with a blue
+ * accent bar and pin glyph. Tapping it glides to the
+ * shown pin and the bar cycles to the previous pin with
+ * a slide; the close button unpins the shown pin.
+ */
+@Composable
+private fun PinnedMessageBar(
+    pin: ChatMessage,
+    pinIndex: Int,
+    pinCount: Int,
+    contact: Contact,
+    nicknames: Map<String, String>,
+    modifier: Modifier = Modifier,
+    onTap: () -> Unit,
+    onUnpin: () -> Unit,
+) {
+    Column(
+        modifier.fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().clickableScale(0.99f) { onTap() }
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                Modifier.width(3.dp).height(36.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(TabutColors.Blue),
+            )
+            Spacer(Modifier.width(10.dp))
+            Box(
+                Modifier.size(36.dp).clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Filled.PushPin, "Pinned", Modifier.size(19.dp), tint = TabutColors.Blue)
+            }
+            Spacer(Modifier.width(10.dp))
+            AnimatedContent(
+                targetState = pin,
+                transitionSpec = {
+                    (slideInVertically(tween(240)) { it / 2 } + fadeIn(tween(200))) togetherWith
+                        (slideOutVertically(tween(200)) { -it / 2 } + fadeOut(tween(140)))
+                },
+                label = "pinnedBarCycle",
+                modifier = Modifier.weight(1f),
+            ) { shown ->
+                Column {
+                    Text(
+                        if (pinCount > 1) "Pinned message · ${pinIndex + 1} of $pinCount" else "Pinned message",
+                        color = TabutColors.Blue,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.W700,
+                        maxLines = 1,
+                    )
+                    val senderLabel = when {
+                        shown.mine -> "You"
+                        contact.kind == "group" ->
+                            nicknames[shown.senderUsername?.lowercase()] ?: shown.senderUsername ?: contact.name
+                        else -> null
+                    }
+                    Text(
+                        (senderLabel?.let { "$it: " } ?: "") + pinPreviewText(shown),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontSize = 14.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            IconButton(onClick = onUnpin, modifier = Modifier.size(36.dp)) {
+                Icon(
+                    Icons.Rounded.Close,
+                    "Unpin",
+                    Modifier.size(19.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
+    }
+}
+
+/** One-line text for a pinned message in the top bar. */
+private fun pinPreviewText(message: ChatMessage): String = when {
+    message.kind == MessageKind.DOCUMENT -> message.fileName ?: message.preview
+    else -> message.preview.ifBlank { "Message" }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MessageBubble(
@@ -1246,6 +1506,8 @@ private fun MessageBubble(
     nicknames: Map<String, String> = emptyMap(),
     token: String,
     selected: Boolean,
+    pinned: Boolean = false,
+    highlighted: Boolean = false,
     onReply: (ChatMessage) -> Unit,
     onSelect: (ChatMessage) -> Unit,
     onOpenMedia: (ChatMessage) -> Unit,
@@ -1305,11 +1567,26 @@ private fun MessageBubble(
     // message kinds forward; system and control kinds do not.
     val canForward = message.deletedBy == null && !message.decryptFailed && !message.viewOnce &&
         message.kind in setOf(
-            MessageKind.TEXT, MessageKind.STICKER, MessageKind.IMAGE, MessageKind.VIDEO,
+            MessageKind.TEXT, MessageKind.STICKER, MessageKind.CONTACT, MessageKind.IMAGE, MessageKind.VIDEO,
             MessageKind.VOICE, MessageKind.DOCUMENT, MessageKind.DRAWING,
         )
+    // A pin jump flashes the bubble: a soft overlay fades
+    // in over the bubble colour and back out, so the eye
+    // lands on the message the bar sent it to.
+    val highlightColor by animateColorAsState(
+        targetValue = if (highlighted) {
+            if (mine) Color.White.copy(alpha = 0.32f) else TabutColors.Blue.copy(alpha = 0.20f)
+        } else {
+            Color.Transparent
+        },
+        animationSpec = tween(280),
+        label = "pinJumpHighlight",
+    )
     Row(
-        Modifier.fillMaxWidth().padding(top = 2.dp, bottom = if (message.reactions.isNotEmpty() && message.deletedBy == null) 25.dp else 2.dp),
+        Modifier.fillMaxWidth().padding(
+            top = if (pinned) 10.dp else 2.dp,
+            bottom = if (message.reactions.isNotEmpty() && message.deletedBy == null) 25.dp else 2.dp,
+        ),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start,
     ) {
@@ -1355,7 +1632,8 @@ private fun MessageBubble(
                 .widthIn(max = maxBubbleWidth)
                 .clip(shape)
                 .background(bubbleColor)
-                .then(if (selected) Modifier.border(1.dp, TabutColors.Blue, shape) else Modifier)
+                .background(highlightColor)
+                .then(if (selected || highlighted) Modifier.border(1.dp, TabutColors.Blue, shape) else Modifier)
                 .combinedClickable(onClick = { if (message.deletedBy == null) onReply(message) }, onLongClick = { onSelect(message) })
                 .padding(horizontal = 12.dp, vertical = 8.dp),
         ) {
@@ -1408,7 +1686,8 @@ private fun MessageBubble(
                     onTap = { onOpenDocument(message) },
                     onLongPress = { onSelect(message) },
                 )
-                else -> if (message.text.isNotBlank()) Text(message.text, color = textColor, fontSize = 16.sp, lineHeight = 21.sp)
+                message.kind == MessageKind.CONTACT -> ContactBubble(message, mine, textColor)
+                else -> if (message.text.isNotBlank()) MessageBodyText(message.text, textColor)
             }
             // A voice bubble carries its lock, time and ticks in
             // its own single row, so no second meta row under it.
@@ -1455,9 +1734,238 @@ private fun MessageBubble(
                 }
             }
         }
+        // Pin badge on the bubble's top corner, mirroring
+        // the reaction badge at the bottom: a pinned
+        // message always carries its pin beside it. It
+        // springs in when the pin lands and shrinks away
+        // on unpin.
+        androidx.compose.animation.AnimatedVisibility(
+            visible = pinned && message.deletedBy == null,
+            enter = scaleIn(
+                spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow),
+                initialScale = 0.5f,
+            ) + fadeIn(tween(160)),
+            exit = scaleOut(tween(140), targetScale = 0.5f) + fadeOut(tween(120)),
+            modifier = Modifier
+                .align(if (mine) Alignment.TopEnd else Alignment.TopStart)
+                .offset(x = if (mine) 4.dp else (-4).dp, y = (-9).dp),
+        ) {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                shape = CircleShape,
+                shadowElevation = 4.dp,
+                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+            ) {
+                Box(Modifier.size(22.dp), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Filled.PushPin, "Pinned", Modifier.size(13.dp), tint = TabutColors.Blue)
+                }
+            }
+        }
             }
         }
         if (!mine && canForward) ForwardButton { onForward(message) }
+    }
+}
+
+/**
+ * Text repeater: type a text and a count, and the text
+ * lands in the composer repeated that many times (one per
+ * line), ready to review and send.
+ */
+@Composable
+private fun TextRepeaterSheet(onDismiss: () -> Unit, onInsert: (String) -> Unit) {
+    var repeatText by remember { mutableStateOf("") }
+    var repeatCount by remember { mutableStateOf("10") }
+    val count = repeatCount.toIntOrNull() ?: 0
+    val totalChars = if (count > 0) repeatText.length * count + (count - 1) else 0
+    val valid = repeatText.isNotBlank() && count in 1..1000 && totalChars <= 10_000
+    com.example.app.ui.components.TabutBottomSheet(onDismiss = onDismiss) {
+        com.example.app.ui.components.SheetTitle("Text repeater")
+        Text(
+            "The repeated text goes into the message box — you send it when ready.",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontSize = 13.sp,
+        )
+        Spacer(Modifier.height(14.dp))
+        TextField(
+            value = repeatText,
+            onValueChange = { repeatText = it },
+            modifier = Modifier.fillMaxWidth(),
+            placeholder = { Text("Text to repeat") },
+            shape = RoundedCornerShape(16.dp),
+            minLines = 2,
+            maxLines = 4,
+            colors = TextFieldDefaults.colors(
+                focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                focusedIndicatorColor = Color.Transparent,
+                unfocusedIndicatorColor = Color.Transparent,
+            ),
+        )
+        Spacer(Modifier.height(12.dp))
+        TextField(
+            value = repeatCount,
+            onValueChange = { repeatCount = it.filter { ch -> ch.isDigit() }.take(4) },
+            modifier = Modifier.fillMaxWidth(),
+            placeholder = { Text("How many times") },
+            shape = RoundedCornerShape(16.dp),
+            singleLine = true,
+            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                keyboardType = androidx.compose.ui.text.input.KeyboardType.Number,
+            ),
+            colors = TextFieldDefaults.colors(
+                focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                focusedIndicatorColor = Color.Transparent,
+                unfocusedIndicatorColor = Color.Transparent,
+            ),
+        )
+        Text(
+            when {
+                repeatText.isBlank() -> "Write the text first."
+                count !in 1..1000 -> "Count must be between 1 and 1000."
+                totalChars > 10_000 -> "That is over 10,000 characters — lower the count."
+                else -> "Will insert $count lines · $totalChars characters."
+            },
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontSize = 12.sp,
+            modifier = Modifier.padding(top = 10.dp),
+        )
+        Spacer(Modifier.height(16.dp))
+        com.example.app.ui.components.PillButton(
+            text = "Insert",
+            onClick = {
+                if (valid) onInsert(List(count) { repeatText }.joinToString("\n"))
+            },
+            enabled = valid,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+/**
+ * A text message body with markdown lists: lines starting
+ * `1.` / `a.` / `i.` / `*` draw as list items with a bold
+ * marker and a hanging indent; every other line is plain
+ * text. A message with no list lines renders exactly as
+ * before.
+ */
+@Composable
+private fun MessageBodyText(text: String, textColor: Color) {
+    val lines = remember(text) { text.split("\n") }
+    val parsed = remember(text) { com.example.app.ui.components.ListMarkdown.parseForRender(lines) }
+    if (parsed.none { it != null }) {
+        Text(text, color = textColor, fontSize = 16.sp, lineHeight = 21.sp)
+        return
+    }
+    Column {
+        lines.forEachIndexed { index, line ->
+            val item = parsed[index]
+            when {
+                item != null -> Row {
+                    Text(
+                        item.marker,
+                        color = textColor,
+                        fontSize = 16.sp,
+                        lineHeight = 21.sp,
+                        fontWeight = FontWeight.W700,
+                        modifier = Modifier.widthIn(min = 28.dp).padding(end = 4.dp),
+                    )
+                    Text(
+                        item.content,
+                        color = textColor,
+                        fontSize = 16.sp,
+                        lineHeight = 21.sp,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                line.isBlank() -> Spacer(Modifier.height(7.dp))
+                else -> Text(line, color = textColor, fontSize = 16.sp, lineHeight = 21.sp)
+            }
+        }
+    }
+}
+
+/**
+ * A shared phone contact: name, numbers, and one-tap Call /
+ * Save contact. Tapping a number calls it; Save opens the
+ * phone's add-contact screen prefilled.
+ */
+@Composable
+private fun ContactBubble(message: ChatMessage, mine: Boolean, textColor: Color) {
+    val context = LocalContext.current
+    val (name, phones) = remember(message.text) {
+        com.example.app.data.model.parseContactCard(message.text)
+    }
+    Column(Modifier.widthIn(min = 210.dp, max = 280.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier.size(44.dp).clip(CircleShape)
+                    .background(if (mine) Color.White.copy(alpha = 0.18f) else MaterialTheme.colorScheme.primaryContainer),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Outlined.Person, null, Modifier.size(24.dp), tint = textColor)
+            }
+            Column(Modifier.weight(1f).padding(start = 10.dp)) {
+                Text(name, color = textColor, fontSize = 16.sp, fontWeight = FontWeight.W700, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    if (phones.size == 1) "1 number" else "${phones.size} numbers",
+                    color = textColor.copy(alpha = 0.75f),
+                    fontSize = 12.sp,
+                )
+            }
+        }
+        phones.forEach { phone ->
+            Row(
+                Modifier.fillMaxWidth().padding(top = 8.dp).clip(RoundedCornerShape(10.dp))
+                    .background(if (mine) Color.White.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surfaceContainer)
+                    .clickableScale(0.98f) {
+                        runCatching {
+                            context.startActivity(
+                                android.content.Intent(android.content.Intent.ACTION_DIAL, Uri.parse("tel:$phone")),
+                            )
+                        }
+                    }
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Outlined.Call, "Call $name", Modifier.size(17.dp), tint = textColor)
+                Text(phone, color = textColor, fontSize = 15.sp, fontWeight = FontWeight.W600, modifier = Modifier.padding(start = 8.dp))
+            }
+        }
+        if (phones.isNotEmpty()) {
+            Row(
+                Modifier.fillMaxWidth().padding(top = 10.dp).clip(RoundedCornerShape(50))
+                    .background(if (mine) Color.White.copy(alpha = 0.18f) else TabutColors.Blue)
+                    .clickableScale(0.97f) {
+                        runCatching {
+                            val intent = android.content.Intent(android.content.Intent.ACTION_INSERT).apply {
+                                type = android.provider.ContactsContract.Contacts.CONTENT_TYPE
+                                putExtra(android.provider.ContactsContract.Intents.Insert.NAME, name)
+                                putExtra(android.provider.ContactsContract.Intents.Insert.PHONE, phones.first())
+                                if (phones.size > 1) {
+                                    putExtra(android.provider.ContactsContract.Intents.Insert.SECONDARY_PHONE, phones[1])
+                                }
+                            }
+                            context.startActivity(intent)
+                        }.onFailure {
+                            com.example.app.ui.components.TabutToast.show("Could not open the contacts app.")
+                        }
+                    }
+                    .padding(vertical = 9.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Outlined.PersonAdd, null, Modifier.size(17.dp), tint = if (mine) textColor else Color.White)
+                Text(
+                    "Save contact",
+                    color = if (mine) textColor else Color.White,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.W700,
+                    modifier = Modifier.padding(start = 7.dp),
+                )
+            }
+        }
     }
 }
 
@@ -1900,6 +2408,7 @@ private fun MediaViewer(
     mediaMessages: List<ChatMessage>,
     initialMessageId: String,
     token: String,
+    screenProtect: Boolean = false,
     titleFor: (ChatMessage) -> String,
     onClose: () -> Unit,
     onForward: (ChatMessage) -> Unit,
@@ -1922,6 +2431,16 @@ private fun MediaViewer(
                 controller.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
                 controller.systemBarsBehavior =
                     androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                // The viewer is its own dialog window, so the
+                // chat's FLAG_SECURE does not reach it — set it
+                // here too while screen protect is on, or a
+                // screenshot of the full-screen photo would
+                // slip past the chat's protection.
+                if (screenProtect) {
+                    window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                } else {
+                    window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                }
             }
         }
         Surface(Modifier.fillMaxSize(), color = Color.Black) {
@@ -1989,8 +2508,13 @@ private fun MediaViewer(
                         shape = RoundedCornerShape(24.dp),
                         color = Color.White.copy(alpha = 0.14f),
                         modifier = Modifier.clickableScale(0.95f) {
+                            // Screen protect: a clipboard copy
+                            // hands the file to other apps, so
+                            // it is blocked like saving.
                             com.example.app.ui.components.TabutToast.show(
-                                if (copyMediaToClipboard(viewerContext, current)) {
+                                if (screenProtect) {
+                                    "Screen protect is on — copying is blocked in this chat."
+                                } else if (copyMediaToClipboard(viewerContext, current)) {
                                     if (isGifMessage(current)) "GIF copied" else "Copied"
                                 } else {
                                     "Could not copy this media"
@@ -2009,7 +2533,13 @@ private fun MediaViewer(
                     Surface(
                         shape = RoundedCornerShape(24.dp),
                         color = Color.White.copy(alpha = 0.14f),
-                        modifier = Modifier.clickableScale(0.95f) { onForward(current) },
+                        modifier = Modifier.clickableScale(0.95f) {
+                            if (screenProtect) {
+                                com.example.app.ui.components.TabutToast.show("Screen protect is on — forwarding is blocked in this chat.")
+                            } else {
+                                onForward(current)
+                            }
+                        },
                     ) {
                         Row(
                             Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
@@ -2023,11 +2553,15 @@ private fun MediaViewer(
                         shape = RoundedCornerShape(24.dp),
                         color = TabutColors.Blue,
                         modifier = Modifier.clickableScale(0.95f) {
-                            viewerScope.launch {
-                                val saved = withContext(Dispatchers.IO) { saveMediaToGallery(viewerContext, current) }
-                                com.example.app.ui.components.TabutToast.show(
-                                    if (saved) "Saved to gallery" else "Could not save this media",
-                                )
+                            if (screenProtect) {
+                                com.example.app.ui.components.TabutToast.show("Screen protect is on — saving is blocked in this chat.")
+                            } else {
+                                viewerScope.launch {
+                                    val saved = withContext(Dispatchers.IO) { saveMediaToGallery(viewerContext, current) }
+                                    com.example.app.ui.components.TabutToast.show(
+                                        if (saved) "Saved to gallery" else "Could not save this media",
+                                    )
+                                }
                             }
                         },
                     ) {
