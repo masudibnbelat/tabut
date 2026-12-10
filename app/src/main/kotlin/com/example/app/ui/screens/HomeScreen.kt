@@ -224,27 +224,6 @@ fun HomeScreen(
     val owner by repository.owner.collectAsState()
     val contacts by remember(owner) { repository.contacts() }.collectAsState(initial = emptyList())
     val presence by repository.presence.collectAsState()
-    val typing by repository.typingFrom.collectAsState()
-    val disappearing by repository.disappearing.collectAsState()
-
-    // Typing shows in the chat list too, not only inside
-    // the chat: the row's preview line becomes the dots.
-    fun typingLabelFor(contact: Contact): String? = when {
-        contact.kind == "chat" && contact.username in typing -> "typing…"
-        contact.kind == "group" -> {
-            val typists = contact.members.filter { it != session.username && it in typing }
-            when {
-                typists.isEmpty() -> null
-                typists.size == 1 -> {
-                    val who = typists.first()
-                    val name = contacts.firstOrNull { it.username == who }?.name?.ifBlank { who } ?: who
-                    "$name is typing…"
-                }
-                else -> "typing…"
-            }
-        }
-        else -> null
-    }
 
     LaunchedEffect(owner) {
         if (owner.isNotBlank()) repository.refreshGroups()
@@ -495,6 +474,27 @@ private fun ChatList(
     modifier: Modifier = Modifier,
 ) {
     val scope = rememberCoroutineScope()
+    val typing by repository.typingFrom.collectAsState()
+    val disappearing by repository.disappearing.collectAsState()
+
+    // Typing shows in the chat list too, not only inside
+    // the chat: the row's preview line becomes the dots.
+    fun typingLabelFor(contact: Contact): String? = when {
+        contact.kind == "chat" && contact.username in typing -> "typing…"
+        contact.kind == "group" -> {
+            val typists = contact.members.filter { it in typing }
+            when {
+                typists.isEmpty() -> null
+                typists.size == 1 -> {
+                    val who = typists.first()
+                    val name = contacts.firstOrNull { it.username == who }?.name?.ifBlank { who } ?: who
+                    "$name is typing…"
+                }
+                else -> "typing…"
+            }
+        }
+        else -> null
+    }
     // The Chats tab was tapped: smoothly scroll back to the
     // very top of the list. Already at the top does nothing.
     LaunchedEffect(scrollToTopSignal) {

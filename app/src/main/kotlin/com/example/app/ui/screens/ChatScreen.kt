@@ -12,6 +12,7 @@ import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
@@ -358,15 +359,6 @@ fun ChatScreen(
         emptyList()
     }
     val peerTyping = typingNames.isNotEmpty()
-    val typingLabel = when {
-        typingNames.isEmpty() -> null
-        contact.kind != "group" -> "typing…"
-        typingNames.size == 1 -> {
-            val who = typingNames.first()
-            "${groupNicknames[who.lowercase()] ?: who} is typing…"
-        }
-        else -> "typing…"
-    }
     val imeBottom = androidx.compose.foundation.layout.WindowInsets.ime.getBottom(
         androidx.compose.ui.platform.LocalDensity.current,
     )
@@ -388,6 +380,15 @@ fun ChatScreen(
         if (contact.kind == "group") {
             runCatching { groupNicknames = repository.groupDetails(contact.chatId.removePrefix("group-")).nicknames }
         }
+    }
+    val typingLabel = when {
+        typingNames.isEmpty() -> null
+        contact.kind != "group" -> "typing…"
+        typingNames.size == 1 -> {
+            val who = typingNames.first()
+            "${groupNicknames[who.lowercase()] ?: who} is typing…"
+        }
+        else -> "typing…"
     }
 
     // Opening the chat marks it read: badge cleared, seen
