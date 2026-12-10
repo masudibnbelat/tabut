@@ -53,6 +53,7 @@ class ChatRepository(
 
     private val _typingFrom = MutableStateFlow<Set<String>>(emptySet())
     val typingFrom: StateFlow<Set<String>> = _typingFrom.asStateFlow()
+    private val typingJobs = mutableMapOf<String, kotlinx.coroutines.Job>()
 
     private val _presence = MutableStateFlow<Map<String, Boolean>>(emptyMap())
     val presence: StateFlow<Map<String, Boolean>> = _presence.asStateFlow()
@@ -136,10 +137,15 @@ class ChatRepository(
                     }
                     is SocketEvent.Receipt -> updateMessage(event.id, event.status)
                     is SocketEvent.Typing -> {
+                        // Each fresh typing frame restarts the
+                        // expiry, so a steady typist never
+                        // flickers off between frames.
                         _typingFrom.value = _typingFrom.value + event.from
-                        scope.launch {
-                            kotlinx.coroutines.delay(3_000)
+                        typingJobs.remove(event.from)?.cancel()
+                        typingJobs[event.from] = scope.launch {
+                            kotlinx.coroutines.delay(3_500)
                             _typingFrom.value = _typingFrom.value - event.from
+                            typingJobs.remove(event.from)
                         }
                     }
                     is SocketEvent.Presence -> {
@@ -1583,8 +1589,9 @@ class ChatRepository(
      * Applies a screen-protect state with last-writer-wins:
      * an older toggle (or a re-sync of the current one) never
      * overrides a newer state, so both phones settle on the
-     * most recent switch either side made. A real change
-     * drops a system pill in the chat on both sides.
+     * most recent switch either side made. Changes are
+     * silent — screen protect just holds inside the inbox,
+     * with no timeline notice on either side.
      */
     private suspend fun applyScreenProtect(chatId: String, on: Boolean, at: Long) {
         val storedAt = settingsPrefs.getLong("chat_screen_protect_at_$chatId", 0L)
@@ -1595,20 +1602,6 @@ class ChatRepository(
             .putLong("chat_screen_protect_at_$chatId", at)
             .commit()
         _screenProtect.value = if (on) _screenProtect.value + chatId else _screenProtect.value - chatId
-        if (current != on && _owner.value.isNotBlank()) {
-            putMessage(
-                ChatMessage(
-                    chatId = chatId,
-                    text = if (on) "Screen protect turned on" else "Screen protect turned off",
-                    mine = false,
-                    timestamp = System.currentTimeMillis(),
-                    kind = MessageKind.SYSTEM,
-                    status = DeliveryStatus.READ,
-                    localOnly = true,
-                ),
-            )
-            syncContactPreview(chatId)
-        }
     }
 
     private fun disappearingLabelText(seconds: Int): String = when {

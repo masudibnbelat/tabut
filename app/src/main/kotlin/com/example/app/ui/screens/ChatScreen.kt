@@ -127,6 +127,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -206,13 +207,23 @@ fun ChatScreen(
     var editorUri by remember { mutableStateOf<Uri?>(null) }
     val messages by remember(owner, contact.chatId) { repository.messages(contact.chatId) }
         .collectAsState(initial = emptyList())
-    val reversedMessages = remember(messages) { messages.asReversed() }
+    // Screen-protect changes are silent: older builds left
+    // "Screen protect turned on/off" pills in the timeline —
+    // keep those out of the list too.
+    val visibleMessages = remember(messages) {
+        messages.filterNot {
+            it.kind == MessageKind.SYSTEM &&
+                (it.text == "Screen protect turned on" || it.text == "Screen protect turned off")
+        }
+    }
+    val reversedMessages = remember(visibleMessages) { visibleMessages.asReversed() }
     // Reply quotes resolve their sender from the original
     // message itself: the stored replyMine flag is relative
     // to whoever sent the reply, so reading it directly
     // named the wrong person on every incoming reply.
     val messagesById = remember(messages) { messages.associateBy { it.id } }
     val typing by repository.typingFrom.collectAsState()
+    var lastTypingSentAt by remember { mutableLongStateOf(0L) }
     val presence by repository.presence.collectAsState()
     var restoreDraft by remember { mutableStateOf<String?>(null) }
     var reply by remember { mutableStateOf<ChatMessage?>(null) }
@@ -308,13 +319,13 @@ fun ChatScreen(
     }
 
     var jumpTargetId by remember { mutableStateOf(initialJumpMessageId) }
-    LaunchedEffect(jumpTargetId, messages.size) {
+    LaunchedEffect(jumpTargetId, visibleMessages.size) {
         val target = jumpTargetId
         if (target != null) {
-            val index = messages.indexOfFirst { it.id == target }
+            val index = visibleMessages.indexOfFirst { it.id == target }
             // +1: the typing indicator occupies LazyColumn
             // index 0, so every message sits one slot later.
-            if (index >= 0) listState.animateScrollToItem(messages.size - index)
+            if (index >= 0) listState.animateScrollToItem(visibleMessages.size - index)
         }
     }
 
@@ -336,7 +347,26 @@ fun ChatScreen(
     // the very bottom (index 0 in this reversed list) and hold
     // it there. A pinned-message jump pauses the pinning until
     // the user scrolls back to the bottom themselves.
-    val peerTyping = typing.contains(contact.username)
+    // Who is typing in this chat: the peer in a 1:1, or any
+    // other member in a group. Drives the header line, the
+    // dots bubble, and the keep-at-bottom glide.
+    val typingNames = if (contact.kind == "group") {
+        contact.members.filter { it != session.username && it in typing }
+    } else if (typing.contains(contact.username)) {
+        listOf(contact.username)
+    } else {
+        emptyList()
+    }
+    val peerTyping = typingNames.isNotEmpty()
+    val typingLabel = when {
+        typingNames.isEmpty() -> null
+        contact.kind != "group" -> "typing…"
+        typingNames.size == 1 -> {
+            val who = typingNames.first()
+            "${groupNicknames[who.lowercase()] ?: who} is typing…"
+        }
+        else -> "typing…"
+    }
     val imeBottom = androidx.compose.foundation.layout.WindowInsets.ime.getBottom(
         androidx.compose.ui.platform.LocalDensity.current,
     )
@@ -789,7 +819,7 @@ fun ChatScreen(
                         val online = presence[contact.username] == true
                         Text(
                             when {
-                                typing.contains(contact.username) -> "typing…"
+                                typingLabel != null -> typingLabel
                                 online -> "Online"
                                 contact.kind == "group" -> {
                                     val memberCount = contact.members.size.coerceAtLeast(1)
@@ -799,7 +829,7 @@ fun ChatScreen(
                                 else -> formatLastSeen(contact.lastTime.takeIf { it > 0 })
                             },
                             fontSize = 11.5.sp,
-                            color = if (online || typing.contains(contact.username)) TabutColors.Success else MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = if (online || peerTyping) TabutColors.Success else MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -869,7 +899,16 @@ fun ChatScreen(
                         // here: forwarding lives on the small
                         // button beside every message, in the
                         // empty space next to the bubble.
-                        SelectionAction(Icons.Outlined.PushPin, "Pin", destructive = false, enabled = true) {
+                        // A pinned message offers Unpin here —
+                        // the label follows the message's real
+                        // pin state, never a fixed "Pin".
+                        val selectedPinned = selectedForBar.id in pinnedIds
+                        SelectionAction(
+                            if (selectedPinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
+                            if (selectedPinned) "Unpin" else "Pin",
+                            destructive = false,
+                            enabled = true,
+                        ) {
                             // No bottom text for this: the pin
                             // badge springs onto the bubble and
                             // the pinned bar slides in under
@@ -946,6 +985,21 @@ fun ChatScreen(
                         ) {
                             scope.launch { listState.animateScrollToItem(0) }
                         }
+                        // Tell the other side I am typing (at
+                        // most every two seconds; their side
+                        // keeps the dots up for 3.5s per frame).
+                        val now = System.currentTimeMillis()
+                        if (now - lastTypingSentAt > 2_000) {
+                            lastTypingSentAt = now
+                            scope.launch {
+                                if (contact.kind == "group") {
+                                    contact.members.filter { it != session.username }
+                                        .forEach { repository.sendTyping(it) }
+                                } else if (contact.kind == "chat") {
+                                    repository.sendTyping(contact.username)
+                                }
+                            }
+                        }
                     },
                     onAttach = { attachOpen = true },
                     onPasteImage = { uri -> handlePhotoPick(uri) },
@@ -998,10 +1052,6 @@ fun ChatScreen(
                             jumpToMessage(currentPin.id)
                             pinCycle = if (pinCycle + 1 < displayPins.size) pinCycle + 1 else 0
                         },
-                        onUnpin = {
-                            repository.togglePin(contact.chatId, currentPin)
-                            pins = repository.pinned(contact.chatId)
-                        },
                     )
                 }
             }
@@ -1045,7 +1095,22 @@ fun ChatScreen(
                 ) {
                     Row(Modifier.then(selectionBlur).padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surfaceContainerHighest) {
-                            Text("typing…", Modifier.padding(horizontal = 14.dp, vertical = 8.dp), style = MaterialTheme.typography.labelMedium)
+                            Row(
+                                Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                if (contact.kind == "group" && typingNames.size == 1) {
+                                    val who = typingNames.first()
+                                    Text(
+                                        groupNicknames[who.lowercase()] ?: who,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.W600,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                com.example.app.ui.components.TypingDots()
+                            }
                         }
                     }
                 }
@@ -1483,31 +1548,33 @@ private fun PinnedMessageBar(
     nicknames: Map<String, String>,
     modifier: Modifier = Modifier,
     onTap: () -> Unit,
-    onUnpin: () -> Unit,
 ) {
+    // Compact bar: small height, small icon, small text.
+    // No close button — unpinning lives on the message's
+    // long-press menu (Unpin), so the bar stays clean.
     Column(
         modifier.fillMaxWidth()
             .background(MaterialTheme.colorScheme.surfaceContainerHigh),
     ) {
         Row(
             Modifier.fillMaxWidth().clickableScale(0.99f) { onTap() }
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(horizontal = 10.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
-                Modifier.width(3.dp).height(36.dp)
+                Modifier.width(3.dp).height(26.dp)
                     .clip(RoundedCornerShape(2.dp))
                     .background(TabutColors.Blue),
             )
-            Spacer(Modifier.width(10.dp))
+            Spacer(Modifier.width(8.dp))
             Box(
-                Modifier.size(36.dp).clip(CircleShape)
+                Modifier.size(26.dp).clip(CircleShape)
                     .background(MaterialTheme.colorScheme.surfaceContainerHighest),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Filled.PushPin, "Pinned", Modifier.size(19.dp), tint = TabutColors.Blue)
+                Icon(Icons.Filled.PushPin, "Pinned", Modifier.size(14.dp), tint = TabutColors.Blue)
             }
-            Spacer(Modifier.width(10.dp))
+            Spacer(Modifier.width(8.dp))
             AnimatedContent(
                 targetState = pin,
                 transitionSpec = {
@@ -1521,7 +1588,7 @@ private fun PinnedMessageBar(
                     Text(
                         if (pinCount > 1) "Pinned message · ${pinIndex + 1} of $pinCount" else "Pinned message",
                         color = TabutColors.Blue,
-                        fontSize = 12.sp,
+                        fontSize = 10.5.sp,
                         fontWeight = FontWeight.W700,
                         maxLines = 1,
                     )
@@ -1534,19 +1601,11 @@ private fun PinnedMessageBar(
                     Text(
                         (senderLabel?.let { "$it: " } ?: "") + pinPreviewText(shown),
                         color = MaterialTheme.colorScheme.onSurface,
-                        fontSize = 14.sp,
+                        fontSize = 12.5.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-            }
-            IconButton(onClick = onUnpin, modifier = Modifier.size(36.dp)) {
-                Icon(
-                    Icons.Rounded.Close,
-                    "Unpin",
-                    Modifier.size(19.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
             }
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
@@ -1658,13 +1717,19 @@ private fun MessageBubble(
     // A deleted message keeps only a thin, quiet background —
     // never the full bright bubble it had while alive.
     val deleted = message.deletedBy != null
+    // A contact renders as its own surface-coloured card,
+    // so the bubble behind it stays transparent and the
+    // meta row reads on the page background.
+    val contactCard = message.kind == MessageKind.CONTACT && !deleted && !message.decryptFailed
     val bubbleColor = when {
+        contactCard -> Color.Transparent
         deleted -> MaterialTheme.colorScheme.surfaceContainerHigh
         mine -> TabutColors.Blue
         dark -> MaterialTheme.colorScheme.surfaceContainerHigh
         else -> Color.White
     }
     val textColor = when {
+        contactCard -> MaterialTheme.colorScheme.onSurfaceVariant
         deleted -> MaterialTheme.colorScheme.onSurfaceVariant
         mine -> Color.White
         else -> MaterialTheme.colorScheme.onSurface
@@ -1797,7 +1862,10 @@ private fun MessageBubble(
                     onDoubleClick = reactWithHeart,
                     onLongClick = { onSelect(message) },
                 )
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(
+                    horizontal = if (contactCard) 0.dp else 12.dp,
+                    vertical = if (contactCard) 0.dp else 8.dp,
+                ),
         ) {
             if (!mine && contact.kind == "group") {
                 Text(
@@ -2278,32 +2346,65 @@ private fun MessageBodyText(
 @Composable
 private fun ContactBubble(message: ChatMessage, mine: Boolean, textColor: Color, onDoubleTap: () -> Unit = {}, onLongPress: () -> Unit = {}) {
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val (name, phones) = remember(message.text) {
         com.example.app.data.model.parseContactCard(message.text)
     }
-    Column(Modifier.widthIn(min = 210.dp, max = 280.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                Modifier.size(44.dp).clip(CircleShape)
-                    .background(if (mine) Color.White.copy(alpha = 0.18f) else MaterialTheme.colorScheme.primaryContainer),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(Icons.Outlined.Person, null, Modifier.size(24.dp), tint = textColor)
+    // The contact renders as its own card in the surface
+    // colour variables — never on the blue bubble colour —
+    // so the name and numbers stay readable on both sides.
+    val cardText = MaterialTheme.colorScheme.onSurface
+    val cardMuted = MaterialTheme.colorScheme.onSurfaceVariant
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.widthIn(min = 230.dp, max = 290.dp),
+    ) {
+        Column(Modifier.padding(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier.size(46.dp).clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primaryContainer),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        Icons.Outlined.Person, null, Modifier.size(25.dp),
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
+                }
+                Column(Modifier.weight(1f).padding(start = 11.dp)) {
+                    Text(name, color = cardText, fontSize = 16.sp, fontWeight = FontWeight.W700, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        if (phones.size == 1) "1 number" else "${phones.size} numbers",
+                        color = cardMuted,
+                        fontSize = 12.sp,
+                    )
+                }
             }
-            Column(Modifier.weight(1f).padding(start = 10.dp)) {
-                Text(name, color = textColor, fontSize = 16.sp, fontWeight = FontWeight.W700, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(
-                    if (phones.size == 1) "1 number" else "${phones.size} numbers",
-                    color = textColor.copy(alpha = 0.75f),
-                    fontSize = 12.sp,
-                )
-            }
-        }
-        phones.forEach { phone ->
-            Row(
-                Modifier.fillMaxWidth().padding(top = 8.dp).clip(RoundedCornerShape(10.dp))
-                    .background(if (mine) Color.White.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surfaceContainer)
-                    .combinedClickable(
+            phones.forEach { phone ->
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 9.dp).clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainer)
+                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
+                        .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        phone, color = cardText, fontSize = 15.sp, fontWeight = FontWeight.W600,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    IconButton(
+                        onClick = {
+                            clipboard.setText(AnnotatedString(phone))
+                            com.example.app.ui.components.TabutToast.show("Number copied")
+                        },
+                        modifier = Modifier.size(34.dp),
+                    ) {
+                        Icon(Icons.Outlined.ContentCopy, "Copy number", Modifier.size(18.dp), tint = cardMuted)
+                    }
+                    IconButton(
                         onClick = {
                             runCatching {
                                 context.startActivity(
@@ -2311,51 +2412,51 @@ private fun ContactBubble(message: ChatMessage, mine: Boolean, textColor: Color,
                                 )
                             }
                         },
-                        onDoubleClick = onDoubleTap,
-                        onLongClick = onLongPress,
-                    )
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(Icons.Outlined.Call, "Call $name", Modifier.size(17.dp), tint = textColor)
-                Text(phone, color = textColor, fontSize = 15.sp, fontWeight = FontWeight.W600, modifier = Modifier.padding(start = 8.dp))
+                        modifier = Modifier.size(34.dp),
+                    ) {
+                        Icon(Icons.Outlined.Call, "Call $name", Modifier.size(18.dp), tint = TabutColors.Blue)
+                    }
+                }
             }
-        }
-        if (phones.isNotEmpty()) {
-            Row(
-                Modifier.fillMaxWidth().padding(top = 10.dp).clip(RoundedCornerShape(50))
-                    .background(if (mine) Color.White.copy(alpha = 0.18f) else TabutColors.Blue)
-                    .combinedClickable(
-                        onClick = {
-                            runCatching {
-                                val intent = android.content.Intent(android.content.Intent.ACTION_INSERT).apply {
-                                    type = android.provider.ContactsContract.Contacts.CONTENT_TYPE
-                                    putExtra(android.provider.ContactsContract.Intents.Insert.NAME, name)
-                                    putExtra(android.provider.ContactsContract.Intents.Insert.PHONE, phones.first())
-                                    if (phones.size > 1) {
-                                        putExtra(android.provider.ContactsContract.Intents.Insert.SECONDARY_PHONE, phones[1])
+            if (phones.isNotEmpty()) {
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 11.dp).clip(RoundedCornerShape(50))
+                        .background(MaterialTheme.colorScheme.secondaryContainer)
+                        .combinedClickable(
+                            onClick = {
+                                runCatching {
+                                    val intent = android.content.Intent(android.content.Intent.ACTION_INSERT).apply {
+                                        type = android.provider.ContactsContract.Contacts.CONTENT_TYPE
+                                        putExtra(android.provider.ContactsContract.Intents.Insert.NAME, name)
+                                        putExtra(android.provider.ContactsContract.Intents.Insert.PHONE, phones.first())
+                                        if (phones.size > 1) {
+                                            putExtra(android.provider.ContactsContract.Intents.Insert.SECONDARY_PHONE, phones[1])
+                                        }
                                     }
+                                    context.startActivity(intent)
+                                }.onFailure {
+                                    com.example.app.ui.components.TabutToast.show("Could not open the contacts app.")
                                 }
-                                context.startActivity(intent)
-                            }.onFailure {
-                                com.example.app.ui.components.TabutToast.show("Could not open the contacts app.")
-                            }
-                        },
-                        onDoubleClick = onDoubleTap,
-                        onLongClick = onLongPress,
+                            },
+                            onDoubleClick = onDoubleTap,
+                            onLongClick = onLongPress,
+                        )
+                        .padding(vertical = 10.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        Icons.Outlined.PersonAdd, null, Modifier.size(17.dp),
+                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
                     )
-                    .padding(vertical = 9.dp),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(Icons.Outlined.PersonAdd, null, Modifier.size(17.dp), tint = if (mine) textColor else Color.White)
-                Text(
-                    "Save contact",
-                    color = if (mine) textColor else Color.White,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.W700,
-                    modifier = Modifier.padding(start = 7.dp),
-                )
+                    Text(
+                        "Save contact",
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.W700,
+                        modifier = Modifier.padding(start = 7.dp),
+                    )
+                }
             }
         }
     }

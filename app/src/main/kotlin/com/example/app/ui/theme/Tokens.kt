@@ -161,7 +161,7 @@ object AppDimens {
     // The toast rests with its top edge this far down the
     // screen — the top third — instead of hugging the status
     // bar, so it lands where the eye already is.
-    val ToastTopPercent = 33f
+    val ToastTopPercent = 13f
 
     // Text sizes
     val TextDisplay = 34.sp

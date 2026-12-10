@@ -672,6 +672,7 @@ fun GroupInfoScreen(
             onBack = { editorUri = null },
             onSend = { bytes, _ -> editorUri = null; uploadEditedPhoto(bytes) },
             confirmLabel = "Set group photo",
+            squareCrop = true,
         )
     }
     if (showInvite) {

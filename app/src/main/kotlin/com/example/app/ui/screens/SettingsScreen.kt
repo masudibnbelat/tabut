@@ -530,6 +530,7 @@ fun SettingsScreen(
                     uploadEditedPhoto(bytes)
                 },
                 confirmLabel = "Set profile photo",
+                squareCrop = true,
             )
         }
     }

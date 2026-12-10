@@ -322,7 +322,7 @@ private val MarkupColors = listOf(
 )
 
 @Composable
-fun PhotoEditorScreen(uri: Uri, onBack: () -> Unit, onSend: (ByteArray, String) -> Unit, confirmLabel: String? = null) {
+fun PhotoEditorScreen(uri: Uri, onBack: () -> Unit, onSend: (ByteArray, String) -> Unit, confirmLabel: String? = null, squareCrop: Boolean = false) {
     val context = LocalContext.current
     var bitmap by remember(uri) { mutableStateOf<Bitmap?>(null) }
     var loadFailed by remember(uri) { mutableStateOf(false) }
@@ -359,6 +359,21 @@ fun PhotoEditorScreen(uri: Uri, onBack: () -> Unit, onSend: (ByteArray, String) 
                 Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, matrix, true)
             }
         }
+    }
+
+    // Square mode (profile/group photo): the frame starts as
+    // the largest centred square and stays square — corners
+    // only resize it, dragging inside moves it.
+    LaunchedEffect(rotated, squareCrop) {
+        val bmp = rotated ?: return@LaunchedEffect
+        if (!squareCrop) return@LaunchedEffect
+        val side = min(bmp.width, bmp.height).toFloat()
+        val fx = side / bmp.width
+        val fy = side / bmp.height
+        cropL = (1f - fx) / 2f
+        cropT = (1f - fy) / 2f
+        cropR = cropL + fx
+        cropB = cropT + fy
     }
 
     Surface(Modifier.fillMaxSize(), color = Color.Black) {
@@ -405,7 +420,7 @@ fun PhotoEditorScreen(uri: Uri, onBack: () -> Unit, onSend: (ByteArray, String) 
                                                 last = pos
                                                 val fx = pos.x / size.width
                                                 val fy = pos.y / size.height
-                                                if (mode == EditorMode.DRAW) {
+                                                if (!squareCrop && mode == EditorMode.DRAW) {
                                                     dragTarget = 5
                                                     currentStroke = MarkupStroke(listOf(Offset(fx, fy)), drawColor, 0.012f)
                                                 } else {
@@ -433,10 +448,34 @@ fun PhotoEditorScreen(uri: Uri, onBack: () -> Unit, onSend: (ByteArray, String) 
                                                     5 -> currentStroke = currentStroke?.let {
                                                         it.copy(points = it.points + Offset(pos.x / size.width, pos.y / size.height))
                                                     }
-                                                    0 -> { cropL = (cropL + dx).coerceIn(0f, cropR - 0.08f); cropT = (cropT + dy).coerceIn(0f, cropB - 0.08f) }
-                                                    1 -> { cropR = (cropR + dx).coerceIn(cropL + 0.08f, 1f); cropT = (cropT + dy).coerceIn(0f, cropB - 0.08f) }
-                                                    2 -> { cropL = (cropL + dx).coerceIn(0f, cropR - 0.08f); cropB = (cropB + dy).coerceIn(cropT + 0.08f, 1f) }
-                                                    3 -> { cropR = (cropR + dx).coerceIn(cropL + 0.08f, 1f); cropB = (cropB + dy).coerceIn(cropT + 0.08f, 1f) }
+                                                    0, 1, 2, 3 -> if (squareCrop) {
+                                                        // Resize around the opposite
+                                                        // corner, square in pixels:
+                                                        // the side follows the
+                                                        // farther of the pointer's
+                                                        // two axis distances.
+                                                        val ox = if (dragTarget == 0 || dragTarget == 2) cropR * size.width else cropL * size.width
+                                                        val oy = if (dragTarget == 0 || dragTarget == 1) cropB * size.height else cropT * size.height
+                                                        val maxSideX = if (dragTarget == 0 || dragTarget == 2) ox else size.width - ox
+                                                        val maxSideY = if (dragTarget == 0 || dragTarget == 1) oy else size.height - oy
+                                                        val side = max(
+                                                            kotlin.math.abs(pos.x - ox),
+                                                            kotlin.math.abs(pos.y - oy),
+                                                        ).coerceIn(0.12f * min(size.width, size.height), min(maxSideX, maxSideY))
+                                                        val fx = side / size.width
+                                                        val fy = side / size.height
+                                                        when (dragTarget) {
+                                                            0 -> { cropL = cropR - fx; cropT = cropB - fy }
+                                                            1 -> { cropR = cropL + fx; cropT = cropB - fy }
+                                                            2 -> { cropL = cropR - fx; cropB = cropT + fy }
+                                                            else -> { cropR = cropL + fx; cropB = cropT + fy }
+                                                        }
+                                                    } else when (dragTarget) {
+                                                        0 -> { cropL = (cropL + dx).coerceIn(0f, cropR - 0.08f); cropT = (cropT + dy).coerceIn(0f, cropB - 0.08f) }
+                                                        1 -> { cropR = (cropR + dx).coerceIn(cropL + 0.08f, 1f); cropT = (cropT + dy).coerceIn(0f, cropB - 0.08f) }
+                                                        2 -> { cropL = (cropL + dx).coerceIn(0f, cropR - 0.08f); cropB = (cropB + dy).coerceIn(cropT + 0.08f, 1f) }
+                                                        else -> { cropR = (cropR + dx).coerceIn(cropL + 0.08f, 1f); cropB = (cropB + dy).coerceIn(cropT + 0.08f, 1f) }
+                                                    }
                                                     4 -> {
                                                         val w = cropR - cropL
                                                         val h = cropB - cropT
@@ -508,7 +547,7 @@ fun PhotoEditorScreen(uri: Uri, onBack: () -> Unit, onSend: (ByteArray, String) 
                 Modifier.fillMaxWidth().background(AppColors.DarkBackground).navigationBarsPadding().padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                if (mode == EditorMode.DRAW) {
+                if (!squareCrop && mode == EditorMode.DRAW) {
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                         MarkupColors.forEach { c ->
                             Box(
@@ -527,9 +566,13 @@ fun PhotoEditorScreen(uri: Uri, onBack: () -> Unit, onSend: (ByteArray, String) 
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    EditorModeButton("Crop", Icons.Outlined.Crop, mode == EditorMode.CROP) { mode = EditorMode.CROP }
-                    EditorModeButton("Draw", Icons.Outlined.Draw, mode == EditorMode.DRAW) { mode = EditorMode.DRAW }
-                    Spacer(Modifier.weight(1f))
+                    // Square mode has no mode switch: the square
+                    // frame is always there, ready to resize.
+                    if (!squareCrop) {
+                        EditorModeButton("Crop", Icons.Outlined.Crop, mode == EditorMode.CROP) { mode = EditorMode.CROP }
+                        EditorModeButton("Draw", Icons.Outlined.Draw, mode == EditorMode.DRAW) { mode = EditorMode.DRAW }
+                        Spacer(Modifier.weight(1f))
+                    }
                     // Confirm: a labelled pill when the editor
                     // is setting something (profile photo,
                     // story), the plain send circle in chat.
@@ -538,11 +581,16 @@ fun PhotoEditorScreen(uri: Uri, onBack: () -> Unit, onSend: (ByteArray, String) 
                         if (bmp != null && !sending) {
                             sending = true
                             Thread {
-                                val bytes = renderEditedPhoto(bmp, cropL, cropT, cropR, cropB, strokes)
+                                val bytes = if (squareCrop) {
+                                    renderSquareWebp(bmp, cropL, cropT, cropR, cropB)
+                                } else {
+                                    renderEditedPhoto(bmp, cropL, cropT, cropR, cropB, strokes)
+                                }
                                 android.os.Handler(android.os.Looper.getMainLooper()).post {
                                     sending = false
-                                    if (bytes != null) onSend(bytes, "photo_${System.currentTimeMillis()}.jpg")
-                                    else TabutToast.show("Could not prepare this photo.")
+                                    if (bytes != null) {
+                                        onSend(bytes, "photo_${System.currentTimeMillis()}.${if (squareCrop) "webp" else "jpg"}")
+                                    } else TabutToast.show("Could not prepare this photo.")
                                 }
                             }.start()
                         }
@@ -551,18 +599,29 @@ fun PhotoEditorScreen(uri: Uri, onBack: () -> Unit, onSend: (ByteArray, String) 
                         Surface(
                             shape = RoundedCornerShape(AppDimens.RadiusPill),
                             color = AppColors.Primary,
-                            modifier = Modifier.clickableScale(0.95f) { confirm() },
+                            modifier = Modifier
+                                .then(if (squareCrop) Modifier.weight(1f) else Modifier)
+                                .clickableScale(0.95f) { confirm() },
                         ) {
                             Row(
                                 Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
                                 verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
                             ) {
                                 if (sending) {
                                     CircularProgressIndicator(color = Color.White, modifier = Modifier.size(20.dp), strokeWidth = 2.5.dp)
                                 } else {
                                     Icon(Icons.Rounded.Check, null, Modifier.size(19.dp), tint = Color.White)
                                 }
-                                Text("  $confirmLabel", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.W700)
+                                Text(
+                                    confirmLabel,
+                                    color = Color.White,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.W700,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(start = 8.dp),
+                                )
                             }
                         }
                     } else {
@@ -598,6 +657,33 @@ private fun EditorModeButton(label: String, icon: androidx.compose.ui.graphics.v
         }
     }
 }
+
+/**
+ * Square-crops the rotated bitmap to the frame, scales it
+ * down to at most 512×512, and returns WebP bytes — the
+ * profile/group photo format.
+ */
+private fun renderSquareWebp(
+    bmp: Bitmap,
+    cropL: Float, cropT: Float, cropR: Float, cropB: Float,
+): ByteArray? = runCatching {
+    val x = (cropL * bmp.width).toInt().coerceIn(0, bmp.width - 1)
+    val y = (cropT * bmp.height).toInt().coerceIn(0, bmp.height - 1)
+    val side = min(
+        ((cropR - cropL) * bmp.width).toInt(),
+        ((cropB - cropT) * bmp.height).toInt(),
+    ).coerceIn(1, min(bmp.width - x, bmp.height - y))
+    var out = Bitmap.createBitmap(bmp, x, y, side, side)
+    if (side > 512) {
+        out = Bitmap.createScaledBitmap(out, 512, 512, true)
+    }
+    val format = if (android.os.Build.VERSION.SDK_INT >= 30) {
+        Bitmap.CompressFormat.WEBP_LOSSY
+    } else {
+        @Suppress("DEPRECATION") Bitmap.CompressFormat.WEBP
+    }
+    ByteArrayOutputStream().also { out.compress(format, 90, it) }.toByteArray()
+}.getOrNull()
 
 /** Applies crop + markup strokes to the rotated bitmap; returns JPEG bytes. */
 private fun renderEditedPhoto(

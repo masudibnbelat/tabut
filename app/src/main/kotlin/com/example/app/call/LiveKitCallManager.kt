@@ -641,6 +641,17 @@ class LiveKitCallManager(
                 newRoom.localParticipant.events.events.collect { if (room === newRoom) refreshTracks() }
             }
         }
+        // Start the local camera before the room join
+        // finishes: a video call must show your own preview
+        // from the first moment, even while the network is
+        // still connecting (or struggling). The track is
+        // created now and published when the room connects.
+        if (video && _state.value.cameraOn) {
+            scope.launch {
+                runCatching { newRoom.localParticipant.setCameraEnabled(true) }
+                if (room === newRoom) refreshTracks()
+            }
+        }
         scope.launch {
             try {
                 newRoom.connect(url, token, ConnectOptions())
@@ -900,6 +911,32 @@ class LiveKitCallManager(
                             ?.takeIf { it.isNotBlank() }
                     } else null
                     if (callKey == null) {
+                        // The call never rang here, but it must
+                        // still land in this inbox as a missed
+                        // call — the other side sees their
+                        // cancelled/declined record, and this
+                        // side must not be left knowing nothing.
+                        val failedCallId = payload.optString("call_id")
+                        if (failedCallId.isNotBlank() && recordedCallIds.add(failedCallId)) {
+                            val failedGroup = payload.optBoolean("group", false)
+                            val failedChatId = if (failedGroup) payload.optString("group_id").ifBlank { "live-$from" } else "live-$from"
+                            val failedVideo = payload.optBoolean("isVideo", true)
+                            val failedBase = when {
+                                failedGroup && failedVideo -> "group video call"
+                                failedGroup -> "group audio call"
+                                failedVideo -> "video call"
+                                else -> "audio call"
+                            }
+                            repository.addCallRecord(
+                                chatId = failedChatId,
+                                text = "${if (failedVideo) "📹" else "📞"} Missed $failedBase",
+                                mine = false,
+                                missed = true,
+                                peerUsername = from,
+                                peerName = if (failedGroup) payload.optString("group_name").ifBlank { from } else payload.optString("from_name").ifBlank { from },
+                                isGroup = failedGroup,
+                            )
+                        }
                         signal(from, JSONObject().put("kind", "livekit-decline").put("call_id", payload.optString("call_id")).put("from", session()?.username ?: ""))
                         return@launch
                     }

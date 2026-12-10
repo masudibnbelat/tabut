@@ -224,6 +224,27 @@ fun HomeScreen(
     val owner by repository.owner.collectAsState()
     val contacts by remember(owner) { repository.contacts() }.collectAsState(initial = emptyList())
     val presence by repository.presence.collectAsState()
+    val typing by repository.typingFrom.collectAsState()
+    val disappearing by repository.disappearing.collectAsState()
+
+    // Typing shows in the chat list too, not only inside
+    // the chat: the row's preview line becomes the dots.
+    fun typingLabelFor(contact: Contact): String? = when {
+        contact.kind == "chat" && contact.username in typing -> "typing…"
+        contact.kind == "group" -> {
+            val typists = contact.members.filter { it != session.username && it in typing }
+            when {
+                typists.isEmpty() -> null
+                typists.size == 1 -> {
+                    val who = typists.first()
+                    val name = contacts.firstOrNull { it.username == who }?.name?.ifBlank { who } ?: who
+                    "$name is typing…"
+                }
+                else -> "typing…"
+            }
+        }
+        else -> null
+    }
 
     LaunchedEffect(owner) {
         if (owner.isNotBlank()) repository.refreshGroups()
@@ -327,19 +348,25 @@ fun HomeScreen(
                             modifier = Modifier.size(60.dp)
                                 .pressScale(remember { MutableInteractionSource() }, 0.9f),
                         ) {
-                            Icon(Icons.Outlined.Visibility, "Share", Modifier.size(30.dp))
-                        }
-                        // While a camera/screen share is live, a
-                        // red dot sits at the eye's centre — the
-                        // pupil — like a recording eye. No share,
-                        // no dot. Everything else about the share
-                        // stays inside the Share screen.
-                        if (shareLive) {
-                            Box(
-                                Modifier.align(Alignment.Center)
-                                    .size(11.dp).clip(CircleShape).background(TabutColors.CallRed)
-                                    .border(1.5.dp, MaterialTheme.colorScheme.background, CircleShape),
-                            )
+                            // The red dot lives inside the icon's
+                            // own box, centred on the pupil point
+                            // itself, so it always sits exactly
+                            // in the middle of the eye.
+                            Box(Modifier.size(30.dp), contentAlignment = Alignment.Center) {
+                                Icon(Icons.Outlined.Visibility, "Share", Modifier.size(30.dp))
+                                // While a camera/screen share is
+                                // live, a red dot sits on the
+                                // pupil — like a recording eye.
+                                // No share, no dot. Everything
+                                // else about the share stays
+                                // inside the Share screen.
+                                if (shareLive) {
+                                    Box(
+                                        Modifier.size(8.dp).clip(CircleShape)
+                                            .background(TabutColors.CallRed),
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -546,19 +573,39 @@ private fun ChatList(
                     )
                     val candidate = search.trim().removePrefix("@").lowercase()
                     if (candidate.length >= 4 && candidate.all { it.isLetterOrDigit() || it == '.' || it == '_' }) {
-                        BlueSectionLabel("Suggestions")
-                        Row(
-                            Modifier.fillMaxWidth().clickable { onSuggest(candidate) }.padding(horizontal = 16.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            BuiltInAvatar(builtInAvatarIndex(candidate), size = AppDimens.AvatarLg)
-                            Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
-                                Text(candidate, fontSize = 18.sp, fontWeight = FontWeight.W600)
-                                Text("@$candidate", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 15.sp)
+                        // Only suggest an account the server
+                        // confirms exists — never dress the
+                        // typed text up as a person.
+                        var found by remember(candidate) { mutableStateOf<com.example.app.data.model.Contact?>(null) }
+                        var checked by remember(candidate) { mutableStateOf(false) }
+                        LaunchedEffect(candidate) {
+                            kotlinx.coroutines.delay(600)
+                            found = runCatching { repository.searchUser(candidate) }.getOrNull()
+                            checked = true
+                        }
+                        val suggestion = found
+                        if (suggestion != null) {
+                            BlueSectionLabel("Suggestions")
+                            Row(
+                                Modifier.fillMaxWidth().clickable { onSuggest(candidate) }.padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                AvatarImage(suggestion.username, suggestion.name, size = AppDimens.AvatarLg, kind = suggestion.kind)
+                                Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
+                                    Text(suggestion.name, fontSize = 18.sp, fontWeight = FontWeight.W600)
+                                    Text("@${suggestion.username}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 15.sp)
+                                }
+                                IconButton(onClick = { onSuggest(candidate) }) {
+                                    Icon(Icons.Outlined.PersonAdd, "Add buddy", tint = TabutColors.Blue)
+                                }
                             }
-                            IconButton(onClick = { onSuggest(candidate) }) {
-                                Icon(Icons.Outlined.PersonAdd, "Add buddy", tint = TabutColors.Blue)
-                            }
+                        } else if (checked) {
+                            Text(
+                                "No account named '@$candidate'.",
+                                fontSize = 15.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                            )
                         }
                     }
                 }
@@ -597,18 +644,18 @@ private fun ChatList(
                     if (pinned.isNotEmpty()) {
                         item { BlueSectionLabel("Pinned") }
                         items(pinned, key = { "pin-${it.chatId}" }) { contact ->
-                            Box(Modifier.animateItem()) { ChatRow(contact, presence[contact.username], onOpen = { onOpen(contact) }, onMenu = { menuFor = contact }) }
+                            Box(Modifier.animateItem()) { ChatRow(contact, presence[contact.username], typingLabelFor(contact), disappearing[contact.chatId] ?: 0, onOpen = { onOpen(contact) }, onMenu = { menuFor = contact }) }
                         }
                     }
                     if (rest.isNotEmpty()) {
                         item { BlueSectionLabel("Chats") }
                         items(rest, key = { it.chatId }) { contact ->
-                            Box(Modifier.animateItem()) { ChatRow(contact, presence[contact.username], onOpen = { onOpen(contact) }, onMenu = { menuFor = contact }) }
+                            Box(Modifier.animateItem()) { ChatRow(contact, presence[contact.username], typingLabelFor(contact), disappearing[contact.chatId] ?: 0, onOpen = { onOpen(contact) }, onMenu = { menuFor = contact }) }
                         }
                     }
                 } else {
                     items(contacts, key = { it.chatId }) { contact ->
-                        Box(Modifier.animateItem()) { ChatRow(contact, presence[contact.username], onOpen = { onOpen(contact) }, onMenu = { menuFor = contact }) }
+                        Box(Modifier.animateItem()) { ChatRow(contact, presence[contact.username], typingLabelFor(contact), disappearing[contact.chatId] ?: 0, onOpen = { onOpen(contact) }, onMenu = { menuFor = contact }) }
                     }
                 }
                 item { Spacer(Modifier.height(96.dp)) }
@@ -764,7 +811,7 @@ private fun ChatMenuRow(icon: ImageVector, label: String, destructive: Boolean =
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-private fun ChatRow(contact: Contact, online: Boolean?, onOpen: () -> Unit, onMenu: () -> Unit) {
+private fun ChatRow(contact: Contact, online: Boolean?, typingLabel: String? = null, disappearingSeconds: Int = 0, onOpen: () -> Unit, onMenu: () -> Unit) {
     val rowInteraction = remember { MutableInteractionSource() }
     // Messenger-scale row: 66dp avatar, 17sp name, 15sp
     // preview, ~86dp tall. Unread chats read bolder and
@@ -798,6 +845,28 @@ private fun ChatRow(contact: Contact, online: Boolean?, onOpen: () -> Unit, onMe
                 if (contact.muted) {
                     Icon(Icons.Outlined.NotificationsOff, null, Modifier.padding(start = 4.dp).size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
+                if (disappearingSeconds > 0) {
+                    // Auto-delete is set on this chat: the
+                    // timer number sits on the row itself, so
+                    // it reads from the list — 1:1 and group
+                    // alike — without opening the chat.
+                    val timerText = com.example.app.ui.components.disappearingShortLabel(disappearingSeconds)
+                    Box(
+                        Modifier.padding(start = 8.dp).size(26.dp).clip(CircleShape)
+                            .background(TabutColors.Blue.copy(alpha = 0.16f))
+                            .border(1.dp, TabutColors.Blue.copy(alpha = 0.45f), CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            timerText,
+                            fontSize = if (timerText.length > 3) 9.sp else 11.sp,
+                            fontWeight = FontWeight.W700,
+                            color = TabutColors.Blue,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
                 if (contact.lastTime > 0L) {
                     Text(
                         formatChatTime(contact.lastTime),
@@ -809,6 +878,22 @@ private fun ChatRow(contact: Contact, online: Boolean?, onOpen: () -> Unit, onMe
                 }
             }
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
+                if (typingLabel != null) {
+                    // Someone is typing in this chat right
+                    // now — the dots take the preview's place.
+                    com.example.app.ui.components.TypingDots(dotSize = 6.dp)
+                    Spacer(Modifier.width(7.dp))
+                    Text(
+                        typingLabel,
+                        fontSize = 15.sp,
+                        lineHeight = 19.sp,
+                        color = TabutColors.Success,
+                        fontWeight = FontWeight.W600,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                } else {
                 val subtitle = cleanPreview(contact)
                 subtitleIcon(subtitle)?.let { (icon, tint) ->
                     Icon(icon, null, Modifier.size(17.dp), tint = tint)
@@ -832,6 +917,7 @@ private fun ChatRow(contact: Contact, online: Boolean?, onOpen: () -> Unit, onMe
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
+                }
                 if (unread) {
                     Badge(
                         containerColor = TabutColors.Blue,

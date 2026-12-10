@@ -6,6 +6,10 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -84,6 +88,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
@@ -621,6 +626,36 @@ private fun TimerPresetCell(
  * so a reconnect in progress reads at a glance. Colours come
  * from the Network* variables in Tokens.kt.
  */
+/**
+ * The classic three-dot typing wave: each dot rises and
+ * fades in turn, left to right, so "someone is typing"
+ * reads at a glance in the chat and in the chat list.
+ */
+@Composable
+fun TypingDots(dotSize: androidx.compose.ui.unit.Dp = 7.dp, color: Color = TabutColors.Blue) {
+    val transition = androidx.compose.animation.core.rememberInfiniteTransition(label = "typingDots")
+    Row(horizontalArrangement = Arrangement.spacedBy(3.5.dp), verticalAlignment = Alignment.CenterVertically) {
+        repeat(3) { index ->
+            val wave by transition.animateFloat(
+                initialValue = 0f,
+                targetValue = 1f,
+                animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+                    animation = tween(480),
+                    repeatMode = androidx.compose.animation.core.RepeatMode.Reverse,
+                    initialStartOffset = androidx.compose.animation.core.StartOffset(index * 160),
+                ),
+                label = "typingDot$index",
+            )
+            Box(
+                Modifier.size(dotSize)
+                    .offset(y = (-3.5f * wave).dp)
+                    .clip(CircleShape)
+                    .background(color.copy(alpha = 0.35f + 0.65f * wave)),
+            )
+        }
+    }
+}
+
 @Composable
 fun NetworkQualityDot(
     quality: com.example.app.data.model.NetworkQuality,
@@ -691,11 +726,12 @@ fun TopToastHost() {
             TabutToast.clear()
         }
     }
-    // The card rests with its top edge at the top third of
-    // the screen (AppDimens.ToastTopPercent), dropping in
-    // from above that point — not hugging the status bar.
-    // The host box itself takes no touches, so the screen
-    // underneath stays fully usable while the toast shows.
+    // The card drops in from the top and rests just under
+    // the header zone (AppDimens.ToastTopPercent), then
+    // breaks away — shrinking, fading and rising out of
+    // sight. The host box itself takes no touches, so the
+    // screen underneath stays fully usable while the
+    // toast shows.
     Box(
         Modifier.fillMaxSize().padding(
             top = screenHeightPercent(AppDimens.ToastTopPercent),
@@ -714,7 +750,12 @@ fun TopToastHost() {
                 ),
                 initialScale = 0.92f,
             ),
-            exit = slideOutVertically { -it } + fadeOut() + scaleOut(targetScale = 0.92f),
+            exit = slideOutVertically(androidx.compose.animation.core.tween(280)) { -it / 2 } +
+                fadeOut(androidx.compose.animation.core.tween(260)) +
+                scaleOut(
+                    animationSpec = androidx.compose.animation.core.tween(280),
+                    targetScale = 0.76f,
+                ),
         ) {
             Surface(
                 color = toastBackground(),
@@ -924,6 +965,38 @@ fun builtInAvatarIndex(key: String, kind: String? = null): Int = when (kind) {
 fun builtInAvatarAsset(index: Int): String =
     "file:///android_asset/avatars_png/avatar_${index.toString().padStart(2, '0')}.png"
 
+/**
+ * Note-to-self avatar: the lightbulb mark drawn as a
+ * vector (SVG-style paths on a Canvas) in the app's own
+ * black-and-white colour variables — bulb in onSurface
+ * (black on light, white on dark) over the raised surface
+ * tone, so it follows the theme like every other surface.
+ */
+@Composable
+fun NoteAvatar(modifier: Modifier = Modifier, size: Dp = 52.dp) {
+    val bulb = MaterialTheme.colorScheme.onSurface
+    val back = MaterialTheme.colorScheme.surfaceContainerHighest
+    Canvas(modifier.size(size.scaled()).clip(CircleShape).background(back)) {
+        val w = this.size.width
+        val h = this.size.height
+        val cx = w * 0.5f
+        val cy = h * 0.40f
+        val r = w * 0.235f
+        val stroke = w * 0.062f
+        // Bulb glass: a stroked circle.
+        drawCircle(bulb, radius = r, center = Offset(cx, cy), style = Stroke(width = stroke))
+        // Neck: two uprights from the glass down to the base.
+        val neckTop = cy + r * 0.82f
+        val neckBottom = h * 0.695f
+        drawRect(bulb, Offset(cx - w * 0.105f, neckTop), Size(stroke, neckBottom - neckTop))
+        drawRect(bulb, Offset(cx + w * 0.105f - stroke, neckTop), Size(stroke, neckBottom - neckTop))
+        // Screw base: two bars and the bottom contact.
+        drawRect(bulb, Offset(cx - w * 0.105f, neckBottom), Size(w * 0.21f, h * 0.052f))
+        drawRect(bulb, Offset(cx - w * 0.105f, h * 0.795f), Size(w * 0.21f, h * 0.052f))
+        drawRect(bulb, Offset(cx - w * 0.045f, h * 0.847f), Size(w * 0.09f, h * 0.045f))
+    }
+}
+
 @Composable
 fun BuiltInAvatar(index: Int, modifier: Modifier = Modifier, size: Dp = 52.dp) {
     AsyncImage(
@@ -976,6 +1049,9 @@ fun AvatarImage(
                 modifier = Modifier.size(scaledSize).clip(CircleShape),
                 contentScale = ContentScale.Crop,
             )
+        } else if (kind == "note") {
+            // Note to self wears the lightbulb mark.
+            NoteAvatar(size = size)
         } else {
             // Raw size: BuiltInAvatar applies scaled() itself.
             // Passing scaledSize here scaled the illustration
@@ -1036,6 +1112,7 @@ fun SearchPill(
                 onValueChange = onValueChange,
                 modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
                 singleLine = true,
+                cursorBrush = SolidColor(TabutColors.Blue),
                 keyboardOptions = KeyboardOptions(imeAction = if (onSearch != null) ImeAction.Search else ImeAction.Default),
                 keyboardActions = KeyboardActions(onSearch = { onSearch?.invoke() }),
                 textStyle = TextStyle(color = MaterialTheme.colorScheme.onSurface, fontSize = 17.sp),
