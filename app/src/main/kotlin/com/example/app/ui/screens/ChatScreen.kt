@@ -69,6 +69,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.filled.CheckCircle
@@ -730,6 +731,11 @@ fun ChatScreen(
         topBar = {
             Column(Modifier.then(selectionBlur)) {
             TopAppBar(
+                // A touch taller than the default bar, with
+                // bigger pieces and tighter gaps, so the whole
+                // header reads comfortably and the last-seen
+                // line still fits on one line.
+                modifier = Modifier.height(68.dp),
                 title = {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -737,15 +743,16 @@ fun ChatScreen(
                             if (contact.kind == "group") groupInfoOpen = true else onOpenProfile()
                         },
                     ) {
-                        AvatarImage(contact.username, contact.name, size = 40.dp, kind = contact.kind, online = if (contact.kind == "chat") (presence[contact.username] ?: false) else null)
+                        AvatarImage(contact.username, contact.name, size = 44.dp, kind = contact.kind, online = if (contact.kind == "chat") (presence[contact.username] ?: false) else null)
                         // The name column takes every spare dp
-                        // between the avatar and the call buttons,
-                        // and the text sits one step smaller, so
-                        // "Last seen yesterday, 3:53 PM" fits on
+                        // between the avatar and the call buttons.
+                        // The name sits a step bigger; the
+                        // last-seen line stays small (12sp) so
+                        // "Last seen yesterday, 2:44 PM" fits on
                         // one line instead of cutting off.
-                        Column(Modifier.weight(1f).padding(start = 8.dp)) {
+                        Column(Modifier.weight(1f).padding(start = 6.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(contact.name, fontSize = 16.sp, fontWeight = FontWeight.W700, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                                Text(contact.name, fontSize = 17.sp, fontWeight = FontWeight.W700, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                                 // This chat is end-to-end encrypted:
                                 // a small lock beside the name says so.
                                 if (contact.kind == "chat" || contact.kind == "group") {
@@ -781,7 +788,7 @@ fun ChatScreen(
                     // A tighter back button: the arrow sits
                     // close to the avatar instead of floating
                     // a wide gap away from it.
-                    IconButton(onClick = onBack, modifier = Modifier.size(40.dp)) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") }
+                    IconButton(onClick = onBack, modifier = Modifier.size(38.dp)) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") }
                 },
                 actions = {
                     // Auto-delete on: a small round badge with
@@ -792,7 +799,7 @@ fun ChatScreen(
                     if (disappearingSeconds > 0) {
                         val timerText = com.example.app.ui.components.disappearingShortLabel(disappearingSeconds)
                         Box(
-                            Modifier.size(30.dp).clip(CircleShape)
+                            Modifier.size(32.dp).clip(CircleShape)
                                 .background(TabutColors.Blue.copy(alpha = 0.14f))
                                 .border(1.dp, TabutColors.Blue.copy(alpha = 0.4f), CircleShape)
                                 .clickableScale(0.92f) {
@@ -803,18 +810,17 @@ fun ChatScreen(
                             Text(
                                 timerText,
                                 color = TabutColors.Blue,
-                                fontSize = if (timerText.length > 3) 10.sp else 11.sp,
+                                fontSize = if (timerText.length > 3) 11.sp else 12.sp,
                                 fontWeight = FontWeight.W700,
                                 maxLines = 1,
                             )
                         }
-                        Spacer(Modifier.width(2.dp))
                     }
                     // Calls exist for people and groups only — a
                     // note or a pending request has nobody to ring.
                     if (contact.kind == "chat" || contact.kind == "group") {
-                        IconButton(onClick = { onCall(false) }, modifier = Modifier.size(40.dp)) { Icon(Icons.Outlined.Phone, "Voice call") }
-                        IconButton(onClick = { onCall(true) }, modifier = Modifier.size(40.dp)) { Icon(Icons.Outlined.Videocam, "Video call") }
+                        IconButton(onClick = { onCall(false) }, modifier = Modifier.size(38.dp)) { Icon(Icons.Outlined.Phone, "Voice call") }
+                        IconButton(onClick = { onCall(true) }, modifier = Modifier.size(38.dp)) { Icon(Icons.Outlined.Videocam, "Video call") }
                     }
                 },
                 // A bar that reads as a bar: its own surface tone
@@ -1808,40 +1814,122 @@ private fun TextRepeaterSheet(onDismiss: () -> Unit, onInsert: (String) -> Unit)
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             fontSize = 13.sp,
         )
-        Spacer(Modifier.height(14.dp))
+        // Every field sits in its own bordered well on the
+        // plain surface tone, with a label above it, so the
+        // sheet reads at a glance: what to type, how many
+        // times, and what will land in the message box.
+        val fieldShape = RoundedCornerShape(16.dp)
+        val fieldColors = TextFieldDefaults.colors(
+            focusedContainerColor = MaterialTheme.colorScheme.surface,
+            unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+            focusedIndicatorColor = Color.Transparent,
+            unfocusedIndicatorColor = Color.Transparent,
+        )
+        Spacer(Modifier.height(16.dp))
+        Text(
+            "Text to repeat",
+            fontSize = 13.sp,
+            fontWeight = FontWeight.W700,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        Spacer(Modifier.height(6.dp))
         TextField(
             value = repeatText,
             onValueChange = { repeatText = it },
-            modifier = Modifier.fillMaxWidth(),
-            placeholder = { Text("Text to repeat") },
-            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.outlineVariant, fieldShape),
+            placeholder = { Text("Type the text…") },
+            shape = fieldShape,
             minLines = 2,
             maxLines = 4,
-            colors = TextFieldDefaults.colors(
-                focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-                focusedIndicatorColor = Color.Transparent,
-                unfocusedIndicatorColor = Color.Transparent,
-            ),
+            colors = fieldColors,
         )
-        Spacer(Modifier.height(12.dp))
-        TextField(
-            value = repeatCount,
-            onValueChange = { repeatCount = it.filter { ch -> ch.isDigit() }.take(4) },
-            modifier = Modifier.fillMaxWidth(),
-            placeholder = { Text("How many times") },
-            shape = RoundedCornerShape(16.dp),
-            singleLine = true,
-            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
-                keyboardType = androidx.compose.ui.text.input.KeyboardType.Number,
-            ),
-            colors = TextFieldDefaults.colors(
-                focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-                focusedIndicatorColor = Color.Transparent,
-                unfocusedIndicatorColor = Color.Transparent,
-            ),
+        Spacer(Modifier.height(16.dp))
+        Text(
+            "How many times",
+            fontSize = 13.sp,
+            fontWeight = FontWeight.W700,
+            color = MaterialTheme.colorScheme.onSurface,
         )
+        Spacer(Modifier.height(6.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(
+                onClick = { repeatCount = ((count - 1).coerceAtLeast(1)).toString() },
+                modifier = Modifier.size(42.dp).clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.surface)
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape),
+            ) { Icon(Icons.Rounded.Remove, "One less") }
+            Spacer(Modifier.width(10.dp))
+            TextField(
+                value = repeatCount,
+                onValueChange = { repeatCount = it.filter { ch -> ch.isDigit() }.take(4) },
+                modifier = Modifier.weight(1f).border(1.dp, MaterialTheme.colorScheme.outlineVariant, fieldShape),
+                placeholder = { Text("10") },
+                shape = fieldShape,
+                singleLine = true,
+                textStyle = androidx.compose.ui.text.TextStyle(
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.W700,
+                ),
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Number,
+                ),
+                colors = fieldColors,
+            )
+            Spacer(Modifier.width(10.dp))
+            IconButton(
+                onClick = { repeatCount = ((count + 1).coerceAtMost(1000)).toString() },
+                modifier = Modifier.size(42.dp).clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.surface)
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape),
+            ) { Icon(Icons.Rounded.Add, "One more") }
+        }
+        Spacer(Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(5, 10, 20, 50, 100).forEach { preset ->
+                com.example.app.ui.components.FilterPill(
+                    label = preset.toString(),
+                    selected = count == preset,
+                    onClick = { repeatCount = preset.toString() },
+                )
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+        Text(
+            "Preview",
+            fontSize = 13.sp,
+            fontWeight = FontWeight.W700,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        Spacer(Modifier.height(6.dp))
+        Box(
+            Modifier.fillMaxWidth().clip(fieldShape)
+                .background(MaterialTheme.colorScheme.surface)
+                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, fieldShape)
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+        ) {
+            if (repeatText.isBlank()) {
+                Text(
+                    "Your repeated text will preview here.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 13.sp,
+                )
+            } else {
+                Column {
+                    val shown = minOf(count.coerceAtLeast(1), 3)
+                    repeat(shown) {
+                        Text(repeatText, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    if (count > shown) {
+                        Text(
+                            "… and ${count - shown} more lines",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 12.sp,
+                        )
+                    }
+                }
+            }
+        }
         Text(
             when {
                 repeatText.isBlank() -> "Write the text first."
@@ -1855,7 +1943,7 @@ private fun TextRepeaterSheet(onDismiss: () -> Unit, onInsert: (String) -> Unit)
         )
         Spacer(Modifier.height(16.dp))
         com.example.app.ui.components.PillButton(
-            text = "Insert",
+            text = if (valid) "Insert $count lines" else "Insert",
             onClick = {
                 if (valid) onInsert(List(count) { repeatText }.joinToString("\n"))
             },
