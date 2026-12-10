@@ -633,7 +633,13 @@ fun SettingsScreen(
         )
     }
 
-    if (devicesOpen) LinkedDevicesSheet(onDismiss = { devicesOpen = false }, onAdd = { devicesOpen = false; onScanDeviceCode() })
+    if (devicesOpen) LinkedDevicesSheet(
+        api = api,
+        token = session.token,
+        ownDeviceId = repository.ownDeviceId(),
+        onDismiss = { devicesOpen = false; scope.launch { repository.refreshDevices() } },
+        onAdd = { devicesOpen = false; onScanDeviceCode() },
+    )
     if (recoveryOpen) RecoveryWordsSheet(wordsSet == true, api, session.token, onDismiss = { recoveryOpen = false }, onSaved = {
         recoveryOpen = false; wordsSet = true; message = "Recovery words saved."
     })

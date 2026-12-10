@@ -38,6 +38,8 @@ class TabutApplication : Application() {
         private set
     lateinit var socket: TabutSocket
         private set
+    lateinit var deviceSocket: TabutSocket
+        private set
     lateinit var e2eeService: E2eeService
         private set
     lateinit var authRepository: AuthRepository
@@ -109,9 +111,10 @@ class TabutApplication : Application() {
         appLockStore = AppLockStore(this)
         api = ApiClient()
         socket = TabutSocket()
+        deviceSocket = TabutSocket()
         authRepository = AuthRepository(sessionStore, api, socket)
         e2eeService = E2eeService(this, api, { authRepository.session.value?.token }, { authRepository.session.value?.username })
-        chatRepository = ChatRepository(this, database, api, socket, e2eeService)
+        chatRepository = ChatRepository(this, database, api, socket, deviceSocket, e2eeService)
         callManager = LiveKitCallManager(this, api, chatRepository, e2eeService) { authRepository.session.value }
         // Automatic updates: check GitHub Releases in the background
         // as soon as the app opens and download a newer version
@@ -152,7 +155,20 @@ class TabutApplication : Application() {
                         com.example.app.notify.PushRegistrar.register(this@TabutApplication, session.token)
                         chatRepository.flushOutboxNow()
                         e2eeService.ensureOwnKey()
+                        // This phone's device slot: register +
+                        // approve the phone device (inside
+                        // ensureOwnKey), then connect its
+                        // socket so per-device envelopes and
+                        // sync copies reach this phone live.
+                        // The legacy socket above keeps calls,
+                        // FCM wake-ups and old clients working.
+                        val phoneDeviceId = e2eeService.ownDeviceId()
+                        if (e2eeService.ownDeviceReady() && phoneDeviceId != null) {
+                            deviceSocket.connect(session.token, session.username, phoneDeviceId)
+                            deviceSocket.reconnectNow()
+                        }
                     } else {
+                        deviceSocket.stop()
                         stopShare()
                     }
                 }

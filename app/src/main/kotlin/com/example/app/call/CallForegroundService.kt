@@ -140,7 +140,7 @@ class CallForegroundService : Service() {
         // the user started (or one already running) stays quiet in
         // the shade: low-importance channel, no heads-up.
         val builder = NotificationCompat.Builder(this, if (incoming) INCOMING_CHANNEL_ID else ONGOING_CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_notification)
+            .setSmallIcon(R.drawable.ic_stat_tabut)
             .setContentTitle(state.peerName.ifBlank { "Tabut call" })
             .setContentText(status)
             .setCategory(NotificationCompat.CATEGORY_CALL)

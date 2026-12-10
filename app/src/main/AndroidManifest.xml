@@ -73,6 +73,16 @@
             android:exported="false"
             android:foregroundServiceType="mediaProjection|camera|microphone" />
 
+        <!-- Any system-displayed FCM fallback uses the same
+             monochrome glyph + brand colour as app-posted
+             notifications, never a white square. -->
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_icon"
+            android:resource="@drawable/ic_stat_tabut" />
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_color"
+            android:resource="@color/brand_blue" />
+
         <service
             android:name=".notify.TabutMessagingService"
             android:exported="false">

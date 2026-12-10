@@ -1093,7 +1093,7 @@ class UpdateManager(
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val notification = NotificationCompat.Builder(appContext, CHANNEL)
-            .setSmallIcon(R.drawable.ic_notification)
+            .setSmallIcon(R.drawable.ic_stat_tabut)
             .setContentTitle("Tabut update ready")
             .setContentText("Version $version is downloaded. Tap to install.")
             .setCategory(NotificationCompat.CATEGORY_STATUS)

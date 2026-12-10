@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -48,6 +49,7 @@ import androidx.compose.material.icons.rounded.PhoneInTalk
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.VideocamOff
 import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
@@ -227,10 +229,29 @@ fun CallScreen(state: CallState, manager: LiveKitCallManager, onMinimize: () -> 
                     Modifier.fillMaxSize().statusBarsPadding().padding(top = 120.dp),
                     contentAlignment = Alignment.TopCenter,
                 ) {
-                    // No fixed-size wrapper: AvatarImage scales
-                    // itself, and an unscaled 148dp box behind it
-                    // showed as a dark ring around the avatar.
-                    AvatarImage(state.peer, state.peerName, size = 148.dp)
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        // No fixed-size wrapper: AvatarImage scales
+                        // itself, and an unscaled 148dp box behind it
+                        // showed as a dark ring around the avatar.
+                        AvatarImage(state.peer, state.peerName, size = 148.dp)
+                        if (state.cameraOn) {
+                            // The camera track is still on its
+                            // way (the manager polls for it):
+                            // say so instead of leaving a black
+                            // screen that looks broken.
+                            Spacer(Modifier.height(18.dp))
+                            Surface(color = CallControlBg, shape = RoundedCornerShape(50)) {
+                                Row(
+                                    Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    CircularProgressIndicator(Modifier.size(14.dp), color = Color.White, strokeWidth = 2.dp)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Starting camera…", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.W600)
+                                }
+                            }
+                        }
+                    }
                 }
             }
             // Gesture layer over the video: tap toggles the

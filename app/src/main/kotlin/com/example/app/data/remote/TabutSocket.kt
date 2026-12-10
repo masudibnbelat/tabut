@@ -40,6 +40,10 @@ sealed interface SocketEvent {
     data class PeerOffline(val to: String) : SocketEvent
     data class PeerRinging(val to: String) : SocketEvent
     data class Warning(val message: String) : SocketEvent
+    /** The server refused this device socket (4401 unknown /
+     * 4403 unapproved or deleted device): re-register the
+     * phone device, then reconnect. */
+    data class DeviceRefused(val deviceId: String) : SocketEvent
     data object Connected : SocketEvent
     data object Disconnected : SocketEvent
 }
@@ -64,6 +68,7 @@ class TabutSocket(
     private var sendJob: Job? = null
     private var token: String? = null
     private var username: String = ""
+    private var deviceId: String? = null
     @Volatile private var stopped = true
     @Volatile private var connecting = false
     @Volatile private var reconnectDelayMs = 1_000L
@@ -73,9 +78,10 @@ class TabutSocket(
     // 6 hours per app run instead of on every reconnect.
     @Volatile private var lastRecoveryWarningAt = 0L
 
-    fun connect(newToken: String, newUsername: String) {
-        if (!stopped && this.token == newToken && webSocket != null) return
+    fun connect(newToken: String, newUsername: String, newDeviceId: String? = null) {
+        if (!stopped && this.token == newToken && this.deviceId == newDeviceId && webSocket != null) return
         stop()
+        deviceId = newDeviceId
         token = newToken
         username = newUsername
         stopped = false
@@ -87,7 +93,7 @@ class TabutSocket(
         val currentToken = token ?: return
         if (stopped || connecting || _connected.value) return
         connecting = true
-        val request = Request.Builder().url(ApiConfig.websocketUrl(currentToken)).get().build()
+        val request = Request.Builder().url(ApiConfig.websocketUrl(currentToken, deviceId)).get().build()
         webSocket = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 connecting = false
@@ -117,6 +123,16 @@ class TabutSocket(
                 if (this@TabutSocket.webSocket === webSocket) this@TabutSocket.webSocket = null
                 _connected.value = false
                 scope.launch { _events.emit(SocketEvent.Disconnected) }
+                val refusedDevice = deviceId
+                if (refusedDevice != null && (code == 4401 || code == 4403)) {
+                    // This device is unknown or unapproved on the
+                    // server (unlinked, or the server was reset).
+                    // Reconnecting would loop on the same refusal;
+                    // stop and let the app re-register the device.
+                    stopped = true
+                    scope.launch { _events.emit(SocketEvent.DeviceRefused(refusedDevice)) }
+                    return
+                }
                 scheduleReconnect()
             }
         })
@@ -167,6 +183,10 @@ class TabutSocket(
             .put("from", username)
             .put("kind", message.kind.wire)
             .put("text", message.text)
+            // The logical message id rides inside the envelope so
+            // every per-device copy of one message dedups to a
+            // single stored message on the receiving phone.
+            .put("mid", message.logicalId ?: message.id)
         message.mediaId?.let { envelope.put("media_id", it) }
         message.mediaKind?.let { envelope.put("media_kind", it) }
         message.fileName?.let { envelope.put("file_name", it) }
@@ -183,14 +203,17 @@ class TabutSocket(
         }
 
         val encoded = Base64.encodeToString(envelope.toString().toByteArray(StandardCharsets.UTF_8), Base64.NO_WRAP)
-        val frame = JSONObject()
+        val frameJson = JSONObject()
             .put("type", "send")
             .put("to", message.to)
             .put("envelope", encoded)
             .put("id", message.id)
             .put("client_msg_id", message.id)
-            .toString()
-        return outbound.trySend(frame).isSuccess
+        // Multi-device: seal this frame for one device only, or
+        // mark it as a sync copy for my own other device.
+        message.toDevice?.takeIf { it.isNotBlank() }?.let { frameJson.put("to_device", it) }
+        if (message.sync) frameJson.put("sync", true)
+        return outbound.trySend(frameJson.toString()).isSuccess
     }
 
     fun sendAck(id: String) {
@@ -203,9 +226,11 @@ class TabutSocket(
         outbound.trySend(JSONObject().put("type", kind).put("id", id).put("to", to).toString())
     }
 
-    fun sendTyping(to: String) {
+    fun sendTyping(to: String, toDevice: String? = null) {
         if (to.isBlank()) return
-        outbound.trySend(JSONObject().put("type", "typing").put("to", to).toString())
+        val frame = JSONObject().put("type", "typing").put("to", to)
+        toDevice?.takeIf { it.isNotBlank() }?.let { frame.put("to_device", it) }
+        outbound.trySend(frame.toString())
     }
 
     fun sendSignal(to: String, payload: JSONObject) {
@@ -219,7 +244,7 @@ class TabutSocket(
             "message" -> {
                 val id = data.optString("id")
                 val envelope = data.optString("envelope")
-                val message = decodeEnvelope(id, data.optString("from"), envelope)
+                val message = decodeEnvelope(id, data.optString("from"), envelope, data.optBoolean("sync", false))
                 scope.launch { _events.emit(SocketEvent.Incoming(message)) }
             }
             "sent", "queued" -> data.optString("id").takeIf { it.isNotBlank() }?.let {
@@ -260,7 +285,7 @@ class TabutSocket(
         }
     }
 
-    private fun decodeEnvelope(id: String, fromUserId: String, encoded: String): IncomingMessage {
+    private fun decodeEnvelope(id: String, fromUserId: String, encoded: String, sync: Boolean = false): IncomingMessage {
         val raw = runCatching { Base64.decode(encoded, Base64.DEFAULT) }.getOrNull()
             ?.let { String(it, StandardCharsets.UTF_8) } ?: encoded
         val data = runCatching { JSONObject(raw) }.getOrElse {
@@ -273,6 +298,7 @@ class TabutSocket(
                 mediaId = null, mediaKind = null, fileName = null, groupId = null,
                 durationSec = 0, replyTo = null, replySender = null, replyMine = false,
                 replyKind = null, replyId = null, encrypted = false, decryptFailed = false, rawText = raw,
+                sync = sync, viaDevice = deviceId != null,
             )
         }
         val wireText = data.optString("text")
@@ -311,6 +337,9 @@ class TabutSocket(
             mediaKeyWire = wireMediaKey,
             viewOnce = data.optBoolean("view_once", false),
             waveform = data.optString("waveform").map { c -> (c.digitToIntOrNull() ?: 0) / 9.0 },
+            logicalId = data.optString("mid").takeIf { it.isNotBlank() } ?: id.substringBefore('~'),
+            sync = sync,
+            viaDevice = deviceId != null,
         )
     }
 

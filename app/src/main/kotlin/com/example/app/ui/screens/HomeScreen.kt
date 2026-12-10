@@ -35,6 +35,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.background
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -854,9 +855,20 @@ private fun ChatRow(contact: Contact, online: Boolean?, typingLabel: String? = n
                     // alike — without opening the chat.
                     val timerText = com.example.app.ui.components.disappearingShortLabel(disappearingSeconds)
                     Box(
-                        Modifier.padding(start = 8.dp).size(26.dp).clip(CircleShape)
+                        Modifier.padding(start = 8.dp).size(24.dp).clip(CircleShape)
                             .background(TabutColors.Blue.copy(alpha = 0.16f))
-                            .border(1.dp, TabutColors.Blue.copy(alpha = 0.45f), CircleShape),
+                            .drawBehind {
+                                drawCircle(
+                                    color = TabutColors.Blue.copy(alpha = 0.55f),
+                                    radius = size.minDimension / 2 - 0.75.dp.toPx(),
+                                    style = androidx.compose.ui.graphics.drawscope.Stroke(
+                                        width = 1.2.dp.toPx(),
+                                        pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(
+                                            floatArrayOf(3.5.dp.toPx(), 2.5.dp.toPx()),
+                                        ),
+                                    ),
+                                )
+                            },
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(

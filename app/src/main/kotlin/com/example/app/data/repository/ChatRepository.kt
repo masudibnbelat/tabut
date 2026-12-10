@@ -37,6 +37,7 @@ class ChatRepository(
     private val database: TabutDatabase,
     private val api: ApiClient,
     private val socket: TabutSocket,
+    private val deviceSocket: TabutSocket,
     private val e2ee: E2eeService,
 ) {
     private val dao = database.chatDao()
@@ -128,51 +129,87 @@ class ChatRepository(
     fun isScreenProtected(chatId: String): Boolean = chatId in _screenProtect.value
 
     init {
-        scope.launch {
-            socket.events.collect { event ->
-              runCatching {
-                when (event) {
-                    SocketEvent.Connected -> {
-                        flushOutbox()
-                        retryPendingDeletes()
+        // Two sockets, one event stream: the legacy slot
+        // (calls, FCM wake-ups, old clients) and this phone's
+        // device slot (per-device envelopes). Both feed the
+        // same handler; acks go back on the socket a frame
+        // arrived on, because the server scopes stored-copy
+        // deletion per slot.
+        scope.launch { socket.events.collect { event -> handleSocketEvent(event) } }
+        scope.launch { deviceSocket.events.collect { event -> handleSocketEvent(event) } }
+    }
+
+    private suspend fun handleSocketEvent(event: SocketEvent) {
+        runCatching {
+            when (event) {
+                SocketEvent.Connected -> {
+                    flushOutbox()
+                    retryPendingDeletes()
+                }
+                is SocketEvent.Incoming -> receive(event.message)
+                is SocketEvent.Ack -> {
+                    sentOutboxIds.remove(event.id)
+                    dao.removeOutbox(event.id)
+                    updateMessage(event.id.substringBefore('~'), DeliveryStatus.SENT)
+                }
+                is SocketEvent.Receipt -> updateMessage(event.id.substringBefore('~'), event.status)
+                is SocketEvent.Typing -> {
+                    // Each fresh typing frame restarts the
+                    // expiry, so a steady typist never
+                    // flickers off between frames.
+                    _typingFrom.value = _typingFrom.value + event.from
+                    typingJobs.remove(event.from)?.cancel()
+                    typingJobs[event.from] = scope.launch {
+                        kotlinx.coroutines.delay(3_500)
+                        _typingFrom.value = _typingFrom.value - event.from
+                        typingJobs.remove(event.from)
                     }
-                    is SocketEvent.Incoming -> receive(event.message)
-                    is SocketEvent.Ack -> {
-                        sentOutboxIds.remove(event.id)
-                        dao.removeOutbox(event.id)
-                        updateMessage(event.id, DeliveryStatus.SENT)
-                    }
-                    is SocketEvent.Receipt -> updateMessage(event.id, event.status)
-                    is SocketEvent.Typing -> {
-                        // Each fresh typing frame restarts the
-                        // expiry, so a steady typist never
-                        // flickers off between frames.
-                        _typingFrom.value = _typingFrom.value + event.from
-                        typingJobs.remove(event.from)?.cancel()
-                        typingJobs[event.from] = scope.launch {
-                            kotlinx.coroutines.delay(3_500)
-                            _typingFrom.value = _typingFrom.value - event.from
-                            typingJobs.remove(event.from)
-                        }
-                    }
-                    is SocketEvent.Presence -> {
-                        _presence.value = _presence.value + (event.username to event.online)
-                    }
-                    is SocketEvent.Signal -> {
-                        callFlow.tryEmit(event)
-                        if (event.payload.optString("kind") == "share-invite") {
+                }
+                is SocketEvent.Presence -> {
+                    _presence.value = _presence.value + (event.username to event.online)
+                }
+                is SocketEvent.Signal -> {
+                    callFlow.tryEmit(event)
+                    if (event.payload.optString("kind") == "share-invite") {
                         val from = event.from.ifBlank { event.payload.optString("from") }
                         _warnings.tryEmit("${event.payload.optString("share_kind").replaceFirstChar { it.uppercase() }} share invite from $from. Ask them for the share link, then paste it in Share.")
+                    }
+                }
+                is SocketEvent.Warning -> _warnings.tryEmit(event.message)
+                is SocketEvent.PeerOffline -> peerOfflineFlow.tryEmit(event.to)
+                is SocketEvent.DeviceRefused -> {
+                    // The server no longer knows this phone's
+                    // device (unlinked or server reset):
+                    // re-register it, then reconnect the
+                    // device socket.
+                    scope.launch {
+                        if (e2ee.ensurePhoneDevice(force = true)) {
+                            val token = activeToken
+                            val owner = _owner.value
+                            val deviceId = e2ee.ownDeviceId()
+                            if (token != null && owner.isNotBlank() && deviceId != null) {
+                                deviceSocket.connect(token, owner, deviceId)
+                            }
                         }
                     }
-                    is SocketEvent.Warning -> _warnings.tryEmit(event.message)
-                    is SocketEvent.PeerOffline -> peerOfflineFlow.tryEmit(event.to)
-                    SocketEvent.Disconnected -> sentOutboxIds.clear()
-                    else -> Unit
                 }
-              }
+                SocketEvent.Disconnected -> sentOutboxIds.clear()
+                else -> Unit
             }
         }
+    }
+
+    /** The socket a frame's ack must return on. */
+    private fun ackSocket(message: IncomingMessage): TabutSocket =
+        if (message.viaDevice) deviceSocket else socket
+
+    fun ownDeviceId(): String? = e2ee.ownDeviceId()
+
+    /** Re-reads device lists after linking or unlinking, so
+     * the next send seals for the current set of devices. */
+    suspend fun refreshDevices() {
+        e2ee.invalidateDeviceCaches()
+        runCatching { e2ee.ownDevices(force = true) }
     }
 
     fun bindSession(session: Session?) {
@@ -182,6 +219,12 @@ class ChatRepository(
     fun pinned(chatId: String): List<ChatMessage> = localStore.pinned(chatId)
     fun togglePin(chatId: String, message: ChatMessage): Boolean = localStore.togglePin(chatId, message)
     suspend fun allMessages(): List<ChatMessage> = dao.observeContacts(_owner.value).first().flatMap { contact -> dao.observeMessages(_owner.value, contact.chatId).first().mapNotNull { MessageCodec.decodeOrNull(it.json) } }
+
+    /** True when this chat has unread messages — the FCM
+     * wake-up uses it to tell a real message push from a
+     * control-envelope push. */
+    suspend fun hasUnread(chatId: String): Boolean =
+        dao.contact(_owner.value, chatId)?.let { it.unread > 0 && !it.hidden && !it.muted } ?: false
 
     fun contacts(): Flow<List<Contact>> {
         val current = _owner.value
@@ -231,6 +274,158 @@ class ChatRepository(
         return e2ee.encryptFor(to, text, replyTo)
     }
 
+    // ---- Multi-device send frames (server 1.5.0) -------------------------
+    // One logical message becomes one frame per recipient
+    // device, each sealed for that device alone, plus a sync
+    // copy for each of my own other devices. Frame ids are
+    // "<logicalId>~<slot>" so acks and receipts map back to
+    // the stored message without extra bookkeeping; the
+    // legacy frame keeps the bare logical id, exactly as
+    // before multi-device. A peer with no registered devices
+    // (an old phone) gets the legacy frame only.
+
+    private fun frameId(logicalId: String, slot: String, salt: String): String =
+        if (salt.isEmpty()) "$logicalId~$slot" else "$logicalId~r$salt~$slot"
+
+    private suspend fun buildTextFrames(
+        to: String,
+        logicalId: String,
+        kind: MessageKind,
+        plaintext: String,
+        replyPreview: String?,
+        replySender: String?,
+        replyMine: Boolean,
+        replyKind: String?,
+        replyId: String?,
+        includeSync: Boolean,
+        syncKindWire: String = kind.wire,
+        salt: String = "",
+    ): List<OutgoingMessage>? {
+        val devices = runCatching { e2ee.peerDevices(to) }.getOrDefault(emptyList())
+        val frames = mutableListOf<OutgoingMessage>()
+        if (devices.isNotEmpty() && e2ee.ownDeviceReady()) {
+            for (device in devices) {
+                val cipher = e2ee.encryptForDeviceWithRecovery(to, device.deviceId, plaintext, replyPreview)
+                    ?: continue
+                frames += OutgoingMessage(
+                    id = frameId(logicalId, device.deviceId, salt),
+                    to = to,
+                    text = cipher.text,
+                    kind = kind,
+                    replyTo = cipher.replyTo,
+                    replySender = replySender,
+                    replyMine = replyMine,
+                    replyKind = replyKind,
+                    replyId = replyId,
+                    toDevice = device.deviceId,
+                    logicalId = logicalId,
+                )
+            }
+            // Every device failed to encrypt: send nothing
+            // rather than letting plaintext replace E2EE.
+            if (frames.isEmpty()) return null
+        } else {
+            val cipher = encryptTextWithRetry(to, plaintext, replyPreview) ?: return null
+            frames += OutgoingMessage(
+                id = if (salt.isEmpty()) logicalId else frameId(logicalId, "l", salt),
+                to = to,
+                text = cipher.text,
+                kind = kind,
+                replyTo = cipher.replyTo,
+                replySender = replySender,
+                replyMine = replyMine,
+                replyKind = replyKind,
+                replyId = replyId,
+                logicalId = logicalId,
+            )
+        }
+        if (includeSync) {
+            frames += buildSyncFrames(to, logicalId, syncKindWire, plaintext, null, null, null, salt)
+        }
+        return frames
+    }
+
+    private suspend fun buildMediaFrames(
+        to: String,
+        logicalId: String,
+        kind: MessageKind,
+        mediaId: String,
+        material: String,
+        salt: String = "",
+    ): List<OutgoingMessage>? {
+        val devices = runCatching { e2ee.peerDevices(to) }.getOrDefault(emptyList())
+        val frames = mutableListOf<OutgoingMessage>()
+        if (devices.isNotEmpty() && e2ee.ownDeviceReady()) {
+            for (device in devices) {
+                val wrapped = e2ee.encryptForDeviceWithRecovery(to, device.deviceId, material)
+                    ?: continue
+                frames += OutgoingMessage(
+                    id = frameId(logicalId, device.deviceId, salt),
+                    to = to,
+                    text = "",
+                    kind = kind,
+                    mediaId = mediaId,
+                    mediaKind = kind.wire,
+                    mediaKeyWire = wrapped.text,
+                    toDevice = device.deviceId,
+                    logicalId = logicalId,
+                )
+            }
+            if (frames.isEmpty()) return null
+        } else {
+            val wrapped = encryptTextWithRetry(to, material) ?: return null
+            frames += OutgoingMessage(
+                id = if (salt.isEmpty()) logicalId else frameId(logicalId, "l", salt),
+                to = to,
+                text = "",
+                kind = kind,
+                mediaId = mediaId,
+                mediaKind = kind.wire,
+                mediaKeyWire = wrapped.text,
+                logicalId = logicalId,
+            )
+        }
+        frames += buildSyncFrames(to, logicalId, kind.wire, "", mediaId, kind.wire, material, salt)
+        return frames
+    }
+
+    /** Sync copies of my own sent message for my other
+     * devices (the web), each sealed for that device and
+     * flagged sync so it files as sent, never incoming.
+     * Best effort: a device that cannot be sealed for
+     * simply misses this copy. */
+    private suspend fun buildSyncFrames(
+        toPeer: String,
+        logicalId: String,
+        kindWire: String,
+        text: String,
+        mediaId: String?,
+        mediaKind: String?,
+        material: String?,
+        salt: String,
+    ): List<OutgoingMessage> {
+        if (!e2ee.ownDeviceReady()) return emptyList()
+        val owner = _owner.value
+        if (owner.isBlank()) return emptyList()
+        val mine = e2ee.ownDeviceId()
+        val frames = mutableListOf<OutgoingMessage>()
+        for (device in runCatching { e2ee.ownDevices() }.getOrDefault(emptyList())) {
+            if (!device.approved || device.deviceId == mine) continue
+            val payload = e2ee.syncPayload(toPeer, kindWire, text, logicalId, mediaId, mediaKind, material)
+            val wire = e2ee.encryptForDeviceWithRecovery(owner, device.deviceId, payload) ?: continue
+            frames += OutgoingMessage(
+                id = frameId(logicalId, "s~" + device.deviceId, salt),
+                to = owner,
+                text = wire.text,
+                kind = MessageKind.TEXT,
+                toDevice = device.deviceId,
+                sync = true,
+                logicalId = logicalId,
+            )
+        }
+        return frames
+    }
+
     private suspend fun sendTextInternal(
         to: String,
         text: String,
@@ -261,10 +456,23 @@ class ChatRepository(
         // encryption), a sticker's text is its raw reference
         // and a contact card's text is its JSON — the
         // preview is the readable label for all of them.
-        val cipher = if (!localOnly) encryptTextWithRetry(to, clean, reply?.preview) else null
-        if (!localOnly && cipher == null) {
+        val logicalId = UUID.randomUUID().toString()
+        val frames = if (!localOnly) buildTextFrames(
+            to = to,
+            logicalId = logicalId,
+            kind = kind,
+            plaintext = clean,
+            replyPreview = reply?.preview,
+            replySender = if (reply == null) null else if (reply.mine) _owner.value else to,
+            replyMine = reply?.mine ?: false,
+            replyKind = reply?.kind?.wire,
+            replyId = reply?.id,
+            includeSync = localKind in setOf(MessageKind.TEXT, MessageKind.STICKER, MessageKind.CONTACT),
+            syncKindWire = localKind.wire,
+        ) else null
+        if (!localOnly && frames == null) {
             val blocked = ChatMessage(
-                id = UUID.randomUUID().toString(),
+                id = logicalId,
                 chatId = chatId,
                 text = clean,
                 mine = true,
@@ -296,37 +504,28 @@ class ChatRepository(
             _warnings.tryEmit("This message could not be encrypted, so it was not sent. Check your connection and try again.")
             return blocked
         }
-        val outgoing = OutgoingMessage(
-            id = UUID.randomUUID().toString(),
-            to = to,
-            text = cipher?.text ?: clean,
-            kind = kind,
-            replyTo = cipher?.replyTo,
-            replySender = if (reply == null) null else if (reply.mine) _owner.value else to,
-            replyMine = reply?.mine ?: false,
-            replyKind = reply?.kind?.wire,
-            replyId = reply?.id,
-        )
         val local = ChatMessage(
-            id = outgoing.id,
+            id = logicalId,
             chatId = chatId,
             text = clean,
             mine = true,
             kind = localKind,
             status = DeliveryStatus.PENDING,
             replyTo = reply?.preview,
-            replySender = outgoing.replySender,
-            replyMine = outgoing.replyMine,
-            replyKind = outgoing.replyKind,
-            replyId = outgoing.replyId,
-            encrypted = cipher != null,
+            replySender = if (reply == null) null else if (reply.mine) _owner.value else to,
+            replyMine = reply?.mine ?: false,
+            replyKind = reply?.kind?.wire,
+            replyId = reply?.id,
+            encrypted = frames != null,
         )
         if (localOnly) {
             putMessage(local.copy(status = DeliveryStatus.READ, localOnly = true))
             return local.copy(status = DeliveryStatus.READ, localOnly = true)
         }
         putMessage(local)
-        dao.enqueue(OutboxEntity(outgoing.id, _owner.value, MessageCodec.encodeOutgoing(outgoing), System.currentTimeMillis()))
+        frames.orEmpty().forEach { frame ->
+            dao.enqueue(OutboxEntity(frame.id, _owner.value, MessageCodec.encodeOutgoing(frame), System.currentTimeMillis()))
+        }
         val contact = existing?.copy(
             kind = if (isRequest) "outgoing" else existing.kind,
             lastMessage = listPreview,
@@ -436,11 +635,16 @@ class ChatRepository(
         } else {
             e2ee.warmPeerKey(to)
         }
-        val wrappedKey = if (groupContact != null) null else encryptTextWithRetry(to, material)
+        // Seal the key material per recipient device before
+        // uploading anything: if no device can be sealed
+        // for, the file never leaves this phone. The frames
+        // are built with a placeholder media id and stamped
+        // with the real one after the upload.
+        val preFrames = if (groupContact != null) null else buildMediaFrames(to, id, kind, "", material)
         val (groupCipher, groupBlockedBy) = if (groupContact != null) {
             e2ee.encryptGroupDetailed(groupMembers, "", null, material)
         } else null to null
-        val encrypted = wrappedKey != null || groupCipher != null
+        val encrypted = preFrames != null || groupCipher != null
         if (!encrypted) {
             // Fail closed: media is never uploaded readable.
             val dir = mediaDir()
@@ -511,6 +715,7 @@ class ChatRepository(
                     text = groupCipher ?: "",
                     mediaKind = kind.wire,
                     mediaId = mediaId,
+                    mid = id,
                 )
             }.isSuccess
             val displayed = if (sent) local else local.copy(localOnly = true)
@@ -521,17 +726,10 @@ class ChatRepository(
             putContact(groupContact.copy(lastMessage = displayed.preview, lastTime = displayed.timestamp))
             return displayed
         }
-        val outgoing = OutgoingMessage(
-            id = id,
-            to = to,
-            text = "",
-            kind = kind,
-            mediaId = mediaId,
-            mediaKind = kind.wire,
-            mediaKeyWire = wrappedKey?.text,
-        )
+        val frames = preFrames.orEmpty().filter { !it.sync }.map { it.copy(mediaId = mediaId) } +
+            buildSyncFrames(to, id, kind.wire, "", mediaId, kind.wire, material, "")
         val local = ChatMessage(
-            id = outgoing.id,
+            id = id,
             chatId = chatId,
             text = "",
             mine = true,
@@ -540,13 +738,15 @@ class ChatRepository(
             mediaKind = kind.wire,
             fileName = effName,
             mediaPath = localFile.absolutePath,
-            mediaKey = material.takeIf { wrappedKey != null },
-            encrypted = wrappedKey != null,
+            mediaKey = material,
+            encrypted = true,
             durationSec = durationSec,
             waveform = waveform,
         )
         putMessage(local)
-        dao.enqueue(OutboxEntity(outgoing.id, _owner.value, MessageCodec.encodeOutgoing(outgoing), System.currentTimeMillis()))
+        frames.forEach { frame ->
+            dao.enqueue(OutboxEntity(frame.id, _owner.value, MessageCodec.encodeOutgoing(frame), System.currentTimeMillis()))
+        }
         touchContact(to, chatId, local.preview)
         flushOutbox()
         return local
@@ -955,6 +1155,7 @@ class ChatRepository(
                 replyKind = local.replyKind,
                 replyId = local.replyId,
                 mediaKind = if (contactCard) "contact" else if (sticker) "sticker" else null,
+                mid = local.id,
             )
         }.isSuccess
         val displayed = if (sent) local else local.copy(localOnly = true)
@@ -1238,8 +1439,24 @@ class ChatRepository(
         // Background housekeeping (delete retries, avatar-key and
         // resend requests) passes notify = false: it retries on
         // its own, so a toast on every failed attempt is spam.
-        val wire = if (encrypt) {
-            encryptTextWithRetry(to, text)?.text ?: run {
+        // Controls fan out per recipient device like messages,
+        // so the peer's web and phone both apply them; they
+        // carry no sync copy (my own other device does not
+        // need to re-apply my own control).
+        val logicalId = UUID.randomUUID().toString()
+        val frames = if (encrypt) {
+            buildTextFrames(
+                to = to,
+                logicalId = logicalId,
+                kind = kind,
+                plaintext = text,
+                replyPreview = null,
+                replySender = null,
+                replyMine = false,
+                replyKind = null,
+                replyId = null,
+                includeSync = false,
+            ) ?: run {
                 if (notify) {
                     val peerKeyReady = runCatching { e2ee.peerPublicKey(to) }.getOrNull() != null
                     _warnings.tryEmit(
@@ -1249,15 +1466,12 @@ class ChatRepository(
                 }
                 return false
             }
-        } else text
-        val outgoing = OutgoingMessage(
-            id = UUID.randomUUID().toString(),
-            to = to,
-            text = wire,
-            kind = kind,
-        )
-        dao.enqueue(OutboxEntity(outgoing.id, _owner.value, MessageCodec.encodeOutgoing(outgoing), System.currentTimeMillis()))
-        socket.send(outgoing)
+        } else {
+            listOf(OutgoingMessage(id = logicalId, to = to, text = text, kind = kind, logicalId = logicalId))
+        }
+        frames.forEach { frame ->
+            dao.enqueue(OutboxEntity(frame.id, _owner.value, MessageCodec.encodeOutgoing(frame), System.currentTimeMillis()))
+        }
         if (socket.connected.value) flushOutbox()
         return true
     }
@@ -1284,6 +1498,26 @@ class ChatRepository(
                 dao.removeOutbox(row.id)
                 continue
             }
+            // A frame sealed for a device that has since been
+            // unlinked can never be acked (the server answers
+            // "no such device" with no ack): drop the row
+            // instead of resending it on every reconnect. The
+            // message itself already reached the peer's other
+            // devices, or the stranded-message recovery below
+            // rebuilds it.
+            val targetDevice = message.toDevice
+            if (targetDevice != null) {
+                val known = if (message.sync) e2ee.ownDevicesKnown() else e2ee.peerDevicesKnown(message.to)
+                val stillLinked = if (message.sync) {
+                    runCatching { e2ee.ownDevices() }.getOrDefault(emptyList()).any { it.deviceId == targetDevice && it.approved }
+                } else {
+                    runCatching { e2ee.peerDevices(message.to) }.getOrDefault(emptyList()).any { it.deviceId == targetDevice }
+                }
+                if (known && !stillLinked) {
+                    dao.removeOutbox(row.id)
+                    continue
+                }
+            }
             if (!socket.send(message)) return
             sentOutboxIds += row.id
         }
@@ -1303,39 +1537,70 @@ class ChatRepository(
         val now = System.currentTimeMillis()
         if (now - lastStrandedRecoveryAt < 2 * 60 * 1000L) return
         lastStrandedRecoveryAt = now
-        val queued = dao.outbox(owner).map { it.id }.toHashSet()
+        val queuedLogical = dao.outbox(owner).map { it.id.substringBefore('~') }.toHashSet()
         val stranded = dao.allMessages(owner)
             .mapNotNull { MessageCodec.decodeOrNull(it.json) }
             .filter { message ->
                 message.mine && message.status == DeliveryStatus.PENDING && !message.localOnly &&
                     message.deletedBy == null && message.kind in setOf(MessageKind.TEXT, MessageKind.STICKER) &&
-                    message.chatId.startsWith("live-") && message.id !in queued && message.id !in sentOutboxIds &&
+                    message.chatId.startsWith("live-") && message.id !in queuedLogical &&
                     now - message.timestamp > 60_000L && message.text.isNotBlank()
             }
         for (message in stranded) {
             val to = message.chatId.removePrefix("live-")
             if (to.isBlank()) continue
-            val cipher = encryptTextWithRetry(to, message.text, message.replyTo) ?: continue
-            val outgoing = OutgoingMessage(
-                id = message.id,
+            // Fresh frame ids (salted): the server dedups on
+            // frame id forever, so reusing the original frame
+            // ids would be answered "sent" without forwarding.
+            // The logical id stays the same, so the peer's
+            // copies dedup to this one message.
+            val frames = buildTextFrames(
                 to = to,
-                text = cipher.text,
+                logicalId = message.id,
                 kind = message.kind,
-                replyTo = cipher.replyTo,
+                plaintext = message.text,
+                replyPreview = message.replyTo,
                 replySender = message.replySender,
                 replyMine = message.replyMine,
                 replyKind = message.replyKind,
                 replyId = message.replyId,
-            )
-            dao.enqueue(OutboxEntity(outgoing.id, owner, MessageCodec.encodeOutgoing(outgoing), now))
-            if (socket.send(outgoing)) sentOutboxIds += outgoing.id
+                includeSync = true,
+                syncKindWire = message.kind.wire,
+                salt = UUID.randomUUID().toString().take(8),
+            ) ?: continue
+            frames.forEach { frame ->
+                dao.enqueue(OutboxEntity(frame.id, owner, MessageCodec.encodeOutgoing(frame), now))
+                if (socket.send(frame)) sentOutboxIds += frame.id
+            }
+        }
+    }
+
+    /** A control envelope (reaction, edit, timer…) synced
+     * with nothing unread behind it: drop any generic
+     * placeholder alert the FCM wake-up may have posted, so
+     * controls never look like phantom messages. */
+    private suspend fun clearStaleNotification(chatId: String) {
+        if (!hasUnread(chatId)) {
+            com.example.app.notify.MessageNotifier.cancelMessage(appContext, chatId)
         }
     }
 
     private suspend fun receive(message: IncomingMessage) {
         val owner = _owner.value
-        if (owner.isBlank() || message.fromUsername == owner) return
+        if (owner.isBlank()) return
+        // A sync copy of my own sent message, sealed for this
+        // phone by my other device (the web): file it as sent
+        // in the chat it names, never as an incoming message.
+        // A sync flag from anyone else is not trusted — it
+        // falls through to the normal incoming path.
+        if (message.sync && message.fromUsername == owner) {
+            receiveSync(message)
+            return
+        }
+        if (message.fromUsername == owner) return
+        val logicalId = message.effectiveId
         val chatId = message.groupId?.let { "group-$it" } ?: "live-${message.fromUsername}"
+        com.example.app.notify.MessageNotifier.noteActivity(chatId)
         if (message.kind == MessageKind.DISAPPEARING) {
             // Timers are encrypted like everything else; a
             // readable timer payload is never applied.
@@ -1344,7 +1609,8 @@ class ChatRepository(
             } else null
             val seconds = plain?.trim()?.toIntOrNull() ?: -1
             if (seconds >= 0) applyDisappearing(chatId, seconds)
-            socket.sendAck(message.id)
+            clearStaleNotification(chatId)
+            ackSocket(message).sendAck(message.id)
             return
         }
         if (message.kind == MessageKind.SCREEN_PROTECT) {
@@ -1357,7 +1623,8 @@ class ChatRepository(
             if (payload != null && payload.optString("tabut_control") == "screen_protect") {
                 applyScreenProtect(chatId, payload.optBoolean("on", false), payload.optLong("at", 0L))
             }
-            socket.sendAck(message.id)
+            clearStaleNotification(chatId)
+            ackSocket(message).sendAck(message.id)
             return
         }
         if (message.groupId != null && message.mediaKind == "control") {
@@ -1366,22 +1633,38 @@ class ChatRepository(
             val clear = runCatching { e2ee.decryptGroup(owner, message.fromUsername, message.rawText) }.getOrNull()
             val payload = clear?.text?.let { runCatching { JSONObject(it) }.getOrNull() }
             if (payload != null) applyControlPayload(payload, message.fromUsername, chatId, null)
-            socket.sendAck(message.id)
-            if (message.fromUsername.isNotBlank()) socket.sendReceipt(message.id, "delivered", message.fromUsername)
+            clearStaleNotification(chatId)
+            ackSocket(message).sendAck(message.id)
+            if (message.fromUsername.isNotBlank()) ackSocket(message).sendReceipt(logicalId, "delivered", message.fromUsername)
             return
         }
         if (message.kind in setOf(MessageKind.EDIT, MessageKind.DELETE, MessageKind.REACT)) {
             applyRemoteControl(message, chatId)
-            socket.sendAck(message.id)
-            if (message.fromUsername.isNotBlank()) socket.sendReceipt(message.id, "delivered", message.fromUsername)
+            clearStaleNotification(chatId)
+            ackSocket(message).sendAck(message.id)
+            if (message.fromUsername.isNotBlank()) ackSocket(message).sendReceipt(logicalId, "delivered", message.fromUsername)
             return
+        }
+        // The server fans group envelopes out to every slot,
+        // so the same group frame can arrive twice (legacy +
+        // device socket) under the same frame id. A stored
+        // readable copy makes the second arrival a no-op —
+        // decrypting it again would fail on the already-used
+        // ratchet counter and overwrite the good copy.
+        if (message.groupId != null) {
+            val storedCopy = dao.message(owner, logicalId)?.let { MessageCodec.decodeOrNull(it.json) }
+            if (storedCopy != null && !storedCopy.decryptFailed) {
+                ackSocket(message).sendAck(message.id)
+                if (message.fromUsername.isNotBlank()) ackSocket(message).sendReceipt(logicalId, "delivered", message.fromUsername)
+                return
+            }
         }
         val existing = dao.contact(owner, chatId)?.toContact()
         val isNewRequest = message.kind == MessageKind.REQUEST && (existing == null || existing.kind == "outgoing")
         val accepted = existing != null && existing.kind !in setOf("request", "outgoing")
         val repliedToOutgoing = existing?.kind == "outgoing" && message.kind != MessageKind.REQUEST
         val local = ChatMessage(
-            id = message.id,
+            id = logicalId,
             chatId = chatId,
             text = message.text,
             mine = false,
@@ -1451,6 +1734,18 @@ class ChatRepository(
                 waveform = extras.waveform.ifEmpty { base.waveform },
             )
         }
+        // Per-device copies of one 1-1 message arrive as
+        // separate frames (legacy + device, or a resend).
+        // Each copy is decrypted above so its own session
+        // stays in step, but the message is stored once: a
+        // readable stored copy is never overwritten, and a
+        // copy that failed never replaces a readable one.
+        val existingStored = dao.message(owner, logicalId)?.let { MessageCodec.decodeOrNull(it.json) }
+        if (existingStored != null && !existingStored.decryptFailed) {
+            ackSocket(message).sendAck(message.id)
+            if (message.fromUsername.isNotBlank()) ackSocket(message).sendReceipt(logicalId, "delivered", message.fromUsername)
+            return
+        }
         // A server missed-call envelope ends any push ring
         // still running for that caller; if this phone
         // already wrote its own missed record moments ago,
@@ -1462,20 +1757,20 @@ class ChatRepository(
             serverMissedCallFlow.tryEmit(message.fromUsername)
             val lastLocal = lastLocalMissedAt[chatId] ?: 0L
             if (System.currentTimeMillis() - lastLocal < 120_000) {
-                socket.sendAck(message.id)
+                ackSocket(message).sendAck(message.id)
                 return
             }
         }
         // A delete that arrived before this message applies
         // now, so the original content never shows.
-        val tombstoneSender = takePendingTombstone(displayed.id)
+        val tombstoneSender = takePendingTombstone(logicalId)
         val stored = if (tombstoneSender != null) {
             tombstoneOf(displayed, "@$tombstoneSender deleted this message", tombstoneSender)
         } else displayed
-        // A peer resend reuses the same message id: it replaces
-        // the undecryptable copy instead of counting as a new
-        // unread message or notifying twice.
-        val alreadyStored = dao.message(owner, message.id) != null
+        // A peer resend carries the same logical id: it
+        // replaces the undecryptable copy instead of counting
+        // as a new unread message or notifying twice.
+        val alreadyStored = existingStored != null
         putMessage(stored)
         val preview = if (message.groupId != null) "@${message.fromUsername}: ${stored.preview}" else stored.preview
         val contact = existing?.copy(
@@ -1506,7 +1801,14 @@ class ChatRepository(
         // Audible system notification for a message in a chat that
         // is not open. Muted chats stay silent and hidden (Black
         // Hole) chats never surface a notification.
-        if (!alreadyStored && currentOpenChatId != chatId && !contact.muted && !contact.hidden && tombstoneSender == null) {
+        // A resend that healed an undecryptable copy earns a
+        // fresh notification with the real text, replacing
+        // the generic one the failed copy posted.
+        val healed = existingStored?.decryptFailed == true && !stored.decryptFailed
+        if (currentOpenChatId == chatId) {
+            com.example.app.notify.MessageNotifier.cancelMessage(appContext, chatId)
+        }
+        if ((!alreadyStored || healed) && currentOpenChatId != chatId && !contact.muted && !contact.hidden && tombstoneSender == null) {
             val title = contact.name.ifBlank { message.fromUsername }
             val body = when {
                 stored.decryptFailed -> "New message"
@@ -1518,14 +1820,71 @@ class ChatRepository(
         if (stored.mediaId != null && !stored.mediaUnavailable) {
             scope.launch { downloadAndDecryptMedia(stored, mediaMaterial) }
         }
-        socket.sendAck(message.id)
-        if (message.fromUsername.isNotBlank()) socket.sendReceipt(message.id, "delivered", message.fromUsername)
+        ackSocket(message).sendAck(message.id)
+        if (message.fromUsername.isNotBlank()) ackSocket(message).sendReceipt(logicalId, "delivered", message.fromUsername)
         // Could not decrypt (stale key, ratchet desync, version
         // skew): ask the sender to re-encrypt and resend the
         // same message id. The sender refreshes my key and
         // starts a fresh session, so the resend decrypts.
         if (stored.decryptFailed && message.groupId == null) {
-            requestResend(message.fromUsername, message.id)
+            requestResend(message.fromUsername, logicalId)
+        }
+    }
+
+    /** Files a sync copy of my own sent message (from my web
+     * device) as a sent message in the chat it names. */
+    private suspend fun receiveSync(message: IncomingMessage) {
+        val owner = _owner.value
+        ackSocket(message).sendAck(message.id)
+        val plain = runCatching { e2ee.decryptText(owner, message.rawText) }.getOrNull() ?: return
+        val payload = e2ee.parseSyncPayload(plain) ?: return
+        if (payload.to.isBlank() || payload.to == owner) return
+        val chatId = "live-" + payload.to
+        val syncId = payload.syncOf.ifBlank { message.effectiveId }
+        if (dao.message(owner, syncId) != null) return
+        val kind = MessageKind.fromWire(payload.kind)
+        var stored = ChatMessage(
+            id = syncId,
+            chatId = chatId,
+            text = payload.text,
+            mine = true,
+            timestamp = payload.ts,
+            kind = kind,
+            status = DeliveryStatus.DELIVERED,
+            mediaId = payload.mediaId,
+            mediaKind = payload.mediaKind,
+            mediaKey = payload.material,
+            encrypted = true,
+        )
+        if ((kind == MessageKind.STICKER || payload.text.startsWith("sticker:")) &&
+            com.example.app.ui.components.StickerCatalog.parse(payload.text) != null
+        ) {
+            stored = stored.copy(kind = MessageKind.STICKER, mediaKind = "sticker")
+        }
+        payload.material?.let { material ->
+            val extras = e2ee.mediaMaterialExtras(material)
+            stored = stored.copy(
+                fileName = extras.fileName.ifBlank { stored.fileName },
+                durationSec = if (extras.durationSec > 0) extras.durationSec else stored.durationSec,
+                waveform = extras.waveform.ifEmpty { stored.waveform },
+            )
+        }
+        putMessage(stored)
+        val existing = dao.contact(owner, chatId)?.toContact()
+        putContact(
+            existing?.copy(lastMessage = stored.preview, lastTime = stored.timestamp)
+                ?: Contact(
+                    owner = owner,
+                    chatId = chatId,
+                    username = payload.to,
+                    name = payload.to,
+                    kind = "chat",
+                    lastMessage = stored.preview,
+                    lastTime = stored.timestamp,
+                ),
+        )
+        if (stored.mediaId != null && payload.material != null) {
+            scope.launch { downloadAndDecryptMedia(stored, payload.material) }
         }
     }
 
@@ -1551,7 +1910,7 @@ class ChatRepository(
             // below initiates a clean session the peer can
             // always read. The peer's resend then rebuilds
             // the conversation on that clean session.
-            e2ee.resetPeerRatchet(sender)
+            e2ee.resetAllPeerRatchets(sender)
             val payload = JSONObject().put("tabut_control", "resend_request").put("id", messageId)
             val sent = sendControl(sender, MessageKind.REACT, payload.toString(), encrypt = true, notify = false)
             // A failed request (key not ready yet) may be asked
@@ -1815,43 +2174,59 @@ class ChatRepository(
             )
         ) return
         e2ee.peerPublicKey(requester, force = true)
-        // The resend request just decrypted on the current
-        // session, which means this state adopted the
+        runCatching { e2ee.peerDevices(requester, force = true) }
+        // The resend request just decrypted on a current
+        // session, which means that state adopted the
         // requester's initiation — encrypting the resend
         // on it produces a message the requester can read.
         // Resetting here would start a rival initiation
-        // and ping-pong the session between roots. Only a
-        // session with no receiving chain is reset.
-        if (!e2ee.hasEstablishedSession(requester)) {
-            e2ee.resetPeerRatchet(requester)
+        // and ping-pong the session between roots. Only
+        // when no session with the requester is established
+        // are they all reset.
+        if (!e2ee.hasAnyEstablishedSession(requester)) {
+            e2ee.resetAllPeerRatchets(requester)
         }
-        val cipher = if (message.text.isNotBlank()) {
-            encryptTextWithRetry(requester, message.text, message.replyTo) ?: return
-        } else null
-        val wrappedKey = if (message.mediaId != null) {
+        // Fresh frame ids (salted): the server dedups on
+        // frame id forever, so the original frame ids would
+        // be answered "sent" without forwarding. The logical
+        // id is unchanged, so the resend replaces the
+        // requester's undecryptable copy.
+        val salt = UUID.randomUUID().toString().take(8)
+        val frames = if (message.mediaId != null) {
             val material = message.mediaKey ?: return
-            encryptTextWithRetry(requester, material)?.text ?: return
-        } else null
-        val outgoing = OutgoingMessage(
-            id = message.id,
-            to = requester,
-            text = cipher?.text ?: "",
-            kind = message.kind,
-            mediaId = message.mediaId,
-            mediaKind = message.mediaKind,
-            fileName = message.fileName,
-            durationSec = message.durationSec,
-            replyTo = cipher?.replyTo,
-            replySender = message.replySender,
-            replyMine = message.replyMine,
-            replyKind = message.replyKind,
-            replyId = message.replyId,
-            mediaKeyWire = wrappedKey,
-            viewOnce = message.viewOnce,
-            waveform = message.waveform,
-        )
-        dao.enqueue(OutboxEntity(outgoing.id, _owner.value, MessageCodec.encodeOutgoing(outgoing), System.currentTimeMillis()))
-        if (socket.send(outgoing)) sentOutboxIds += outgoing.id
+            buildMediaFrames(requester, message.id, message.kind, message.mediaId, material, salt)
+        } else {
+            if (message.text.isBlank()) return
+            buildTextFrames(
+                to = requester,
+                logicalId = message.id,
+                kind = message.kind,
+                plaintext = message.text,
+                replyPreview = message.replyTo,
+                replySender = message.replySender,
+                replyMine = message.replyMine,
+                replyKind = message.replyKind,
+                replyId = message.replyId,
+                includeSync = false,
+                salt = salt,
+            )
+        } ?: return
+        // A resend of a media message must keep the envelope
+        // extras the original carried (file name rides in
+        // the wrapped material; view-once and waveform ride
+        // in the envelope).
+        val stamped = frames.map { frame ->
+            if (message.mediaId != null && !frame.sync) frame.copy(
+                fileName = message.fileName,
+                durationSec = message.durationSec,
+                viewOnce = message.viewOnce,
+                waveform = message.waveform,
+            ) else frame
+        }
+        stamped.forEach { frame ->
+            dao.enqueue(OutboxEntity(frame.id, _owner.value, MessageCodec.encodeOutgoing(frame), System.currentTimeMillis()))
+            if (socket.send(frame)) sentOutboxIds += frame.id
+        }
     }
 
     private suspend fun syncContactPreview(chatId: String) {
@@ -2218,9 +2593,15 @@ class ChatRepository(
     fun sendShareInvite(to: String, payload: org.json.JSONObject) = socket.sendSignal(to, payload)
     fun sendCallSignal(to: String, payload: org.json.JSONObject) = socket.sendSignal(to, payload)
 
-    suspend fun sendTyping(to: String) = socket.sendTyping(to)
+    suspend fun sendTyping(to: String) {
+        socket.sendTyping(to)
+        // The peer's web only sees typing addressed to its
+        // device slot; cached devices only, no fetch here.
+        e2ee.cachedPeerDevices(to).forEach { socket.sendTyping(to, it.deviceId) }
+    }
     suspend fun warmPeerKey(username: String) {
         e2ee.warmPeerKey(username)
+        e2ee.warmPeerDevices(username)
         // A delete that was waiting on this peer's key can go now.
         retryPendingDeletes()
         // A screen-protect toggle that could not reach this

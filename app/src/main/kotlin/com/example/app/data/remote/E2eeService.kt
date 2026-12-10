@@ -6,6 +6,8 @@ import android.util.Base64
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import com.example.app.data.model.PrekeyBundle
+import com.example.app.data.model.ServerDevice
+import com.example.app.data.local.LinkedDevicesStore
 import com.example.app.data.local.LegacySecureStorage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -28,6 +30,25 @@ import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
 data class EncryptedText(val text: String, val replyTo: String?)
+
+/** What a sync copy carries: the real recipient, kind and text
+ * of my own sent message, so my other device files it as sent
+ * (never as incoming) under the same message id. Media copies
+ * also carry the media id and the key material — the payload
+ * itself is sealed for that one device, so the material
+ * inside it is protected by the payload's own encryption. */
+data class SyncPayload(
+    val to: String,
+    val kind: String,
+    val text: String,
+    val syncOf: String,
+    val ts: Long,
+    val mediaId: String? = null,
+    val mediaKind: String? = null,
+    val material: String? = null,
+)
+
+private const val DEVICE_OPK_BASE = 100_000
 data class DecryptedGroupText(val text: String, val replyTo: String?, val mediaKey: String?)
 
 private data class PeerKey(val key: String, val fetchedAt: Long)
@@ -132,6 +153,17 @@ class E2eeService(
     private var nextOpkId = 1
     private val opkSeeds = mutableMapOf<Int, ByteArray>()
 
+    // Multi-device (server 1.5.0): this phone is also a
+    // registered device, with the SAME identity key as the
+    // legacy slot. Its device one-time prekeys live in a
+    // separate id range so a legacy bundle fetch and a device
+    // bundle fetch can never consume the same one-time key.
+    private var nextDeviceOpkId = DEVICE_OPK_BASE + 1
+    @Volatile private var deviceReady = false
+    @Volatile private var ownDeviceIdCache: String? = null
+    @Volatile private var ownDevicesCache: Pair<Long, List<ServerDevice>>? = null
+    private val deviceMutex = Mutex()
+
     private fun openSecurePreferences(): SharedPreferences {
         // Never open FlutterSecureStorage here: flutter_secure_storage uses its own
         // RSA/AES value format, not EncryptedSharedPreferences. A separate store keeps
@@ -150,7 +182,11 @@ class E2eeService(
 
     suspend fun ensureOwnKey(): Boolean = withContext(Dispatchers.IO) {
         ensureMutex.withLock {
-            ownPriv?.let { if (!ownUploaded) uploadOwnKey(); return@withLock true }
+            ownPriv?.let {
+                if (!ownUploaded) uploadOwnKey()
+                ensurePhoneDevice()
+                return@withLock true
+            }
             LegacySecureStorage.migrate(appContext, secure)
             val stored = secure.getString("e2ee_privkey_v1", null)
             val seed = stored?.let { runCatching { Base64.decode(it, Base64.DEFAULT) }.getOrNull() }
@@ -164,6 +200,7 @@ class E2eeService(
             ownUploaded = prefs.getBoolean("flutter.e2ee_pubkey_uploaded_v1", false)
             if (!ownUploaded) uploadOwnKey()
             ensurePrekeys()
+            ensurePhoneDevice()
             true
         }
     }
@@ -181,6 +218,265 @@ class E2eeService(
     suspend fun warmPeerKey(username: String) {
         runCatching { peerPublicKey(username) }
     }
+
+    // ---- Multi-device (server 1.5.0) -------------------------------------
+
+    fun ownDeviceId(): String? =
+        ownDeviceIdCache ?: secure.getString("e2ee_phone_device_id_v1", null)?.also { ownDeviceIdCache = it }
+
+    /** True once this phone is registered + approved as a
+     * device and can seal per-device envelopes. */
+    fun ownDeviceReady(): Boolean = deviceReady
+
+    suspend fun warmPeerDevices(username: String) {
+        runCatching { peerDevices(username) }
+    }
+
+    /** Drops cached device lists so the next send sees a
+     * just-linked (or just-unlinked) device right away. */
+    fun invalidateDeviceCaches() {
+        ownDevicesCache = null
+        val editor = prefs.edit()
+        prefs.all.keys.filter { it.startsWith("e2ee_peer_devices_v1_") }.forEach { editor.remove(it) }
+        editor.apply()
+    }
+
+    /** Approved devices of a peer, cached briefly. The cache
+     * is short (5 minutes) so a newly linked web device is
+     * sealed for promptly; a failed fetch falls back to the
+     * cached list instead of silently dropping devices. */
+    suspend fun peerDevices(username: String, force: Boolean = false): List<ServerDevice> {
+        val peer = username.lowercase()
+        if (peer.isBlank()) return emptyList()
+        val cached = readPeerDevicesCache(peer)
+        val now = System.currentTimeMillis()
+        if (!force && cached != null && now - cached.first < 5 * 60 * 1000L) return cached.second
+        val fresh = runCatching { api.listUserDevices(peer) }.getOrNull()
+            ?: return cached?.second.orEmpty()
+        // A device whose identity key changed (browser storage
+        // cleared, new keypair) invalidates its old session.
+        cached?.second?.forEach { old ->
+            val updated = fresh.firstOrNull { it.deviceId == old.deviceId }
+            if (updated != null && updated.publicKey != old.publicKey) {
+                resetPeerRatchet(peer, old.deviceId)
+            }
+        }
+        writePeerDevicesCache(peer, fresh)
+        return fresh
+    }
+
+    /** Cached peer devices without any network call. */
+    fun cachedPeerDevices(username: String): List<ServerDevice> =
+        readPeerDevicesCache(username.lowercase())?.second.orEmpty()
+
+    /** True when a device list for this peer was fetched
+     * successfully at least once (so an absent device in
+     * the cache means "unlinked", not "never looked"). */
+    fun peerDevicesKnown(username: String): Boolean =
+        readPeerDevicesCache(username.lowercase()) != null
+
+    fun ownDevicesKnown(): Boolean = ownDevicesCache != null
+
+    private fun readPeerDevicesCache(peer: String): Pair<Long, List<ServerDevice>>? {
+        val raw = prefs.getString("e2ee_peer_devices_v1_" + peer, null) ?: return null
+        return runCatching {
+            val j = JSONObject(raw)
+            val array = j.optJSONArray("devices") ?: JSONArray()
+            val devices = (0 until array.length()).mapNotNull { i ->
+                val item = array.optJSONObject(i) ?: return@mapNotNull null
+                val id = item.optString("device_id").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                ServerDevice(
+                    deviceId = id,
+                    name = item.optString("name").takeIf { it.isNotBlank() && it != "null" },
+                    platform = item.optString("platform").takeIf { it.isNotBlank() && it != "null" },
+                    publicKey = item.optString("public_key"),
+                    approved = true,
+                )
+            }
+            j.optLong("at", 0L) to devices
+        }.getOrNull()
+    }
+
+    private fun writePeerDevicesCache(peer: String, devices: List<ServerDevice>) {
+        val array = JSONArray()
+        devices.forEach { device ->
+            array.put(
+                JSONObject()
+                    .put("device_id", device.deviceId)
+                    .put("name", device.name)
+                    .put("platform", device.platform)
+                    .put("public_key", device.publicKey),
+            )
+        }
+        val j = JSONObject().put("at", System.currentTimeMillis()).put("devices", array)
+        prefs.edit().putString("e2ee_peer_devices_v1_" + peer, j.toString()).apply()
+    }
+
+    /** My own devices (approved and waiting), cached for a
+     * minute. Sync copies go to the approved ones. */
+    suspend fun ownDevices(force: Boolean = false): List<ServerDevice> {
+        val now = System.currentTimeMillis()
+        val cached = ownDevicesCache
+        if (!force && cached != null && now - cached.first < 60 * 1000L) return cached.second
+        val token = tokenProvider() ?: return cached?.second.orEmpty()
+        val fresh = runCatching { api.listDevices(token) }.getOrNull()
+            ?: return cached?.second.orEmpty()
+        ownDevicesCache = now to fresh
+        return fresh
+    }
+
+    /**
+     * Registers this phone as a device on the server and
+     * approves it (the phone is the primary device, so it
+     * approves itself), then uploads its device prekeys.
+     * The device identity is the phone's existing identity
+     * key — the same key the legacy slot uses — so peers can
+     * seal for this phone per device while old clients keep
+     * reaching it through the legacy slot. Safe to call
+     * repeatedly; a pre-1.5.0 server simply leaves the phone
+     * in legacy-only mode until the next retry.
+     */
+    suspend fun ensurePhoneDevice(force: Boolean = false): Boolean {
+        if (deviceReady && !force) return true
+        return deviceMutex.withLock {
+            if (deviceReady && !force) return@withLock true
+            val now = System.currentTimeMillis()
+            if (!force && now - prefs.getLong("e2ee_device_attempt_at_v1", 0) < 10 * 60 * 1000L) {
+                return@withLock deviceReady
+            }
+            prefs.edit().putLong("e2ee_device_attempt_at_v1", now).apply()
+            val token = tokenProvider() ?: return@withLock false
+            val pub = ownPub ?: return@withLock false
+            val pubB64 = Base64.encodeToString(pub, Base64.NO_WRAP)
+            var deviceId = secure.getString("e2ee_phone_device_id_v1", null)
+            if (deviceId.isNullOrBlank()) {
+                deviceId = "phone-" + java.util.UUID.randomUUID().toString().replace("-", "").take(24)
+                secure.edit().putString("e2ee_phone_device_id_v1", deviceId).commit()
+            }
+            ownDeviceIdCache = deviceId
+            val listed = runCatching { api.listDevices(token) }.getOrElse { return@withLock false }
+            var mine = listed.firstOrNull { it.deviceId == deviceId }
+            if (mine != null && mine.publicKey != pubB64) {
+                // The identity key changed under this device id
+                // (reinstall with restored prefs): start the
+                // device over with the current key.
+                runCatching { api.deleteDevice(token, deviceId) }
+                mine = null
+            }
+            if (mine == null) {
+                val registered = runCatching {
+                    api.registerDevice(token, deviceId, LinkedDevicesStore.currentLabel(), "android", pubB64)
+                }
+                if (registered.isFailure) {
+                    // A 409 here means the id exists already
+                    // (registered moments ago): re-list and use
+                    // it when it is ours with our key.
+                    val relisted = runCatching { api.listDevices(token) }.getOrNull().orEmpty()
+                    mine = relisted.firstOrNull { it.deviceId == deviceId && it.publicKey == pubB64 }
+                    if (mine == null) return@withLock false
+                }
+                if (mine == null || !mine.approved) {
+                    runCatching { api.approveDevice(token, deviceId) }.getOrElse { return@withLock false }
+                }
+            } else if (!mine.approved) {
+                runCatching { api.approveDevice(token, deviceId) }.getOrElse { return@withLock false }
+            }
+            deviceReady = true
+            ownDevicesCache = null
+            ensureDevicePrekeys(force = false)
+            true
+        }
+    }
+
+    /** Uploads this phone-device's prekeys: the same signed
+     * prekey as the legacy slot plus one-time prekeys from
+     * the device id range. The server has no "my device OPK
+     * count" endpoint (fetching a bundle would burn one), so
+     * top-up is time-based: 20 fresh keys at most once a
+     * day, plus a top-up after one is consumed. */
+    private suspend fun ensureDevicePrekeys(force: Boolean) {
+        if (!deviceReady) return
+        prekeyMutex.withLock {
+            val token = tokenProvider() ?: return
+            val deviceId = ownDeviceId() ?: return
+            loadPrekeys()
+            val spkSeedLocal = spkSeed
+            if (spkId == 0 || spkSeedLocal == null) return
+            val now = System.currentTimeMillis()
+            val uploaded = prefs.getBoolean("e2ee_device_prekeys_uploaded_v1", false)
+            if (!uploaded) {
+                val uploads = mutableListOf<JSONObject>()
+                repeat(50) {
+                    val id = nextDeviceOpkId++
+                    val seed = randomBytes(32)
+                    opkSeeds[id] = seed
+                    uploads += JSONObject().put("id", id)
+                        .put("public_key", Base64.encodeToString(publicFromPrivate(seed), Base64.NO_WRAP))
+                }
+                savePrekeys()
+                val spk = JSONObject().put("id", spkId)
+                    .put("public_key", Base64.encodeToString(publicFromPrivate(spkSeedLocal), Base64.NO_WRAP))
+                runCatching { api.uploadDevicePrekeys(token, deviceId, spk, uploads) }
+                    .onSuccess {
+                        prefs.edit()
+                            .putBoolean("e2ee_device_prekeys_uploaded_v1", true)
+                            .putLong("e2ee_device_prekey_topup_at_v1", now)
+                            .apply()
+                    }
+                return
+            }
+            if (!force && now - prefs.getLong("e2ee_device_prekey_topup_at_v1", 0) < 24 * 60 * 60 * 1000L) return
+            val uploads = mutableListOf<JSONObject>()
+            repeat(20) {
+                val id = nextDeviceOpkId++
+                val seed = randomBytes(32)
+                opkSeeds[id] = seed
+                uploads += JSONObject().put("id", id)
+                    .put("public_key", Base64.encodeToString(publicFromPrivate(seed), Base64.NO_WRAP))
+            }
+            savePrekeys()
+            runCatching { api.uploadDevicePrekeys(token, deviceId, null, uploads) }
+                .onSuccess {
+                    prefs.edit().putLong("e2ee_device_prekey_topup_at_v1", now).apply()
+                }
+        }
+    }
+
+    fun syncPayload(
+        peerUsername: String,
+        kindWire: String,
+        text: String,
+        syncOf: String,
+        mediaId: String? = null,
+        mediaKind: String? = null,
+        material: String? = null,
+    ): String {
+        val j = JSONObject()
+            .put("to", peerUsername.lowercase())
+            .put("kind", kindWire)
+            .put("text", text)
+            .put("syncOf", syncOf)
+            .put("ts", System.currentTimeMillis())
+        mediaId?.let { j.put("media_id", it) }
+        mediaKind?.let { j.put("media_kind", it) }
+        material?.let { j.put("material", it) }
+        return j.toString()
+    }
+
+    fun parseSyncPayload(plain: String): SyncPayload? = runCatching {
+        val j = JSONObject(plain)
+        val to = j.optString("to").takeIf { it.isNotBlank() } ?: return null
+        SyncPayload(
+            to = to.lowercase(),
+            kind = j.optString("kind").ifBlank { "message" },
+            text = j.optString("text"),
+            syncOf = j.optString("syncOf"),
+            ts = j.optLong("ts", System.currentTimeMillis()),
+            mediaId = j.optString("media_id").takeIf { it.isNotBlank() },
+            mediaKind = j.optString("media_kind").takeIf { it.isNotBlank() },
+            material = j.optString("material").takeIf { it.isNotBlank() },
+        )
+    }.getOrNull()
 
     private suspend fun loadPeerCache() {
         if (peerKeys.isNotEmpty()) return
@@ -245,15 +541,62 @@ class E2eeService(
         val peer = peerUsername.lowercase()
         if (peer.isBlank() || !ensureOwnKey() || !ownUploaded) return null
         val peerKey = peerPublicKey(peer) ?: return null
-        val staticKey = sharedKey(peer, peerKey) ?: return null
-        return withPeerLock(peer) {
+        return encryptInternal(peer, null, peerKey, plaintext, replyTo)
+    }
+
+    /** Seals one message for ONE device of a peer (multi-device):
+     * the same X3DH + ratchet machinery, keyed per
+     * (peer username, device id) with that device's identity
+     * key and prekey bundle. Null means "cannot encrypt for
+     * this device" — callers must not fall back to plaintext. */
+    suspend fun encryptForDevice(
+        peerUsername: String,
+        deviceId: String,
+        devicePubB64: String,
+        plaintext: String,
+        replyTo: String? = null,
+    ): EncryptedText? {
+        if (plaintext.isEmpty() || deviceId.isBlank()) return null
+        val peer = peerUsername.lowercase()
+        if (peer.isBlank() || !ensureOwnKey() || !deviceReady) return null
+        if (runCatching { Base64.decode(devicePubB64, Base64.DEFAULT) }.getOrNull()?.size != 32) return null
+        return encryptInternal(peer, deviceId, devicePubB64, plaintext, replyTo)
+    }
+
+    /** Encrypts for one peer device, recovering once from a
+     * stale device list or damaged ratchet state. */
+    suspend fun encryptForDeviceWithRecovery(
+        peerUsername: String,
+        deviceId: String,
+        plaintext: String,
+        replyTo: String? = null,
+    ): EncryptedText? {
+        val peer = peerUsername.lowercase()
+        val device = peerDevices(peer).firstOrNull { it.deviceId == deviceId } ?: return null
+        encryptForDevice(peer, deviceId, device.publicKey, plaintext, replyTo)?.let { return it }
+        val fresh = peerDevices(peer, force = true).firstOrNull { it.deviceId == deviceId } ?: return null
+        encryptForDevice(peer, deviceId, fresh.publicKey, plaintext, replyTo)?.let { return it }
+        resetPeerRatchet(peer, deviceId)
+        return encryptForDevice(peer, deviceId, fresh.publicKey, plaintext, replyTo)
+    }
+
+    private suspend fun encryptInternal(
+        peer: String,
+        deviceId: String?,
+        peerKeyB64: String,
+        plaintext: String,
+        replyTo: String?,
+    ): EncryptedText? {
+        val staticKey = sharedKey(peer, peerKeyB64) ?: return null
+        val key = stateKey(peer, deviceId)
+        return withPeerLock(key) {
             runCatching {
-                val state = ratchetState(peer, staticKey, peerKey, forSend = true)
-                val step = ratchetSendStep(state, Base64.decode(peerKey, Base64.DEFAULT))
+                val state = ratchetState(key, peer, staticKey, peerKeyB64, forSend = true, deviceId)
+                val step = ratchetSendStep(state, Base64.decode(peerKeyB64, Base64.DEFAULT))
                 val encrypted = aesGcmEncrypt(plaintext.toByteArray(Charsets.UTF_8), step.key)
-                saveState(peer, state)
+                saveState(key, state)
                 val wireReply = replyTo?.takeIf { it.isNotEmpty() }?.let {
-                    runCatching { encryptStringLocked(peer, it) }.getOrNull()
+                    runCatching { encryptStringLocked(peer, deviceId, peerKeyB64, it) }.getOrNull()
                 }
                 EncryptedText(pack(encrypted, state.myDhPub, step.counter, step.spkId, step.opkId), wireReply)
             }.getOrNull()
@@ -261,13 +604,13 @@ class E2eeService(
     }
 
     /** Caller must hold the peer lock (used for reply quotes inside an existing ratchet operation). */
-    private suspend fun encryptStringLocked(peer: String, plaintext: String): String? {
-        val peerKey = peerPublicKey(peer) ?: return null
-        val staticKey = sharedKey(peer, peerKey) ?: return null
-        val state = ratchetState(peer, staticKey, peerKey, forSend = true)
-        val step = ratchetSendStep(state, Base64.decode(peerKey, Base64.DEFAULT))
+    private suspend fun encryptStringLocked(peer: String, deviceId: String?, peerKeyB64: String, plaintext: String): String? {
+        val staticKey = sharedKey(peer, peerKeyB64) ?: return null
+        val key = stateKey(peer, deviceId)
+        val state = ratchetState(key, peer, staticKey, peerKeyB64, forSend = true, deviceId)
+        val step = ratchetSendStep(state, Base64.decode(peerKeyB64, Base64.DEFAULT))
         val encrypted = aesGcmEncrypt(plaintext.toByteArray(Charsets.UTF_8), step.key)
-        saveState(peer, state)
+        saveState(key, state)
         return pack(encrypted, state.myDhPub, step.counter, step.spkId, step.opkId)
     }
 
@@ -276,27 +619,97 @@ class E2eeService(
         if (peer.isBlank()) throw IllegalArgumentException("e2ee: no sender")
         if (!ensureOwnKey()) throw IllegalArgumentException("e2ee: no own key")
         if (wire.startsWith("e2ee1.")) {
-            val first = runCatching { decryptV1(peer, wire) }
-            if (first.isSuccess) return@withContext first.getOrThrow()
-            peerPublicKey(peer, force = true)
-            return@withContext decryptV1(peer, wire)
+            // Static-key envelope: try the sender's legacy
+            // identity first (old clients), then each of the
+            // sender's device identities.
+            var lastErr: Exception? = null
+            val identities = mutableListOf<String>()
+            peerPublicKey(peer)?.let { identities += it }
+            peerDevices(peer).forEach { identities += it.publicKey }
+            for (identity in identities.distinct()) {
+                try {
+                    return@withContext decryptV1WithKey(identity, wire)
+                } catch (e: Exception) {
+                    lastErr = e
+                }
+            }
+            peerPublicKey(peer, force = true)?.let { fresh ->
+                try {
+                    return@withContext decryptV1WithKey(fresh, wire)
+                } catch (e: Exception) {
+                    lastErr = e
+                }
+            }
+            throw lastErr ?: IllegalArgumentException("e2ee1: could not decrypt")
         }
-        val first = runCatching { decryptRatchet(peer, wire) }
-        if (first.isSuccess) return@withContext first.getOrThrow()
-        peerPublicKey(peer, force = true)
-        decryptRatchet(peer, wire)
+        // Ratchet envelope. Delivered frames carry no sender
+        // device id, so trial-decrypt across the sender's
+        // identities (legacy + each approved device) and
+        // commit only the attempt whose AES check passes —
+        // each attempt works on a copy, exactly like the
+        // single-session path always did.
+        suspend fun trial(force: Boolean): String {
+            var lastErr: Exception? = null
+            for ((deviceId, identity) in decryptCandidates(peer, force)) {
+                try {
+                    val clear = decryptRatchet(peer, deviceId, identity, wire)
+                    setLastDevice(peer, deviceId)
+                    return clear
+                } catch (e: Exception) {
+                    lastErr = e
+                }
+            }
+            throw lastErr ?: IllegalArgumentException("e2ee: could not decrypt")
+        }
+        try {
+            trial(force = false)
+        } catch (e: Exception) {
+            trial(force = true)
+        }
     }
 
-    private suspend fun decryptV1(peer: String, wire: String): String {
+    /** Sender identities to trial-decrypt against, best first:
+     * the device that last decrypted for this sender, then
+     * identities with an existing session, then the rest. */
+    private suspend fun decryptCandidates(peer: String, force: Boolean): List<Pair<String?, String>> {
+        val candidates = mutableListOf<Pair<String?, String>>()
+        peerDevices(peer, force).forEach { candidates += it.deviceId to it.publicKey }
+        peerPublicKey(peer, force)?.let { candidates += null to it }
+        val last = getLastDevice(peer)
+        return candidates.distinct().sortedWith(
+            compareBy(
+                { if (it.first == last) 0 else 1 },
+                { if (stateFor(stateKey(peer, it.first)) != null) 0 else 1 },
+            ),
+        )
+    }
+
+    private fun getLastDevice(peer: String): String? {
+        val raw = prefs.getString("e2ee_last_device_v1_" + peer, null) ?: return null
+        return raw.takeIf { it.isNotEmpty() }
+    }
+
+    private fun setLastDevice(peer: String, deviceId: String?) {
+        prefs.edit().putString("e2ee_last_device_v1_" + peer, deviceId.orEmpty()).apply()
+    }
+
+    private fun stateKey(peer: String, deviceId: String?): String =
+        if (deviceId.isNullOrBlank()) peer else peer + ":" + deviceId
+
+    private fun stateFor(key: String): RatchetState? =
+        states[key] ?: secure.getString("e2ee_ratchet_v2_" + key, null)?.let { raw ->
+            runCatching { RatchetState.fromJson(raw) }.getOrNull()
+        }
+
+    private suspend fun decryptV1WithKey(senderIdentityB64: String, wire: String): String {
         val parts = wire.removePrefix("e2ee1.").split('.')
         if (parts.size != 3) throw IllegalArgumentException("e2ee1: bad envelope")
-        val keyB64 = peerPublicKey(peer) ?: throw IllegalArgumentException("e2ee: no sender key")
-        val key = sharedKey(peer, keyB64) ?: throw IllegalArgumentException("e2ee: no shared key")
+        val key = sharedKey("", senderIdentityB64) ?: throw IllegalArgumentException("e2ee: no shared key")
         val nonce = b64urlDecode(parts[0]); val ct = b64urlDecode(parts[1]); val tag = b64urlDecode(parts[2])
         return String(aesGcmDecrypt(ct, nonce, tag, key), Charsets.UTF_8)
     }
 
-    private suspend fun decryptRatchet(peer: String, wire: String): String {
+    private suspend fun decryptRatchet(peer: String, deviceId: String?, senderIdentityB64: String, wire: String): String {
         val isV3 = wire.startsWith("e2ee3.")
         val prefix = if (isV3) "e2ee3." else "e2ee2."
         val parts = wire.removePrefix(prefix).split('.')
@@ -308,8 +721,9 @@ class E2eeService(
         val nonce = b64urlDecode(parts[if (isV3) 4 else 2])
         val ct = b64urlDecode(parts[if (isV3) 5 else 3])
         val tag = b64urlDecode(parts[if (isV3) 6 else 4])
-        val peerKey = peerPublicKey(peer) ?: throw IllegalArgumentException("e2ee: no sender key")
+        val peerKey = senderIdentityB64
         val staticKey = sharedKey(peer, peerKey) ?: throw IllegalArgumentException("e2ee: no shared key")
+        val key = stateKey(peer, deviceId)
         var x3dhRoot: ByteArray? = null
         var x3dhDh3: ByteArray? = null
         if (isV3) {
@@ -317,14 +731,14 @@ class E2eeService(
             x3dhRoot = hkdf(result.first, null, "tabut-ratchet-root-v2".toByteArray(), 32)
             x3dhDh3 = result.second
         }
-        return withPeerLock(peer) {
+        return withPeerLock(key) {
             // Transactional decrypt: work on a copy and commit
             // only after the AES check passes. Mutating the live
             // state first meant one failed decrypt (stale key,
             // desync) advanced the chain and burned skipped
             // keys, so the retry — and later messages — failed
             // too, permanently.
-            val committed = ratchetState(peer, staticKey, peerKey, forSend = false)
+            val committed = ratchetState(key, peer, staticKey, peerKey, forSend = false, deviceId)
             // Simultaneous X3DH initiation: both sides sent a
             // first message before receiving the other's, so
             // each built a session on a different root and
@@ -349,7 +763,7 @@ class E2eeService(
                         myDhPub = ownPub!!,
                     )
                     val adoptedClear = attemptRatchetDecrypt(adopted, senderDh, counter, nonce, ct, tag, isV3, x3dhRoot, x3dhDh3)
-                    saveState(peer, adopted)
+                    saveState(key, adopted)
                     if (opkId != 0) consumeOwnOneTimePrekey(opkId)
                     return@withPeerLock adoptedClear
                 }
@@ -372,11 +786,11 @@ class E2eeService(
                     myDhPub = ownPub!!,
                 )
                 val freshClear = attemptRatchetDecrypt(fresh, senderDh, counter, nonce, ct, tag, isV3, x3dhRoot, x3dhDh3)
-                saveState(peer, fresh)
+                saveState(key, fresh)
                 if (isV3 && opkId != 0) consumeOwnOneTimePrekey(opkId)
                 return@withPeerLock freshClear
             }
-            saveState(peer, working)
+            saveState(key, working)
             if (isV3 && opkId != 0) consumeOwnOneTimePrekey(opkId)
             clear
         }
@@ -497,18 +911,37 @@ class E2eeService(
      * start yet another initiation and ping-pong the two
      * sides between roots forever.
      */
-    fun hasEstablishedSession(peerUsername: String): Boolean {
+    fun hasEstablishedSession(peerUsername: String, deviceId: String? = null): Boolean {
         val peer = peerUsername.lowercase()
-        val state = states[peer] ?: secure.getString("e2ee_ratchet_v2_$peer", null)?.let { raw ->
-            runCatching { RatchetState.fromJson(raw) }.getOrNull()
-        }
-        return state?.recvChain != null
+        return stateFor(stateKey(peer, deviceId))?.recvChain != null
     }
 
-    fun resetPeerRatchet(peerUsername: String) {
+    /** True when any session with this peer (legacy or one of
+     * their devices) has a receiving chain. */
+    fun hasAnyEstablishedSession(peerUsername: String): Boolean {
         val peer = peerUsername.lowercase()
-        states.remove(peer)
-        secure.edit().remove("e2ee_ratchet_v2_$peer").apply()
+        if (hasEstablishedSession(peer)) return true
+        return cachedPeerDevices(peer).any { hasEstablishedSession(peer, it.deviceId) }
+    }
+
+    fun resetPeerRatchet(peerUsername: String, deviceId: String? = null) {
+        val peer = peerUsername.lowercase()
+        val key = stateKey(peer, deviceId)
+        states.remove(key)
+        secure.edit().remove("e2ee_ratchet_v2_" + key).apply()
+    }
+
+    /** Drops every session with this peer — legacy and all
+     * device sessions. Used when no session is established
+     * and a resend must start clean on every slot. */
+    fun resetAllPeerRatchets(peerUsername: String) {
+        val peer = peerUsername.lowercase()
+        resetPeerRatchet(peer)
+        cachedPeerDevices(peer).forEach { resetPeerRatchet(peer, it.deviceId) }
+        states.keys.filter { it.startsWith(peer + ":") }.forEach { key ->
+            states.remove(key)
+            secure.edit().remove("e2ee_ratchet_v2_" + key).apply()
+        }
     }
 
     /** Encrypts for one peer, recovering once from a stale key
@@ -547,6 +980,26 @@ class E2eeService(
                 entry.put("m", wrapped)
             }
             if (entry.length() > 0) entries.put(member, entry)
+            // Per-device entries (v3.13.9): the same content
+            // sealed for each of the member's linked devices
+            // under "member#deviceId", so their web can read
+            // group messages too. A device that cannot be
+            // sealed for is skipped — the member's phone still
+            // reads the legacy entry above. Old app versions
+            // ignore the extra keys and keep working.
+            for (device in peerDevices(member)) {
+                val dEntry = JSONObject()
+                if (text.isNotEmpty()) {
+                    encryptForDeviceWithRecovery(member, device.deviceId, text)?.text?.let { dEntry.put("t", it) }
+                }
+                if (!replyTo.isNullOrBlank()) {
+                    encryptForDeviceWithRecovery(member, device.deviceId, replyTo)?.text?.let { dEntry.put("r", it) }
+                }
+                if (!mediaKey.isNullOrBlank()) {
+                    encryptForDeviceWithRecovery(member, device.deviceId, mediaKey)?.text?.let { dEntry.put("m", it) }
+                }
+                if (dEntry.length() > 0) entries.put(member + "#" + device.deviceId, dEntry)
+            }
         }
         if (entries.length() == 0) return null to null
         return ("e2eeg1." + b64url(entries.toString().toByteArray())) to null
@@ -594,22 +1047,71 @@ class E2eeService(
         if (text.isNotEmpty()) encryptForSelf(text)?.let { selfEntry.put("t", it) }
         if (!mediaKey.isNullOrBlank()) encryptForSelf(mediaKey)?.let { selfEntry.put("m", it) }
         if (selfEntry.length() > 0) entries.put(myUsername.lowercase(), selfEntry)
+        // My own other devices (v3.13.9): sealed entries so my
+        // web can read my own stories/group posts. This phone
+        // reads the self entry above.
+        val me = myUsername.lowercase()
+        val myDevice = ownDeviceId()
+        for (device in peerDevices(me)) {
+            if (device.deviceId == myDevice) continue
+            val dEntry = JSONObject()
+            if (text.isNotEmpty()) {
+                encryptForDeviceWithRecovery(me, device.deviceId, text)?.text?.let { dEntry.put("t", it) }
+            }
+            if (!mediaKey.isNullOrBlank()) {
+                encryptForDeviceWithRecovery(me, device.deviceId, mediaKey)?.text?.let { dEntry.put("m", it) }
+            }
+            if (dEntry.length() > 0) entries.put(me + "#" + device.deviceId, dEntry)
+        }
         if (entries.length() == 0) return null to null
         return ("e2eeg1." + b64url(entries.toString().toByteArray())) to null
     }
 
     suspend fun decryptGroup(myUsername: String, sender: String, wire: String): DecryptedGroupText {
         val map = JSONObject(String(b64urlDecode(wire.removePrefix("e2eeg1.")), Charsets.UTF_8))
-        val entry = map.optJSONObject(myUsername.lowercase()) ?: throw IllegalArgumentException("e2ee group: no entry")
-        if (sender.equals(myUsername, true)) {
-            val text = entry.optString("t").takeIf { it.isNotEmpty() }?.let { decryptForSelf(it) }.orEmpty()
-            val media = entry.optString("m").takeIf { it.isNotEmpty() }?.let { decryptForSelf(it) }
-            return DecryptedGroupText(text, null, media)
+        val me = myUsername.lowercase()
+        // Candidate entries (v3.13.9): my device entry first,
+        // then the legacy entry, then any other entry sealed
+        // for one of my devices. The first that decrypts wins.
+        val keys = mutableListOf<String>()
+        ownDeviceId()?.let { keys += me + "#" + it }
+        keys += me
+        val allKeys = map.keys()
+        while (allKeys.hasNext()) {
+            val k = allKeys.next()
+            if (k.startsWith(me + "#") && k !in keys) keys += k
         }
-        val text = entry.optString("t").takeIf { it.isNotEmpty() }?.let { decryptText(sender, it) }.orEmpty()
-        val reply = entry.optString("r").takeIf { it.isNotEmpty() }?.let { runCatching { decryptText(sender, it) }.getOrNull() }
-        val media = entry.optString("m").takeIf { it.isNotEmpty() }?.let { runCatching { decryptText(sender, it) }.getOrNull() }
-        return DecryptedGroupText(text, reply, media)
+        var lastErr: Exception? = null
+        for (key in keys) {
+            val entry = map.optJSONObject(key) ?: continue
+            try {
+                return decryptGroupEntry(sender, me, entry)
+            } catch (e: Exception) {
+                lastErr = e
+            }
+        }
+        throw lastErr ?: IllegalArgumentException("e2ee group: no entry")
+    }
+
+    private suspend fun decryptGroupEntry(sender: String, me: String, entry: JSONObject): DecryptedGroupText {
+        val self = sender.equals(me, true)
+        suspend fun open(wire: String): String? =
+            if (self) {
+                // My own entries arrive two ways: e2ees1 self
+                // entries sealed on this phone, and ratchet
+                // entries sealed by my web for this phone.
+                decryptForSelf(wire) ?: runCatching { decryptText(sender, wire) }.getOrNull()
+            } else {
+                runCatching { decryptText(sender, wire) }.getOrNull()
+            }
+        val tWire = entry.optString("t").takeIf { it.isNotEmpty() }
+        val mWire = entry.optString("m").takeIf { it.isNotEmpty() }
+        val text = tWire?.let { open(it) }
+        val media = mWire?.let { open(it) }
+        if (tWire != null && text == null) throw IllegalArgumentException("e2ee group: entry did not decrypt")
+        if (mWire != null && media == null) throw IllegalArgumentException("e2ee group: media entry did not decrypt")
+        val reply = entry.optString("r").takeIf { it.isNotEmpty() }?.let { open(it) }
+        return DecryptedGroupText(text.orEmpty(), reply, media)
     }
 
     /** Small secure key-value access for photo keys (avatar and
@@ -618,9 +1120,9 @@ class E2eeService(
     fun getSecure(key: String): String? = secure.getString(key, null)
     fun removeSecure(key: String) { secure.edit().remove(key).apply() }
 
-    private suspend fun ratchetState(peer: String, staticKey: ByteArray, peerKeyB64: String, forSend: Boolean): RatchetState {
-        val existing = states[peer] ?: secure.getString("e2ee_ratchet_v2_$peer", null)?.let { raw ->
-            runCatching { RatchetState.fromJson(raw) }.getOrNull()?.also { states[peer] = it }
+    private suspend fun ratchetState(key: String, peer: String, staticKey: ByteArray, peerKeyB64: String, forSend: Boolean, deviceId: String?): RatchetState {
+        val existing = states[key] ?: secure.getString("e2ee_ratchet_v2_" + key, null)?.let { raw ->
+            runCatching { RatchetState.fromJson(raw) }.getOrNull()?.also { states[key] = it }
         }
         if (existing != null) {
             // A state with neither chain established and no
@@ -633,7 +1135,7 @@ class E2eeService(
             val unestablished = existing.sendChain == null && existing.recvChain == null &&
                 existing.peerDhPub == null && existing.x3dhSpkPub == null
             if (forSend && unestablished) {
-                val x3dh = tryX3dhInit(peer, peerKeyB64)
+                val x3dh = tryX3dhInit(peer, peerKeyB64, deviceId)
                 if (x3dh != null) {
                     existing.root = x3dh.root
                     existing.myDhPriv = x3dh.priv
@@ -651,7 +1153,7 @@ class E2eeService(
         var x3dhSpkPub: ByteArray? = null
         var x3dhSpkId = 0
         var x3dhOpkId = 0
-        val x3dh = if (forSend) tryX3dhInit(peer, peerKeyB64) else null
+        val x3dh = if (forSend) tryX3dhInit(peer, peerKeyB64, deviceId) else null
         if (x3dh != null) {
             root = x3dh.root; dhPriv = x3dh.priv; dhPub = x3dh.pub
             x3dhSpkPub = x3dh.spkPub; x3dhSpkId = x3dh.spkId; x3dhOpkId = x3dh.opkId
@@ -666,8 +1168,8 @@ class E2eeService(
         // static-root state behind every failed first
         // decrypt, and the next send would build on it.
         if (forSend) {
-            states[peer] = created
-            saveState(peer, created)
+            states[key] = created
+            saveState(key, created)
         }
         return created
     }
@@ -705,9 +1207,12 @@ class E2eeService(
     private data class RatchetStep(val key: ByteArray, val counter: Int, val spkId: Int, val opkId: Int)
     private data class X3dhInit(val root: ByteArray, val priv: ByteArray, val pub: ByteArray, val spkPub: ByteArray, val spkId: Int, val opkId: Int)
 
-    private suspend fun tryX3dhInit(peer: String, peerKeyB64: String): X3dhInit? {
+    private suspend fun tryX3dhInit(peer: String, peerKeyB64: String, deviceId: String?): X3dhInit? {
         val token = tokenProvider() ?: return null
-        val bundle = runCatching { api.fetchPrekeyBundle(token, peer) }.getOrNull() ?: return null
+        val bundle = runCatching {
+            if (deviceId == null) api.fetchPrekeyBundle(token, peer)
+            else api.fetchDevicePrekeyBundle(token, deviceId)
+        }.getOrNull() ?: return null
         return runCatching {
             val spkPub = Base64.decode(bundle.signedPrekey, Base64.DEFAULT)
             val ekPriv = randomBytes(32); val ekPub = publicFromPrivate(ekPriv)
@@ -781,6 +1286,7 @@ class E2eeService(
             spkId = j.optInt("spkId", 0)
             spkSeed = j.optString("spkSeed").takeIf { it.isNotBlank() }?.let { Base64.decode(it, Base64.DEFAULT) }
             nextOpkId = j.optInt("nextOpkId", 1)
+            nextDeviceOpkId = j.optInt("nextDeviceOpkId", DEVICE_OPK_BASE + 1)
             j.optJSONObject("opks")?.let { opks -> for (key in opks.keys()) opkSeeds[key.toInt()] = Base64.decode(opks.getString(key), Base64.DEFAULT) }
         }
     }
@@ -789,7 +1295,7 @@ class E2eeService(
         val opks = JSONObject()
         opkSeeds.forEach { (id, seed) -> opks.put(id.toString(), Base64.encodeToString(seed, Base64.NO_WRAP)) }
         val j = JSONObject().put("spkId", spkId).put("spkSeed", spkSeed?.let { Base64.encodeToString(it, Base64.NO_WRAP) })
-            .put("nextOpkId", nextOpkId).put("opks", opks)
+            .put("nextOpkId", nextOpkId).put("nextDeviceOpkId", nextDeviceOpkId).put("opks", opks)
         secure.edit().putString("e2ee_prekeys_v1", j.toString()).commit()
     }
 
@@ -799,19 +1305,28 @@ class E2eeService(
         opkSeeds.remove(opkId)
         savePrekeys()
         val now = System.currentTimeMillis()
+        if (opkId >= DEVICE_OPK_BASE) {
+            // A device one-time key was spent: top the device
+            // pool up (throttled, like the legacy pool).
+            if (now - prefs.getLong("e2ee_device_prekey_topup_at_v1", 0) >= 10 * 60 * 1000L) {
+                prefs.edit().putLong("e2ee_device_prekey_topup_at_v1", now).apply()
+                ensureDevicePrekeys(force = true)
+            }
+            return
+        }
         if (now - prefs.getLong("flutter.e2ee_prekey_topup_at_v1", 0) >= 10 * 60 * 1000L) {
             prefs.edit().putLong("flutter.e2ee_prekey_topup_at_v1", now).apply()
             ensurePrekeys(force = true)
         }
     }
 
-    private fun saveState(peer: String, state: RatchetState) {
-        states[peer] = state
-        secure.edit().putString("e2ee_ratchet_v2_$peer", state.toJson().toString()).commit()
+    private fun saveState(key: String, state: RatchetState) {
+        states[key] = state
+        secure.edit().putString("e2ee_ratchet_v2_" + key, state.toJson().toString()).commit()
     }
 
-    private suspend fun <T> withPeerLock(peer: String, block: suspend () -> T): T =
-        peerLocks.computeIfAbsent(peer) { Mutex() }.withLock { block() }
+    private suspend fun <T> withPeerLock(key: String, block: suspend () -> T): T =
+        peerLocks.computeIfAbsent(key) { Mutex() }.withLock { block() }
 
     private fun chainStep(chain: ByteArray): Pair<ByteArray, ByteArray> =
         hmac(chain, byteArrayOf(1)) to hmac(chain, byteArrayOf(2))

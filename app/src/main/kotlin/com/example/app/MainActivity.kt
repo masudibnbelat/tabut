@@ -50,6 +50,7 @@ class MainActivity : ComponentActivity() {
         // Returning to the app: reconnect at once instead of
         // waiting out the socket backoff.
         app.socket.reconnectNow()
+        app.deviceSocket.reconnectNow()
     }
 
     /** A tapped FCM notification carries its routing in intent

@@ -5,9 +5,11 @@ import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
 
 /**
- * Receives FCM pushes while the app process is alive (for a
- * fully closed app Android shows the server's notification
- * payload itself and MainActivity routes the tap).
+ * Receives FCM pushes. Server 1.5.1 sends data-only pushes,
+ * so this handler always runs (even for a closed app) and
+ * the app itself decides what notification to show — the
+ * decrypted sender + text for real messages, nothing for
+ * control envelopes.
  *
  * A `call` push is the push-to-ring wake-up: the server holds
  * the call offer for up to 30 seconds, so we reconnect the
@@ -36,6 +38,12 @@ class TabutMessagingService : FirebaseMessagingService() {
             val session = app?.authRepository?.session?.value
             if (session != null) app.socket.connect(session.token, session.username)
             app?.socket?.reconnectNow()
+            // The device slot too: stored per-device envelopes
+            // and sync copies sync on its reconnect.
+            if (session != null && app.e2eeService.ownDeviceReady()) {
+                app.e2eeService.ownDeviceId()?.let { app.deviceSocket.connect(session.token, session.username, it) }
+            }
+            app?.deviceSocket?.reconnectNow()
         }
 
         when (type) {
@@ -69,12 +77,38 @@ class TabutMessagingService : FirebaseMessagingService() {
             }
             "message" -> {
                 if (chatId.isNotBlank()) {
-                    MessageNotifier.notifyMessage(
-                        applicationContext,
-                        chatId,
-                        fromUser.ifBlank { "Tabut" },
-                        message.notification?.body ?: data["preview"] ?: "New message",
-                    )
+                    // The push itself carries no readable text
+                    // (the message is end-to-end encrypted):
+                    // the socket reconnect above syncs the
+                    // stored envelope and the receive path
+                    // posts the real notification with the
+                    // sender and the decrypted text. Posting a
+                    // generic alert here too would duplicate
+                    // it — and pushes also fire for control
+                    // envelopes (reactions, edits, timer
+                    // changes) that have no visible message.
+                    // So: wait for the sync, then post a
+                    // generic alert only if a real unread
+                    // message is sitting there unannounced.
+                    val pushAt = System.currentTimeMillis()
+                    val context = applicationContext
+                    kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                        kotlinx.coroutines.delay(10_000)
+                        val repo = app?.chatRepository ?: return@launch
+                        if (com.example.app.data.repository.ChatRepository.currentOpenChatId == chatId) return@launch
+                        if (MessageNotifier.lastClearedAt(chatId) > pushAt) return@launch
+                        if (MessageNotifier.lastNotifiedAt(chatId) > pushAt - 30_000) return@launch
+                        val unread = runCatching { repo.hasUnread(chatId) }.getOrDefault(false)
+                        val synced = MessageNotifier.lastActivityAt(chatId) > pushAt
+                        if (unread || !synced) {
+                            MessageNotifier.notifyMessage(
+                                context,
+                                chatId,
+                                fromUser.ifBlank { "Tabut" },
+                                "New message",
+                            )
+                        }
+                    }
                 }
             }
             else -> {

@@ -136,6 +136,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Color
@@ -843,29 +844,50 @@ fun ChatScreen(
                 // profile, where the timer is changed.
                 if (disappearingSeconds > 0) {
                     val timerText = com.example.app.ui.components.disappearingShortLabel(disappearingSeconds)
+                    // Small dashed-ring badge: the ring reads
+                    // as a timer at a glance without taking
+                    // header space from the call buttons. The
+                    // touch area stays comfortable (36dp)
+                    // while the visible ring is 24dp.
                     Box(
-                        Modifier.size(34.dp).clip(CircleShape)
-                            .background(TabutColors.Blue.copy(alpha = 0.14f))
-                            .border(1.dp, TabutColors.Blue.copy(alpha = 0.4f), CircleShape)
-                            .clickableScale(0.92f) {
-                                if (contact.kind == "group") groupInfoOpen = true else onOpenProfile()
-                            },
+                        Modifier.size(36.dp).clickableScale(0.92f) {
+                            if (contact.kind == "group") groupInfoOpen = true else onOpenProfile()
+                        },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text(
-                            timerText,
-                            color = TabutColors.Blue,
-                            fontSize = if (timerText.length > 3) 11.sp else 12.sp,
-                            fontWeight = FontWeight.W700,
-                            maxLines = 1,
-                        )
+                        Box(
+                            Modifier.size(24.dp).clip(CircleShape)
+                                .background(TabutColors.Blue.copy(alpha = 0.14f))
+                                .drawBehind {
+                                    drawCircle(
+                                        color = TabutColors.Blue.copy(alpha = 0.55f),
+                                        radius = size.minDimension / 2 - 0.75.dp.toPx(),
+                                        style = androidx.compose.ui.graphics.drawscope.Stroke(
+                                            width = 1.2.dp.toPx(),
+                                            pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(
+                                                floatArrayOf(3.5.dp.toPx(), 2.5.dp.toPx()),
+                                            ),
+                                        ),
+                                    )
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                timerText,
+                                color = TabutColors.Blue,
+                                fontSize = if (timerText.length > 3) 8.5.sp else 10.sp,
+                                fontWeight = FontWeight.W700,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
                     }
                 }
                 // Calls exist for people and groups only — a
                 // note or a pending request has nobody to ring.
                 if (contact.kind == "chat" || contact.kind == "group") {
-                    IconButton(onClick = { onCall(false) }, modifier = Modifier.size(37.dp)) { Icon(Icons.Outlined.Phone, "Voice call") }
-                    IconButton(onClick = { onCall(true) }, modifier = Modifier.size(37.dp)) { Icon(Icons.Outlined.Videocam, "Video call") }
+                    IconButton(onClick = { onCall(false) }, modifier = Modifier.size(48.dp)) { Icon(Icons.Outlined.Phone, "Voice call", Modifier.size(27.dp)) }
+                    IconButton(onClick = { onCall(true) }, modifier = Modifier.size(48.dp)) { Icon(Icons.Outlined.Videocam, "Video call", Modifier.size(27.dp)) }
                 }
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)

@@ -5,6 +5,7 @@ import com.example.app.data.model.AuthResult
 import com.example.app.data.model.Presence
 import com.example.app.data.model.PrekeyBundle
 import com.example.app.data.model.PublicProfile
+import com.example.app.data.model.ServerDevice
 import com.example.app.data.model.LiveKitToken
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -29,8 +30,9 @@ object ApiConfig {
     const val LONG_TIMEOUT_SECONDS = 60L
     const val SHORT_TIMEOUT_SECONDS = 20L
 
-    fun websocketUrl(token: String): String =
-        "$WS_URL?token=${android.net.Uri.encode(token)}"
+    fun websocketUrl(token: String, deviceId: String? = null): String =
+        if (deviceId.isNullOrBlank()) "$WS_URL?token=$token"
+        else "$WS_URL?token=$token&device_id=${android.net.Uri.encode(deviceId)}"
 }
 
 class ApiClient(
@@ -173,6 +175,99 @@ class ApiClient(
             )
         } catch (e: ApiException) {
             if (e.statusCode == 404) null else throw e
+        }
+    }
+
+    // ---- Multi-device (server 1.5.0) -------------------------------------
+    // The phone registers itself as a device (same identity key
+    // as the legacy slot) and approves the web's device after
+    // the QR scan. Senders seal one envelope per device.
+
+    suspend fun registerDevice(
+        token: String,
+        deviceId: String,
+        name: String,
+        platform: String,
+        publicKey: String,
+    ): JSONObject = withContext(Dispatchers.IO) {
+        post(
+            "/devices/register",
+            JSONObject()
+                .put("device_id", deviceId)
+                .put("name", name)
+                .put("platform", platform)
+                .put("public_key", publicKey),
+            token,
+        )
+    }
+
+    suspend fun listDevices(token: String): List<ServerDevice> = withContext(Dispatchers.IO) {
+        parseDevices(get("/devices", token).optJSONArray("devices"))
+    }
+
+    suspend fun approveDevice(token: String, deviceId: String): Unit = withContext(Dispatchers.IO) {
+        post("/devices/" + android.net.Uri.encode(deviceId) + "/approve", JSONObject(), token)
+        Unit
+    }
+
+    suspend fun deleteDevice(token: String, deviceId: String): Unit = withContext(Dispatchers.IO) {
+        delete("/devices/" + android.net.Uri.encode(deviceId), token)
+        Unit
+    }
+
+    suspend fun uploadDevicePrekeys(
+        token: String,
+        deviceId: String,
+        signedPrekey: JSONObject?,
+        oneTimePrekeys: List<JSONObject>,
+    ): Int = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("one_time_prekeys", JSONArray(oneTimePrekeys))
+        if (signedPrekey != null) body.put("signed_prekey", signedPrekey)
+        post("/devices/" + android.net.Uri.encode(deviceId) + "/prekeys", body, token).optInt("onetime_count", 0)
+    }
+
+    suspend fun fetchDevicePrekeyBundle(token: String, deviceId: String): PrekeyBundle? = withContext(Dispatchers.IO) {
+        try {
+            val data = get("/devices/" + android.net.Uri.encode(deviceId) + "/prekeys", token)
+            val spk = data.optJSONObject("signed_prekey") ?: return@withContext null
+            val spkKey = spk.optString("public_key").takeIf { it.isNotBlank() } ?: return@withContext null
+            val opk = data.optJSONObject("one_time_prekey")
+            PrekeyBundle(
+                signedPrekeyId = spk.optInt("id", 0),
+                signedPrekey = spkKey,
+                oneTimePrekeyId = opk?.optInt("id"),
+                oneTimePrekey = opk?.optString("public_key")?.takeIf { it.isNotBlank() },
+                onetimeRemaining = data.optInt("onetime_remaining", 0),
+            )
+        } catch (e: ApiException) {
+            if (e.statusCode == 404) null else throw e
+        }
+    }
+
+    /** Approved devices of any user — public, like the legacy
+     * public-key endpoint. This is what a sender seals for. */
+    suspend fun listUserDevices(username: String): List<ServerDevice> = withContext(Dispatchers.IO) {
+        try {
+            parseDevices(get("/users/" + android.net.Uri.encode(username.lowercase()) + "/devices").optJSONArray("devices"))
+        } catch (e: ApiException) {
+            if (e.statusCode == 404) emptyList() else throw e
+        }
+    }
+
+    private fun parseDevices(array: JSONArray?): List<ServerDevice> {
+        if (array == null) return emptyList()
+        return (0 until array.length()).mapNotNull { i ->
+            val item = array.optJSONObject(i) ?: return@mapNotNull null
+            val id = item.optString("device_id").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            ServerDevice(
+                deviceId = id,
+                name = item.optString("name").takeIf { it.isNotBlank() && it != "null" },
+                platform = item.optString("platform").takeIf { it.isNotBlank() && it != "null" },
+                publicKey = item.optString("public_key"),
+                approved = item.optBoolean("approved", false),
+                createdAt = item.optLong("created_at", 0L),
+                lastSeenAt = if (item.isNull("last_seen_at")) null else item.optLong("last_seen_at"),
+            )
         }
     }
 
@@ -338,8 +433,12 @@ class ApiClient(
         fileName: String? = null,
         durationSec: Int = 0,
         waveform: String = "",
+        mid: String? = null,
     ): JSONObject = withContext(Dispatchers.IO) {
         val body = JSONObject().put("text", text)
+        // Logical id (v3.13.9): my other devices file the
+        // server echo under this id instead of duplicating.
+        mid?.let { body.put("mid", it) }
         replyTo?.let { body.put("reply_to", it) }
         replySender?.let { body.put("reply_sender", it) }
         if (replyMine) body.put("reply_mine", true)
@@ -498,6 +597,12 @@ class ApiClient(
     private suspend fun get(path: String, token: String? = null): JSONObject {
         val builder = Request.Builder().url("${ApiConfig.BASE_URL}$path").get()
         token?.let { builder.header("Authorization", "Bearer $it") }
+        return execute(builder.build())
+    }
+
+    private suspend fun delete(path: String, token: String?): JSONObject {
+        val builder = Request.Builder().url(ApiConfig.BASE_URL + path).delete()
+        token?.let { builder.header("Authorization", "Bearer " + it) }
         return execute(builder.build())
     }
 

@@ -597,8 +597,13 @@ fun TabutRoot(app: TabutApplication, inPip: Boolean = false) {
                         },
                     )
                     "devicescan" -> com.example.app.ui.screens.DeviceLinkScanScreen(
+                        api = app.api,
+                        token = session?.token.orEmpty(),
                         onBack = { deviceScanOpen = false },
-                        onLinked = { deviceScanOpen = false },
+                        onLinked = {
+                            deviceScanOpen = false
+                            scope.launch { app.chatRepository.refreshDevices() }
+                        },
                     )
                     "search" -> SearchScreen(
                         repository = app.chatRepository,

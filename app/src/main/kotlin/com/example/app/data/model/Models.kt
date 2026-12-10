@@ -56,6 +56,19 @@ data class PrekeyBundle(
     val onetimeRemaining: Int,
 )
 
+/** One registered device of an account (server 1.5.0). The phone
+ * registers itself as a device too, with its existing identity
+ * key, so senders can seal one envelope per device. */
+data class ServerDevice(
+    val deviceId: String,
+    val name: String?,
+    val platform: String?,
+    val publicKey: String,
+    val approved: Boolean,
+    val createdAt: Long = 0L,
+    val lastSeenAt: Long? = null,
+)
+
 @Serializable
 data class Session(
     val token: String,
@@ -219,7 +232,20 @@ data class IncomingMessage(
     val mediaKeyWire: String? = null,
     val viewOnce: Boolean = false,
     val waveform: List<Double> = emptyList(),
-)
+    // Multi-device (server 1.5.0): [id] is the wire frame id,
+    // unique per slot; [logicalId] is the sender's message id
+    // carried inside the envelope ("mid"), shared by every
+    // per-device copy of the same message so copies dedup to
+    // one stored message. [sync] marks a copy of my own sent
+    // message from another of my devices; [viaDevice] says the
+    // frame arrived on this phone's device socket, so its ack
+    // must go back on that same socket.
+    val logicalId: String = "",
+    val sync: Boolean = false,
+    val viaDevice: Boolean = false,
+) {
+    val effectiveId: String get() = logicalId.ifBlank { id }
+}
 
 @Serializable
 data class OutgoingMessage(
@@ -239,6 +265,14 @@ data class OutgoingMessage(
     val mediaKeyWire: String? = null,
     val viewOnce: Boolean = false,
     val waveform: List<Double> = emptyList(),
+    // Multi-device (server 1.5.0): [id] is this frame's wire id
+    // (unique per slot — the server dedups on it), [logicalId]
+    // is the stored message's id shared by all its frames.
+    // [toDevice] seals this frame for one device only; [sync]
+    // marks a copy of my own sent message for my other device.
+    val toDevice: String? = null,
+    val sync: Boolean = false,
+    val logicalId: String? = null,
 )
 
 fun usernameError(value: String): String? {

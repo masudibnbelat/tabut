@@ -549,6 +549,17 @@ class LiveKitCallManager(
         scope.launch {
             room?.localParticipant?.setCameraEnabled(!s.cameraOn)
             refreshTracks()
+            if (!s.cameraOn) {
+                // Turning the camera back on republishes
+                // asynchronously; poll until the preview
+                // track is back instead of trusting one
+                // immediate refresh.
+                repeat(20) {
+                    if (!_state.value.cameraOn || _state.value.localVideo != null) return@launch
+                    kotlinx.coroutines.delay(400)
+                    refreshTracks()
+                }
+            }
         }
     }
 
@@ -673,22 +684,28 @@ class LiveKitCallManager(
         if (video && _state.value.cameraOn) {
             scope.launch {
                 runCatching { newRoom.localParticipant.setCameraEnabled(true) }
-                // The pre-connect publish can land without a
-                // local-participant event firing, leaving the
-                // preview state empty while the camera is in
-                // fact on. Poll briefly until the publication
-                // shows up (or the user turns the camera off).
-                repeat(16) {
-                    if (room !== newRoom || !_state.value.cameraOn) return@launch
+                // The camera publication can land without any
+                // event reaching us (pre-connect enables, slow
+                // joins, an events collector that died on an
+                // exception), leaving the preview black while
+                // the call rings. So do not trust events
+                // alone: keep polling for the publication for
+                // as long as this call wants the camera, and
+                // re-assert the enable every few seconds
+                // until the track is really there. Stops the
+                // moment the preview appears, the user turns
+                // the camera off, or the call ends.
+                var ticks = 0
+                while (room === newRoom && _state.value.cameraOn &&
+                    _state.value.phase !in listOf(CallPhase.IDLE, CallPhase.ENDED)
+                ) {
                     refreshTracks()
-                    if (_state.value.localVideo != null) return@launch
-                    kotlinx.coroutines.delay(300)
-                }
-                // Still nothing after ~5s: one retry, in case
-                // the first enable raced the room setup.
-                if (room === newRoom && _state.value.cameraOn && _state.value.localVideo == null) {
-                    runCatching { newRoom.localParticipant.setCameraEnabled(true) }
-                    refreshTracks()
+                    if (_state.value.localVideo != null) break
+                    ticks++
+                    if (ticks % 10 == 0) {
+                        runCatching { newRoom.localParticipant.setCameraEnabled(true) }
+                    }
+                    kotlinx.coroutines.delay(500)
                 }
             }
         }
@@ -848,13 +865,26 @@ class LiveKitCallManager(
             remoteVideo = remoteVideos.firstOrNull(),
             remoteVideos = remoteVideos,
             remoteAudio = publications.values.firstOrNull { it.kind == Track.Kind.AUDIO }?.track,
-            localVideo = local.getTrackPublication(Track.Source.CAMERA)?.track as? VideoTrack,
+            // getTrackPublication can miss a just-created
+            // publication; fall back to scanning the
+            // publications map for the camera source.
+            localVideo = (local.getTrackPublication(Track.Source.CAMERA)?.track
+                ?: local.trackPublications.values.firstOrNull { it.source == Track.Source.CAMERA }?.track) as? VideoTrack,
             localAudio = local.getTrackPublication(Track.Source.MICROPHONE)?.track,
             // Before CONNECTED the SDK may not have created
             // the camera publication yet; keep the intended
             // camera state instead of flipping it off.
             cameraOn = if (_state.value.phase == CallPhase.CONNECTED) local.isCameraEnabled() else _state.value.cameraOn,
-            muted = !local.isMicrophoneEnabled(),
+            // Same for the mic: before the microphone
+            // publication exists isMicrophoneEnabled() reads
+            // false, which flipped the call to "muted" (and
+            // kept the mic off after connect) even though
+            // the user never muted.
+            muted = if (local.getTrackPublication(Track.Source.MICROPHONE) != null) {
+                !local.isMicrophoneEnabled()
+            } else {
+                _state.value.muted
+            },
         )
         // A camera that subscribed after the last quality
         // change still gets the current receive cap.
