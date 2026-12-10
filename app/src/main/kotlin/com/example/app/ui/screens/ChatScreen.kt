@@ -784,6 +784,32 @@ fun ChatScreen(
                     IconButton(onClick = onBack, modifier = Modifier.size(40.dp)) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") }
                 },
                 actions = {
+                    // Auto-delete on: a small round badge with
+                    // just the timer number ("1h", "30m", "7d")
+                    // sits before the call buttons — no banner
+                    // over the messages. Tapping it opens the
+                    // profile, where the timer is changed.
+                    if (disappearingSeconds > 0) {
+                        val timerText = com.example.app.ui.components.disappearingShortLabel(disappearingSeconds)
+                        Box(
+                            Modifier.size(30.dp).clip(CircleShape)
+                                .background(TabutColors.Blue.copy(alpha = 0.14f))
+                                .border(1.dp, TabutColors.Blue.copy(alpha = 0.4f), CircleShape)
+                                .clickableScale(0.92f) {
+                                    if (contact.kind == "group") groupInfoOpen = true else onOpenProfile()
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                timerText,
+                                color = TabutColors.Blue,
+                                fontSize = if (timerText.length > 3) 10.sp else 11.sp,
+                                fontWeight = FontWeight.W700,
+                                maxLines = 1,
+                            )
+                        }
+                        Spacer(Modifier.width(2.dp))
+                    }
                     // Calls exist for people and groups only — a
                     // note or a pending request has nobody to ring.
                     if (contact.kind == "chat" || contact.kind == "group") {
@@ -964,14 +990,10 @@ fun ChatScreen(
                     Text("Request sent — waiting for a reply", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
-            if (disappearingSeconds > 0) {
-                Box(
-                    Modifier.then(selectionBlur).fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.7f)).padding(vertical = 7.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text("Messages disappear after ${com.example.app.ui.components.disappearingLabel(disappearingSeconds)}", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
+            // No full-width banner for the auto-delete timer:
+            // the header carries a small round badge with just
+            // the timer number instead (see the TopAppBar
+            // actions), so the chat itself stays clean.
             if (screenProtected) {
                 Box(
                     Modifier.then(selectionBlur).fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.7f)).padding(vertical = 7.dp),

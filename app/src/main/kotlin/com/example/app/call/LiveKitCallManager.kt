@@ -478,7 +478,14 @@ class LiveKitCallManager(
         e2eeOptions.keyProvider.setSharedKey(key)
         val newRoom = LiveKit.create(
             appContext,
-            RoomOptions(adaptiveStream = true, dynacast = true, e2eeOptions = e2eeOptions),
+            // adaptiveStream stays OFF: while a track is
+            // auto-managed, the SDK ignores setVideoQuality,
+            // so our network-driven receive caps (HD on a
+            // clear link, low layer on a slow one) would
+            // silently do nothing. Manual caps own receive
+            // quality; dynacast still pauses layers nobody
+            // is watching.
+            RoomOptions(adaptiveStream = false, dynacast = true, e2eeOptions = e2eeOptions),
             LiveKitOverrides(audioOptions = AudioOptions(audioHandler = audioHandler)),
         ).also { room = it }
         // Publish three simulcast layers (720p + 360p + 180p)

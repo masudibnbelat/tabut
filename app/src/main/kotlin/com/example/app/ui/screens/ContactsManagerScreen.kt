@@ -58,7 +58,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /** One phone contact with every number it carries. */
-data class PhoneContact(val name: String, val phones: List<String>, val photoUri: Uri?)
+data class PhoneContact(val id: Long, val name: String, val phones: List<String>, val photoUri: Uri?)
 
 /**
  * Contacts manager, the same shape as the photo/video
@@ -146,7 +146,7 @@ fun ContactsManagerScreen(onBack: () -> Unit, onPick: (PhoneContact) -> Unit) {
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 8.dp),
                     ) {
-                        items(filtered, key = { it.name + "|" + it.phones.joinToString(",") }) { contact ->
+                        items(filtered, key = { it.id }) { contact ->
                             ListRowCard(
                                 title = contact.name,
                                 subtitle = if (contact.phones.size == 1) contact.phones.first()
@@ -215,7 +215,7 @@ private fun loadPhoneContacts(context: android.content.Context): List<PhoneConta
                     ?.let { runCatching { Uri.parse(it) }.getOrNull() }
                 val existing = byId[id]
                 byId[id] = if (existing == null) {
-                    PhoneContact(name, listOf(number), photo)
+                    PhoneContact(id, name, listOf(number), photo)
                 } else {
                     existing.copy(
                         phones = if (number in existing.phones) existing.phones else existing.phones + number,
