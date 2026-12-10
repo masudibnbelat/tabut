@@ -3,6 +3,10 @@ package com.example.app.notify
 import com.example.app.TabutApplication
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /**
  * Receives FCM pushes. Server 1.5.1 sends data-only pushes,
@@ -92,8 +96,8 @@ class TabutMessagingService : FirebaseMessagingService() {
                     // message is sitting there unannounced.
                     val pushAt = System.currentTimeMillis()
                     val context = applicationContext
-                    kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
-                        kotlinx.coroutines.delay(10_000)
+                    CoroutineScope(Dispatchers.IO).launch {
+                        delay(10_000)
                         val repo = app?.chatRepository ?: return@launch
                         if (com.example.app.data.repository.ChatRepository.currentOpenChatId == chatId) return@launch
                         if (MessageNotifier.lastClearedAt(chatId) > pushAt) return@launch
