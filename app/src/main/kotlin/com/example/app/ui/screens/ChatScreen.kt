@@ -2269,7 +2269,6 @@ private fun TextRepeaterSheet(onDismiss: () -> Unit, onInsert: (String) -> Unit)
  * text. A message with no list lines renders exactly as
  * before.
  */
-@Composable
 /**
  * Counts the emoji in [text] when the whole message is
  * emoji (and spaces) — 0 when any other character rides
@@ -2303,6 +2302,7 @@ private fun emojiOnlyCount(text: String): Int {
     return count
 }
 
+@Composable
 private fun MessageBodyText(
     text: String,
     textColor: Color,
