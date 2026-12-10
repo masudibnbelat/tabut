@@ -179,8 +179,17 @@ class TabutApplication : Application() {
                         // sync copies reach this phone live.
                         // The legacy socket above keeps calls,
                         // FCM wake-ups and old clients working.
+                        // Connect whenever a device id exists
+                        // (v3.14.4): gating on ownDeviceReady()
+                        // left the device socket down after a
+                        // process restart inside the registration
+                        // throttle window, so web sync copies
+                        // never arrived. If the server no longer
+                        // knows this device it refuses the
+                        // socket, and the DeviceRefused handler
+                        // re-registers and reconnects.
                         val phoneDeviceId = e2eeService.ownDeviceId()
-                        if (e2eeService.ownDeviceReady() && phoneDeviceId != null) {
+                        if (phoneDeviceId != null) {
                             deviceSocket.connect(session.token, session.username, phoneDeviceId)
                             deviceSocket.reconnectNow()
                         }

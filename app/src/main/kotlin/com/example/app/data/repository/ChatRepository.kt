@@ -669,8 +669,11 @@ class ChatRepository(
         // are built with a placeholder media id and stamped
         // with the real one after the upload.
         val preFrames = if (groupContact != null) null else buildMediaFrames(to, id, kind, "", material)
+        // WithSelf (v3.14.4): my own web device gets an entry
+        // too, so group media sent from this phone shows on
+        // desktop instead of "Couldn't decrypt this media".
         val (groupCipher, groupBlockedBy) = if (groupContact != null) {
-            e2ee.encryptGroupDetailed(groupMembers, "", null, material)
+            e2ee.encryptGroupWithSelf(groupMembers, _owner.value, "", material)
         } else null to null
         val encrypted = preFrames != null || groupCipher != null
         if (!encrypted) {
@@ -1125,7 +1128,10 @@ class ChatRepository(
         val owner = _owner.value
         val members = freshGroupMembers(groupId, existing)
         members.forEach { e2ee.warmPeerKey(it) }
-        val (cipher, blockedBy) = e2ee.encryptGroupDetailed(members, text, reply?.preview)
+        // WithSelf (v3.14.4): my own web device gets an entry
+        // too, so group text sent from this phone syncs to
+        // desktop instead of showing as undecryptable there.
+        val (cipher, blockedBy) = e2ee.encryptGroupWithSelf(members, owner, text, null, reply?.preview)
         if (cipher == null) {
             val blocked = ChatMessage(
                 id = "g${System.currentTimeMillis()}",
@@ -1289,7 +1295,7 @@ class ChatRepository(
         val existing = dao.contact(_owner.value, "group-$groupId")?.toContact()
         val members = freshGroupMembers(groupId, existing)
         members.forEach { e2ee.warmPeerKey(it) }
-        val (cipher, blockedBy) = e2ee.encryptGroupDetailed(members, payload.toString())
+        val (cipher, blockedBy) = e2ee.encryptGroupWithSelf(members, _owner.value, payload.toString())
         if (cipher == null) {
             if (notify) {
                 _warnings.tryEmit(

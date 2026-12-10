@@ -340,6 +340,26 @@ class E2eeService(
         if (deviceReady && !force) return true
         return deviceMutex.withLock {
             if (deviceReady && !force) return@withLock true
+            // A registration that already succeeded stays ready
+            // across process restarts (v3.14.4): deviceReady is
+            // in-memory, so without this the 10-minute attempt
+            // throttle below left a freshly restarted app with
+            // deviceReady=false — its device socket never
+            // connected and web sync copies queued on the
+            // server, looking exactly like "sync doesn't work".
+            // The persisted identity key must still match, so a
+            // reinstall with restored prefs re-registers below.
+            val persistedId = secure.getString("e2ee_phone_device_id_v1", null)
+            val persistedPub = prefs.getString("e2ee_device_pub_v1", null)
+            val currentPub = ownPub?.let { Base64.encodeToString(it, Base64.NO_WRAP) }
+            if (!force && prefs.getBoolean("e2ee_device_ready_v1", false) &&
+                !persistedId.isNullOrBlank() && persistedPub != null && persistedPub == currentPub
+            ) {
+                ownDeviceIdCache = persistedId
+                deviceReady = true
+                ensureDevicePrekeys(force = false)
+                return@withLock true
+            }
             val now = System.currentTimeMillis()
             if (!force && now - prefs.getLong("e2ee_device_attempt_at_v1", 0) < 10 * 60 * 1000L) {
                 return@withLock deviceReady
@@ -382,6 +402,10 @@ class E2eeService(
                 runCatching { api.approveDevice(token, deviceId) }.getOrElse { return@withLock false }
             }
             deviceReady = true
+            prefs.edit()
+                .putBoolean("e2ee_device_ready_v1", true)
+                .putString("e2ee_device_pub_v1", pubB64)
+                .apply()
             ownDevicesCache = null
             ensureDevicePrekeys(force = false)
             true
@@ -1055,14 +1079,15 @@ class E2eeService(
      * this: every viewer in the audience gets an entry, and the
      * author can still read their own story.
      */
-    suspend fun encryptGroupWithSelf(members: List<String>, myUsername: String, text: String, mediaKey: String? = null): Pair<String?, String?> {
-        val (cipher, blockedBy) = encryptGroupDetailed(members, text, null, mediaKey)
+    suspend fun encryptGroupWithSelf(members: List<String>, myUsername: String, text: String, mediaKey: String? = null, replyTo: String? = null): Pair<String?, String?> {
+        val (cipher, blockedBy) = encryptGroupDetailed(members, text, replyTo, mediaKey)
         if (cipher == null && members.isNotEmpty()) return null to blockedBy
         val entries = if (cipher != null) {
             JSONObject(String(b64urlDecode(cipher.removePrefix("e2eeg1.")), Charsets.UTF_8))
         } else JSONObject()
         val selfEntry = JSONObject()
         if (text.isNotEmpty()) encryptForSelf(text)?.let { selfEntry.put("t", it) }
+        if (!replyTo.isNullOrBlank()) encryptForSelf(replyTo)?.let { selfEntry.put("r", it) }
         if (!mediaKey.isNullOrBlank()) encryptForSelf(mediaKey)?.let { selfEntry.put("m", it) }
         if (selfEntry.length() > 0) entries.put(myUsername.lowercase(), selfEntry)
         // My own other devices (v3.13.9): sealed entries so my
@@ -1075,6 +1100,9 @@ class E2eeService(
             val dEntry = JSONObject()
             if (text.isNotEmpty()) {
                 encryptForDeviceWithRecovery(me, device.deviceId, text)?.text?.let { dEntry.put("t", it) }
+            }
+            if (!replyTo.isNullOrBlank()) {
+                encryptForDeviceWithRecovery(me, device.deviceId, replyTo)?.text?.let { dEntry.put("r", it) }
             }
             if (!mediaKey.isNullOrBlank()) {
                 encryptForDeviceWithRecovery(me, device.deviceId, mediaKey)?.text?.let { dEntry.put("m", it) }
