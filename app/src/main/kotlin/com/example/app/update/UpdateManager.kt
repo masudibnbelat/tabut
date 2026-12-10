@@ -37,6 +37,7 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.coroutineContext
 
 enum class UpdatePhase {
@@ -80,6 +81,15 @@ private data class ReleaseInfo(
 private class UpdateException(message: String) : Exception(message)
 
 /**
+ * A downloaded APK failed verification (integrity, package,
+ * version or signing key). Unlike a network failure this is
+ * deterministic — downloading the same release again would
+ * fail the same way — so the automatic path must not retry
+ * it every minute.
+ */
+private class VerifyException(message: String) : Exception(message)
+
+/**
  * Automatic updates from GitHub Releases.
  *
  * Flow: when the app opens, this checks the GitHub releases of
@@ -94,7 +104,13 @@ private class UpdateException(message: String) : Exception(message)
  * as the installed app — so Android never rejects the install
  * for a reason the app could have known about first.
  */
-class UpdateManager(context: Context) {
+class UpdateManager(
+    context: Context,
+    // True while a call is active: an automatic download
+    // waits for the call to end instead of competing with
+    // it for the network. Manual downloads never wait.
+    private val callActive: () -> Boolean = { false },
+) {
 
     private val appContext: Context = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -118,8 +134,21 @@ class UpdateManager(context: Context) {
 
     private var job: Job? = null
 
+    // One check-or-download at a time. The guard is claimed
+    // atomically before the coroutine launches, so the main
+    // thread and the every-minute timer can never both slip
+    // past a plain "is the job active" test and start two.
+    private val workActive = AtomicBoolean(false)
+
     @Volatile
     private var downloadCall: okhttp3.Call? = null
+
+    // The version whose download the user cancelled: the
+    // automatic path leaves it alone (stays AVAILABLE)
+    // instead of resuming it on the next minute tick.
+    // Cleared by a manual check or a manual download.
+    @Volatile
+    private var autoResumeSuppressedFor: String? = null
 
     private var pending: ReleaseInfo? = restorePending()
 
@@ -147,7 +176,7 @@ class UpdateManager(context: Context) {
             while (true) {
                 delay(FOREGROUND_RECHECK_MS)
                 val state = _state.value
-                val busy = job?.isActive == true ||
+                val busy = workActive.get() ||
                     state.phase == UpdatePhase.DOWNLOADING ||
                     state.phase == UpdatePhase.VERIFYING
                 if (!busy) check(auto = true)
@@ -165,7 +194,7 @@ class UpdateManager(context: Context) {
             _state.update { it.copy(installModalDismissed = false) }
         }
         val stale = System.currentTimeMillis() - current.lastCheckedAt > FOREGROUND_RECHECK_MS
-        if (stale && job?.isActive != true) check(auto = true)
+        if (stale && !workActive.get()) check(auto = true)
     }
 
     /** Manual "Check for updates" from Settings. */
@@ -175,20 +204,30 @@ class UpdateManager(context: Context) {
 
     /** Start (or resume) downloading the known newer release. */
     fun downloadNow() {
-        if (job?.isActive == true) return
+        if (!workActive.compareAndSet(false, true)) return
         val release = pending ?: restorePending()
         if (release == null) {
+            workActive.set(false)
             check(auto = false)
             return
         }
         pending = release
+        // A manual download overrides both suppressions:
+        // the user asked for this version explicitly.
+        autoResumeSuppressedFor = null
+        clearVerifyFailure()
         job = scope.launch {
             try {
                 download(release)
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: VerifyException) {
+                recordVerifyFailure(release.version, e.message)
+                fail(e.message ?: "The downloaded update failed verification. Download it again.")
             } catch (e: Exception) {
                 fail(e.message ?: "Download failed. Check your connection and try again.")
+            } finally {
+                workActive.set(false)
             }
         }
     }
@@ -197,6 +236,9 @@ class UpdateManager(context: Context) {
         downloadCall?.cancel()
         job?.cancel()
         job = null
+        // Stay cancelled: the every-minute automatic check
+        // must not quietly resume what the user stopped.
+        autoResumeSuppressedFor = pending?.version ?: _state.value.latestVersion
         val release = pending
         val partBytes = if (release != null) partFile(release.version).length() else 0L
         val total = release?.assetSize ?: 0L
@@ -291,33 +333,54 @@ class UpdateManager(context: Context) {
     // ------------------------------------------------------------------
 
     private fun check(auto: Boolean) {
-        if (job?.isActive == true) return
+        if (!workActive.compareAndSet(false, true)) return
+        // A manual check overrides both suppressions: the
+        // user asked to look again, so a version that
+        // failed verification (or was cancelled) may retry.
+        if (!auto) {
+            autoResumeSuppressedFor = null
+            clearVerifyFailure()
+        }
         job = scope.launch {
-            val previousPhase = _state.value.phase
-            val wasReady = previousPhase == UpdatePhase.READY
-            // Keep a ready install offer on screen while a
-            // background re-check runs, instead of flickering it.
-            if (!wasReady) {
+            // The whole state as this check found it. A
+            // failed automatic check puts this back exactly
+            // — phase, offered version and APK path
+            // together — so a half-finished newer download
+            // can never leave the sheet naming one version
+            // while the installer would open another.
+            val snapshot = _state.value
+            var release: ReleaseInfo? = null
+            var checkedAt = 0L
+            // Keep a ready install offer (or a manual
+            // failure) on screen while a background
+            // re-check runs, instead of flickering it
+            // through CHECKING every minute.
+            val keepVisible = snapshot.phase == UpdatePhase.READY ||
+                (auto && snapshot.phase == UpdatePhase.FAILED)
+            if (!keepVisible) {
                 _state.update {
                     it.copy(phase = UpdatePhase.CHECKING, errorMessage = null)
                 }
             }
             try {
-                val release = fetchLatestRelease()
+                val found = fetchLatestRelease()
+                release = found
                 val now = System.currentTimeMillis()
+                checkedAt = now
                 prefs.edit().putLong(KEY_LAST_CHECKED, now).apply()
                 _state.update { it.copy(lastCheckedAt = now) }
 
-                if (compareVersions(release.version, BuildConfig.VERSION_NAME) <= 0) {
+                if (compareVersions(found.version, BuildConfig.VERSION_NAME) <= 0) {
                     clearDownloadedIfNotNewer()
                     pending = null
                     clearPending()
+                    clearVerifyFailure()
                     _state.update {
                         it.copy(
                             phase = UpdatePhase.UP_TO_DATE,
-                            latestVersion = release.version,
-                            releaseNotes = release.notes,
-                            releasePageUrl = release.pageUrl,
+                            latestVersion = found.version,
+                            releaseNotes = found.notes,
+                            releasePageUrl = found.pageUrl,
                             progressPercent = 0,
                             downloadedBytes = 0L,
                             totalBytes = 0L,
@@ -328,66 +391,106 @@ class UpdateManager(context: Context) {
                     return@launch
                 }
 
-                pending = release
-                savePending(release)
+                pending = found
+                savePending(found)
 
-                val existing = finalFile(release.version)
-                if (existing.exists() && verifyApk(existing, release) == null) {
+                // A version that failed verification fails
+                // the same way every time, so the automatic
+                // path does not download it again — it waits
+                // for a newer release or a manual check.
+                // A different version clears the record.
+                val failedVersion = prefs.getString(KEY_FAILED_VERSION, null)
+                if (failedVersion != null && failedVersion != found.version) {
+                    clearVerifyFailure()
+                }
+                if (auto && failedVersion == found.version) {
+                    restoreSnapshot(snapshot, now)
+                    if (snapshot.phase != UpdatePhase.READY) {
+                        val partBytes = partFile(found.version).length()
+                        _state.update {
+                            it.copy(
+                                phase = UpdatePhase.AVAILABLE,
+                                latestVersion = found.version,
+                                releaseNotes = found.notes,
+                                releasePageUrl = found.pageUrl,
+                                totalBytes = found.assetSize,
+                                downloadedBytes = partBytes,
+                                progressPercent = percentOf(partBytes, found.assetSize),
+                                errorMessage = null,
+                            )
+                        }
+                    }
+                    return@launch
+                }
+
+                val existing = finalFile(found.version)
+                if (existing.exists()) {
                     // The every-minute re-check found the same
                     // update that is already downloaded and
                     // offered: leave the offer exactly as it
-                    // is instead of re-popping the install
-                    // sheet and notification every minute.
+                    // is — no re-verifying the whole APK and
+                    // no re-popping the install sheet and
+                    // notification every minute.
                     val state = _state.value
                     if (state.phase == UpdatePhase.READY &&
-                        state.latestVersion == release.version &&
+                        state.latestVersion == found.version &&
                         state.apkPath == existing.absolutePath
                     ) {
                         return@launch
                     }
-                    markReady(release, existing)
-                    return@launch
+                    if (verifyApk(existing, found) == null) {
+                        markReady(found, existing)
+                        return@launch
+                    }
                 }
 
-                val partBytes = partFile(release.version).length()
+                val partBytes = partFile(found.version).length()
                 _state.update {
                     it.copy(
-                        latestVersion = release.version,
-                        releaseNotes = release.notes,
-                        releasePageUrl = release.pageUrl,
-                        totalBytes = release.assetSize,
+                        latestVersion = found.version,
+                        releaseNotes = found.notes,
+                        releasePageUrl = found.pageUrl,
+                        totalBytes = found.assetSize,
                         downloadedBytes = partBytes,
-                        progressPercent = percentOf(partBytes, release.assetSize),
+                        progressPercent = percentOf(partBytes, found.assetSize),
                         errorMessage = null,
                     )
                 }
 
-                if (_state.value.autoDownload) {
-                    download(release)
+                val suppressed = auto && autoResumeSuppressedFor == found.version
+                // An automatic download also waits while a
+                // call is active; the next minute tick
+                // starts it once the call is over.
+                val callBusy = auto && callActive()
+                if (_state.value.autoDownload && !suppressed && !callBusy) {
+                    download(found)
                 } else {
                     _state.update { it.copy(phase = UpdatePhase.AVAILABLE) }
                 }
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: VerifyException) {
+                // Deterministic: remember this version so
+                // the automatic path stops re-downloading
+                // it. A manual check still shows the failure.
+                recordVerifyFailure(release?.version, e.message)
+                if (auto) {
+                    restoreSnapshot(snapshot, checkedAt)
+                } else {
+                    fail(e.message ?: "The downloaded update failed verification. Download it again.")
+                }
             } catch (e: Exception) {
-                if (auto && wasReady) {
-                    // A failed background re-check must not hide a
-                    // downloaded update that is ready to install.
-                    _state.update { it.copy(phase = UpdatePhase.READY) }
-                } else if (auto && previousPhase != UpdatePhase.FAILED) {
+                if (auto) {
                     // The every-minute background check fails
-                    // quietly: it restores the phase it found
-                    // instead of flashing an error every minute
-                    // while the network is down. A manual
-                    // check still reports its failure below,
-                    // and a manual failure stays visible until
-                    // a check succeeds.
-                    _state.update {
-                        it.copy(
-                            phase = if (previousPhase == UpdatePhase.CHECKING) UpdatePhase.IDLE else previousPhase,
-                            errorMessage = null,
-                        )
-                    }
+                    // quietly: it restores the state it
+                    // found (only the last-checked time
+                    // moves, when the check itself got an
+                    // answer) instead of flashing an error
+                    // every minute while the network is
+                    // down. A manual check reports its
+                    // failure below, and a manual failure
+                    // stays visible until a check succeeds.
+                    restoreSnapshot(snapshot, checkedAt)
                 } else {
                     fail(
                         when (e) {
@@ -398,8 +501,37 @@ class UpdateManager(context: Context) {
                         } ?: "Could not check for updates. Check your connection and try again.",
                     )
                 }
+            } finally {
+                workActive.set(false)
             }
         }
+    }
+
+    /**
+     * Puts back the state a check started from, keeping
+     * only a newer last-checked time when the check itself
+     * reached GitHub before failing.
+     */
+    private fun restoreSnapshot(snapshot: UpdateState, checkedAt: Long) {
+        _state.value = snapshot.copy(
+            phase = if (snapshot.phase == UpdatePhase.CHECKING) UpdatePhase.IDLE else snapshot.phase,
+            lastCheckedAt = maxOf(snapshot.lastCheckedAt, checkedAt),
+        )
+    }
+
+    private fun recordVerifyFailure(version: String?, reason: String?) {
+        if (version == null) return
+        prefs.edit()
+            .putString(KEY_FAILED_VERSION, version)
+            .putString(KEY_FAILED_REASON, reason)
+            .apply()
+    }
+
+    private fun clearVerifyFailure() {
+        prefs.edit()
+            .remove(KEY_FAILED_VERSION)
+            .remove(KEY_FAILED_REASON)
+            .apply()
     }
 
     /**
@@ -511,16 +643,21 @@ class UpdateManager(context: Context) {
         val hrefRegex = Regex("href=\"(/[^\"]+/releases/download/[^\"]+\\.apk)\"")
         val shaRegex = Regex("""sha256:([0-9a-fA-F]{64})""")
         val result = mutableListOf<Asset>()
-        for (match in hrefRegex.findAll(html)) {
+        val matches = hrefRegex.findAll(html).toList()
+        for ((index, match) in matches.withIndex()) {
             val path = match.groupValues[1]
             val name = Uri.decode(path.substringAfterLast('/'))
             if (result.any { it.name == name }) continue
             // The digest for this file is printed right after its
-            // link, before the next file's link starts.
-            val after = html.substring(
-                match.range.last + 1,
-                minOf(html.length, match.range.last + 1 + 6000),
+            // link, before the next file's link starts — the
+            // search stops at that next link so one file can
+            // never borrow another file's digest.
+            val windowEnd = minOf(
+                html.length,
+                match.range.last + 1 + 6000,
+                matches.getOrNull(index + 1)?.range?.first ?: html.length,
             )
+            val after = html.substring(match.range.last + 1, windowEnd)
             val sha = shaRegex.find(after)?.groupValues?.get(1)?.lowercase()
             result += Asset(name, "https://github.com$path", 0L, sha)
         }
@@ -755,7 +892,11 @@ class UpdateManager(context: Context) {
         val problem = verifyApk(part, release)
         if (problem != null) {
             part.delete()
-            throw UpdateException(problem)
+            // Verification failures are deterministic —
+            // the same release would fail again — so they
+            // travel as VerifyException and the automatic
+            // path stops retrying this version.
+            throw VerifyException(problem)
         }
         if (finalApk.exists()) finalApk.delete()
         if (!part.renameTo(finalApk)) {
@@ -812,6 +953,7 @@ class UpdateManager(context: Context) {
     }
 
     private fun markReady(release: ReleaseInfo, file: File) {
+        clearVerifyFailure()
         prefs.edit()
             .putString(KEY_DOWNLOADED_VERSION, release.version)
             .putString(KEY_DOWNLOADED_PATH, file.absolutePath)
@@ -1129,5 +1271,7 @@ class UpdateManager(context: Context) {
         const val KEY_PENDING_URL = "pending_url"
         const val KEY_PENDING_SIZE = "pending_size"
         const val KEY_PENDING_SHA = "pending_sha"
+        const val KEY_FAILED_VERSION = "failed_version"
+        const val KEY_FAILED_REASON = "failed_reason"
     }
 }

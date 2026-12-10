@@ -238,7 +238,7 @@ fun ShareScreen(
                     Column {
                         Surface(
                             Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(AppDimens.RadiusXl.scaled()),
+                            shape = RoundedCornerShape(AppDimens.RadiusMd.scaled()),
                             color = MaterialTheme.colorScheme.surfaceContainerLow,
                         ) {
                             Column(Modifier.padding(16.dp)) {
@@ -315,7 +315,7 @@ fun ShareScreen(
                                         else -> 1.02f
                                     },
                                 )
-                                .clip(RoundedCornerShape(AppDimens.Radius2xl.scaled()))
+                                .clip(RoundedCornerShape(AppDimens.RadiusMd.scaled()))
                                 .background(Color.Black),
                             contentAlignment = Alignment.Center,
                         ) {
@@ -517,44 +517,49 @@ fun ShareScreen(
                                 }
                             }
                         }
-                        Spacer(Modifier.height(12.dp))
-                        // Status is a small pill, not a full row:
-                        // a tick and the word are all it needs.
-                        Row(Modifier.fillMaxWidth()) {
-                            Surface(
-                                shape = RoundedCornerShape(AppDimens.RadiusPill),
-                                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            ) {
-                                Row(
-                                    Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
+                        // The status pill only appears while a
+                        // share is live (network dot + who is
+                        // watching) or after it ends. In the
+                        // ready state the tick and lock live
+                        // inside the Start button instead, and
+                        // while starting the button itself says
+                        // so — no separate pill floating here.
+                        if (live || state == ShareEngine.State.ENDED) {
+                            Spacer(Modifier.height(12.dp))
+                            Row(Modifier.fillMaxWidth()) {
+                                Surface(
+                                    shape = RoundedCornerShape(AppDimens.RadiusPill),
+                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
                                 ) {
-                                    if (live) {
-                                        com.example.app.ui.components.NetworkQualityDot(networkQuality, reconnecting)
-                                    } else {
-                                        Icon(
-                                            Icons.Rounded.Check,
-                                            null,
-                                            Modifier.size(15.dp),
-                                            tint = AppColors.Success,
+                                    Row(
+                                        Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        if (live) {
+                                            com.example.app.ui.components.NetworkQualityDot(networkQuality, reconnecting)
+                                        } else {
+                                            Icon(
+                                                Icons.Rounded.Check,
+                                                null,
+                                                Modifier.size(15.dp),
+                                                tint = AppColors.Success,
+                                            )
+                                        }
+                                        Text(
+                                            when {
+                                                live && reconnecting && isHost -> "Reconnecting…"
+                                                live && reconnecting -> "Host reconnecting…"
+                                                live && isHost -> hostViewerLine(viewerName, webViewerCount, viewerCount)
+                                                live -> "Watching ${share?.kind ?: kind} share"
+                                                else -> "Share ended"
+                                            },
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.W600,
+                                            maxLines = 1,
+                                            modifier = Modifier.padding(horizontal = 6.dp),
                                         )
+                                        Icon(Icons.Outlined.Lock, "End-to-end encrypted", Modifier.size(13.dp), tint = AppColors.Success)
                                     }
-                                    Text(
-                                        when {
-                                            live && reconnecting && isHost -> "Reconnecting…"
-                                            live && reconnecting -> "Host reconnecting…"
-                                            live && isHost -> hostViewerLine(viewerName, webViewerCount, viewerCount)
-                                            live -> "Watching ${share?.kind ?: kind} share"
-                                            starting || state == ShareEngine.State.STARTING -> "Starting…"
-                                            state == ShareEngine.State.ENDED -> "Share ended"
-                                            else -> "Ready"
-                                        },
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.W600,
-                                        maxLines = 1,
-                                        modifier = Modifier.padding(horizontal = 6.dp),
-                                    )
-                                    Icon(Icons.Outlined.Lock, "End-to-end encrypted", Modifier.size(13.dp), tint = AppColors.Success)
                                 }
                             }
                         }
@@ -588,7 +593,7 @@ fun ShareScreen(
                                             share?.let { sessionInfo ->
                                                 Surface(
                                                     Modifier.fillMaxWidth(),
-                                                    shape = RoundedCornerShape(AppDimens.RadiusXl.scaled()),
+                                                    shape = RoundedCornerShape(AppDimens.RadiusMd.scaled()),
                                                     color = MaterialTheme.colorScheme.surfaceContainerLow,
                                                 ) {
                                                     Column(Modifier.padding(16.dp)) {
@@ -619,7 +624,7 @@ fun ShareScreen(
                                                             Button(
                                                                 onClick = { clipboard.setText(AnnotatedString(sessionInfo.link)); message = "Share link copied." },
                                                                 modifier = Modifier.weight(1f).height(48.dp),
-                                                                shape = RoundedCornerShape(24.dp),
+                                                                shape = RoundedCornerShape(16.dp),
                                                                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh, contentColor = MaterialTheme.colorScheme.onSurface),
                                                                 elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp, pressedElevation = 0.dp),
                                                             ) { Icon(Icons.Rounded.ContentCopy, null, Modifier.size(16.dp)); Text(" Copy link", fontWeight = FontWeight.W700) }
@@ -631,7 +636,7 @@ fun ShareScreen(
                                                                     }, "Share link"))
                                                                 },
                                                                 modifier = Modifier.weight(1f).height(48.dp),
-                                                                shape = RoundedCornerShape(24.dp),
+                                                                shape = RoundedCornerShape(16.dp),
                                                                 colors = ButtonDefaults.buttonColors(containerColor = TabutColors.Blue, contentColor = Color.White),
                                                                 elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp, pressedElevation = 0.dp),
                                                             ) { Icon(Icons.Rounded.Share, null, Modifier.size(16.dp)); Text(" Share…", fontWeight = FontWeight.W700) }
@@ -644,6 +649,7 @@ fun ShareScreen(
                                     else -> PrimaryShareButton(
                                         icon = if (kind == "camera") Icons.Rounded.Videocam else Icons.Rounded.Monitor,
                                         text = if (kind == "camera") "Start camera sharing" else "Start screen sharing",
+                                        ready = true,
                                     ) { startSharing() }
                                 }
                             }
@@ -666,6 +672,7 @@ private fun PrimaryShareButton(
     text: String,
     enabled: Boolean = true,
     loading: Boolean = false,
+    ready: Boolean = false,
     onClick: () -> Unit,
 ) {
     Button(
@@ -673,16 +680,35 @@ private fun PrimaryShareButton(
         enabled = enabled && !loading,
         modifier = Modifier.fillMaxWidth().height(AppDimens.ButtonHeight.scaled())
             .pressScale(remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, 0.97f),
-        shape = RoundedCornerShape(AppDimens.RadiusPill),
+        shape = RoundedCornerShape(AppDimens.RadiusMd.scaled()),
         colors = ButtonDefaults.buttonColors(containerColor = TabutColors.Blue, contentColor = Color.White),
         elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp, pressedElevation = 0.dp),
     ) {
         if (loading) {
             CircularProgressIndicator(color = Color.White, modifier = Modifier.size(20.dp), strokeWidth = 2.5.dp)
+        } else if (ready) {
+            // The ready tick lives inside the button now —
+            // a small white circle with the tick, and the
+            // encryption lock at the other end — instead of
+            // a separate pill floating above it.
+            Box(
+                Modifier.size(21.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.22f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Rounded.Check, "Ready", Modifier.size(13.dp), tint = Color.White)
+            }
         } else {
             Icon(icon, null, Modifier.size(20.dp))
         }
         Text("  $text", fontWeight = FontWeight.W700, fontSize = AppDimens.TextBodyLg.scaled())
+        if (ready && !loading) {
+            Icon(
+                Icons.Outlined.Lock,
+                "End-to-end encrypted",
+                Modifier.size(15.dp).padding(start = 2.dp),
+                tint = Color.White.copy(alpha = 0.9f),
+            )
+        }
     }
 }
 
@@ -706,11 +732,11 @@ private fun KindCard(
     )
     Surface(
         modifier = modifier.clickableScale(0.97f) { onClick() },
-        shape = RoundedCornerShape(AppDimens.RadiusXl.scaled()),
+        shape = RoundedCornerShape(AppDimens.RadiusMd.scaled()),
         color = bg,
     ) {
         Box(
-            Modifier.border(0.5.dp, borderColor, RoundedCornerShape(AppDimens.RadiusXl.scaled())).padding(16.dp),
+            Modifier.border(0.5.dp, borderColor, RoundedCornerShape(AppDimens.RadiusMd.scaled())).padding(16.dp),
         ) {
             Column {
                 Box(

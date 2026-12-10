@@ -295,7 +295,7 @@ fun StoriesScreen(session: Session, api: ApiClient, repository: ChatRepository, 
     // doing so left a tall blank strip above the "Story" title.
     Scaffold(contentWindowInsets = WindowInsets(0, 0, 0, 0)) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
-            Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 8.dp, top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 8.dp, top = 0.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("Story", fontSize = 24.sp, fontWeight = FontWeight.W800, modifier = Modifier.weight(1f))
                 // Three-dot opens the settings sheet directly — no
                 // intermediate dropdown menu.
@@ -416,6 +416,7 @@ fun StoriesScreen(session: Session, api: ApiClient, repository: ChatRepository, 
             uri = uri,
             onBack = { editorUri = null },
             onSend = { bytes, _ -> editorUri = null; uploadAndPost("photo", bytes) },
+            confirmLabel = "Post story",
         )
     }
 }

@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -1536,7 +1537,7 @@ private fun Color.luminance(): Float = (0.299f * red + 0.587f * green + 0.114f *
  * Hole for that tab.
  */
 @Composable
-fun MainBottomNav(selectedTab: Int, onSelect: (Int) -> Unit) {
+fun MainBottomNav(selectedTab: Int, buddiesBadge: Int = 0, onSelect: (Int) -> Unit) {
     Surface(color = MaterialTheme.colorScheme.surface) {
         Column {
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
@@ -1558,6 +1559,7 @@ fun MainBottomNav(selectedTab: Int, onSelect: (Int) -> Unit) {
                     Icons.Rounded.People,
                     selectedTab == 1,
                     Modifier.weight(1f),
+                    badge = buddiesBadge,
                 ) { onSelect(1) }
                 MainBottomTab("Story", AlbumIcon, AlbumIcon, selectedTab == 2, Modifier.weight(1f)) { onSelect(2) }
                 MainBottomTab(
@@ -1573,7 +1575,7 @@ fun MainBottomNav(selectedTab: Int, onSelect: (Int) -> Unit) {
 }
 
 @Composable
-private fun MainBottomTab(label: String, icon: ImageVector, selectedIcon: ImageVector, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+private fun MainBottomTab(label: String, icon: ImageVector, selectedIcon: ImageVector, selected: Boolean, modifier: Modifier = Modifier, badge: Int = 0, onClick: () -> Unit) {
     // Icon only — no text anywhere in the navbar. The selected
     // tab gets a soft pill behind a filled icon that springs
     // up with a little bounce; the others stay quiet outlines.
@@ -1621,6 +1623,25 @@ private fun MainBottomTab(label: String, icon: ImageVector, selectedIcon: ImageV
                         scaleY = iconScale
                     },
                     tint = iconTint,
+                )
+            }
+        }
+        // A waiting count (buddy requests) rides the icon's
+        // top corner, so it is visible from every tab.
+        if (badge > 0) {
+            Box(
+                Modifier.align(Alignment.TopCenter).offset(x = 20.dp, y = 2.dp)
+                    .heightIn(min = 19.dp).widthIn(min = 19.dp)
+                    .clip(CircleShape).background(TabutColors.Blue)
+                    .border(1.5.dp, MaterialTheme.colorScheme.surface, CircleShape)
+                    .padding(horizontal = 5.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    if (badge > 99) "99+" else badge.toString(),
+                    color = Color.White,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.W700,
                 )
             }
         }

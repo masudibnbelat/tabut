@@ -160,7 +160,7 @@ fun BuddiesScreen(
 
     Column(Modifier.fillMaxSize()) {
         Row(
-            Modifier.fillMaxWidth().padding(start = 18.dp, end = 8.dp, top = 10.dp),
+            Modifier.fillMaxWidth().padding(start = 18.dp, end = 8.dp, top = 0.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(

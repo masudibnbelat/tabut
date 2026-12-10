@@ -207,6 +207,11 @@ fun ChatScreen(
     val messages by remember(owner, contact.chatId) { repository.messages(contact.chatId) }
         .collectAsState(initial = emptyList())
     val reversedMessages = remember(messages) { messages.asReversed() }
+    // Reply quotes resolve their sender from the original
+    // message itself: the stored replyMine flag is relative
+    // to whoever sent the reply, so reading it directly
+    // named the wrong person on every incoming reply.
+    val messagesById = remember(messages) { messages.associateBy { it.id } }
     val typing by repository.typingFrom.collectAsState()
     val presence by repository.presence.collectAsState()
     var restoreDraft by remember { mutableStateOf<String?>(null) }
@@ -921,6 +926,14 @@ fun ChatScreen(
                     username = contact.username,
                     uploadProgress = uploadProgress,
                     reply = reply,
+                    replySenderLabel = reply?.let { quoted ->
+                        if (quoted.mine) null
+                        else if (contact.kind == "group") {
+                            groupNicknames[quoted.senderUsername?.lowercase()] ?: quoted.senderUsername ?: contact.name
+                        } else {
+                            contact.name
+                        }
+                    },
                     error = error,
                     sending = sending,
                     restoreDraft = restoreDraft,
@@ -1054,6 +1067,7 @@ fun ChatScreen(
                         message = message,
                         contact = contact,
                         nicknames = groupNicknames,
+                        quotedSenderLabel = quotedSenderLabel(message, messagesById, contact, groupNicknames, session.username),
                         token = session.token,
                         onReply = { reply = it },
                         selected = isSelectedItem,
@@ -1545,12 +1559,71 @@ private fun pinPreviewText(message: ChatMessage): String = when {
     else -> message.preview.ifBlank { "Message" }
 }
 
+/**
+ * Who a reply quote is attributed to. The original message
+ * (found by replyId) decides: mine reads "You", a group
+ * member reads their nickname, the 1:1 peer reads their
+ * name. When the original is gone, the stored replySender
+ * username decides the same way — it is a username, so
+ * comparing it with my own username is sound from either
+ * side. The stored replyMine flag is never read: it is
+ * relative to the reply's sender and inverted on receipt.
+ */
+private fun quotedSenderLabel(
+    message: ChatMessage,
+    messagesById: Map<String, ChatMessage>,
+    contact: Contact,
+    nicknames: Map<String, String>,
+    myUsername: String,
+): String? {
+    if (message.replyTo == null && message.replyId == null) return null
+    val original = message.replyId?.let { messagesById[it] }
+    if (original != null) {
+        return when {
+            original.mine -> "You"
+            contact.kind == "group" ->
+                nicknames[original.senderUsername?.lowercase()] ?: original.senderUsername ?: contact.name
+            else -> contact.name
+        }
+    }
+    val stored = message.replySender
+    return when {
+        stored != null && stored.equals(myUsername, ignoreCase = true) -> "You"
+        contact.kind == "group" -> nicknames[stored?.lowercase()] ?: stored ?: contact.name
+        else -> contact.name
+    }
+}
+
+/**
+ * The words a quote card shows. New replies store the
+ * quoted preview, but older ones stored raw text: empty
+ * for caption-less media, the sticker reference for
+ * stickers, the card JSON for contacts. Those heal here
+ * into the same labels the chat list uses.
+ */
+private fun quoteDisplayText(quote: String, replyKind: String?): String {
+    if (quote.startsWith("sticker:")) return "Sticker"
+    return when (MessageKind.fromWire(replyKind)) {
+        MessageKind.STICKER -> "Sticker"
+        MessageKind.CONTACT ->
+            if (quote.startsWith("👤")) quote
+            else "👤 ${com.example.app.data.model.contactCardName(quote)}"
+        MessageKind.IMAGE -> quote.ifBlank { "📷 Photo" }
+        MessageKind.VIDEO -> quote.ifBlank { "📥 Video" }
+        MessageKind.VOICE -> quote.ifBlank { "🎤 Voice message" }
+        MessageKind.DOCUMENT -> quote.ifBlank { "📄 Document" }
+        MessageKind.DRAWING -> quote.ifBlank { "✏️ Drawing" }
+        else -> quote
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MessageBubble(
     message: ChatMessage,
     contact: Contact,
     nicknames: Map<String, String> = emptyMap(),
+    quotedSenderLabel: String? = null,
     token: String,
     selected: Boolean,
     pinned: Boolean = false,
@@ -1610,6 +1683,18 @@ private fun MessageBubble(
     var thresholdTicked by remember(message.id) { mutableStateOf(false) }
     // Double-tap heart burst: a nonce restarts the pop.
     var heartBurst by remember(message.id) { mutableIntStateOf(0) }
+    // One double-tap reaction path for every surface of
+    // the bubble — body, media, document, voice wave,
+    // contact rows and the quote card — so a double-tap
+    // anywhere on the message reacts ❤️ (again to take
+    // it back) instead of repeating that surface's tap.
+    val reactWithHeart: () -> Unit = {
+        if (message.deletedBy == null && !message.decryptFailed) {
+            if (myReaction != "❤️") heartBurst++
+            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+            onDoubleTapReact(message)
+        }
+    }
     val animatedDragX by animateFloatAsState(
         targetValue = if (swiping) dragX else 0f,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
@@ -1709,13 +1794,7 @@ private fun MessageBubble(
                 // it back — and long-press selects, as before.
                 .combinedClickable(
                     onClick = {},
-                    onDoubleClick = {
-                        if (message.deletedBy == null && !message.decryptFailed) {
-                            if (myReaction != "❤️") heartBurst++
-                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            onDoubleTapReact(message)
-                        }
-                    },
+                    onDoubleClick = reactWithHeart,
                     onLongClick = { onSelect(message) },
                 )
                 .padding(horizontal = 12.dp, vertical = 8.dp),
@@ -1726,24 +1805,35 @@ private fun MessageBubble(
                     color = TabutColors.Blue, fontSize = 12.sp, fontWeight = FontWeight.W700,
                 )
             }
-            message.replyTo?.takeIf { message.deletedBy == null }?.let { quote ->
+            // The quote shows whenever this message answers
+            // another — including older replies whose quote
+            // text never arrived (a caption-less photo's
+            // empty quote was dropped in encryption), where
+            // the kind label stands in for the words.
+            val quoteText = if (message.deletedBy == null && (message.replyTo != null || message.replyId != null)) {
+                quoteDisplayText(message.replyTo.orEmpty(), message.replyKind)
+            } else {
+                ""
+            }
+            if (quoteText.isNotBlank()) {
                 // Signal-style quote block: its own card
                 // inside the bubble — a shade apart from the
                 // bubble, a bright accent bar down its left
                 // edge, the quoted sender's name in bold,
                 // then the quoted words. Tapping it jumps to
-                // the original message.
+                // the original message; double-tap and
+                // long-press behave like the rest of the
+                // bubble (react, select) instead of being
+                // swallowed by the card.
                 val quoteShape = RoundedCornerShape(12.dp)
                 Row(
                     Modifier.padding(bottom = 7.dp)
                         .clip(quoteShape)
                         .background(replyQuoteBackground(mine))
-                        .then(
-                            if (message.replyId != null) {
-                                Modifier.clickableScale(0.98f) { onJumpToMessage(message.replyId) }
-                            } else {
-                                Modifier
-                            },
+                        .combinedClickable(
+                            onClick = { message.replyId?.let { onJumpToMessage(it) } },
+                            onDoubleClick = reactWithHeart,
+                            onLongClick = { onSelect(message) },
                         )
                         .height(IntrinsicSize.Min),
                 ) {
@@ -1753,11 +1843,7 @@ private fun MessageBubble(
                     )
                     Column(Modifier.weight(1f).padding(horizontal = 10.dp, vertical = 7.dp)) {
                         Text(
-                            when {
-                                message.replyMine -> "You"
-                                contact.kind == "group" -> nicknames[message.replySender?.lowercase()] ?: message.replySender ?: contact.name
-                                else -> contact.name
-                            },
+                            quotedSenderLabel ?: contact.name,
                             color = if (mine) Color.White else TabutColors.Blue,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.W700,
@@ -1765,7 +1851,7 @@ private fun MessageBubble(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            quote,
+                            quoteText,
                             color = if (mine) Color.White.copy(alpha = 0.92f) else textColor.copy(alpha = 0.88f),
                             fontSize = 14.sp,
                             lineHeight = 18.sp,
@@ -1797,25 +1883,28 @@ private fun MessageBubble(
                     modifier = Modifier.size(150.dp),
                     contentScale = ContentScale.Fit,
                 )
-                message.kind == MessageKind.VOICE -> VoiceBubble(message, token, mine, textColor)
+                message.kind == MessageKind.VOICE -> VoiceBubble(
+                    message, token, mine, textColor,
+                    onDoubleTap = reactWithHeart,
+                    onLongPress = { onSelect(message) },
+                )
                 message.kind in setOf(MessageKind.IMAGE, MessageKind.VIDEO, MessageKind.DRAWING) -> MediaBubble(
                     message, token, mine, textColor,
                     onOpen = { onOpenMedia(message) },
                     onLongPress = { onSelect(message) },
-                    onDoubleTap = {
-                        if (message.deletedBy == null && !message.decryptFailed) {
-                            if (myReaction != "❤️") heartBurst++
-                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            onDoubleTapReact(message)
-                        }
-                    },
+                    onDoubleTap = reactWithHeart,
                 )
                 message.kind == MessageKind.DOCUMENT -> DocumentRow(
                     message, mine, textColor,
                     onTap = { onOpenDocument(message) },
+                    onDoubleTap = reactWithHeart,
                     onLongPress = { onSelect(message) },
                 )
-                message.kind == MessageKind.CONTACT -> ContactBubble(message, mine, textColor)
+                message.kind == MessageKind.CONTACT -> ContactBubble(
+                    message, mine, textColor,
+                    onDoubleTap = reactWithHeart,
+                    onLongPress = { onSelect(message) },
+                )
                 else -> if (message.text.isNotBlank()) MessageBodyText(
                     message.text,
                     textColor,
@@ -2185,8 +2274,9 @@ private fun MessageBodyText(
  * Save contact. Tapping a number calls it; Save opens the
  * phone's add-contact screen prefilled.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ContactBubble(message: ChatMessage, mine: Boolean, textColor: Color) {
+private fun ContactBubble(message: ChatMessage, mine: Boolean, textColor: Color, onDoubleTap: () -> Unit = {}, onLongPress: () -> Unit = {}) {
     val context = LocalContext.current
     val (name, phones) = remember(message.text) {
         com.example.app.data.model.parseContactCard(message.text)
@@ -2213,13 +2303,17 @@ private fun ContactBubble(message: ChatMessage, mine: Boolean, textColor: Color)
             Row(
                 Modifier.fillMaxWidth().padding(top = 8.dp).clip(RoundedCornerShape(10.dp))
                     .background(if (mine) Color.White.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surfaceContainer)
-                    .clickableScale(0.98f) {
-                        runCatching {
-                            context.startActivity(
-                                android.content.Intent(android.content.Intent.ACTION_DIAL, Uri.parse("tel:$phone")),
-                            )
-                        }
-                    }
+                    .combinedClickable(
+                        onClick = {
+                            runCatching {
+                                context.startActivity(
+                                    android.content.Intent(android.content.Intent.ACTION_DIAL, Uri.parse("tel:$phone")),
+                                )
+                            }
+                        },
+                        onDoubleClick = onDoubleTap,
+                        onLongClick = onLongPress,
+                    )
                     .padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -2231,21 +2325,25 @@ private fun ContactBubble(message: ChatMessage, mine: Boolean, textColor: Color)
             Row(
                 Modifier.fillMaxWidth().padding(top = 10.dp).clip(RoundedCornerShape(50))
                     .background(if (mine) Color.White.copy(alpha = 0.18f) else TabutColors.Blue)
-                    .clickableScale(0.97f) {
-                        runCatching {
-                            val intent = android.content.Intent(android.content.Intent.ACTION_INSERT).apply {
-                                type = android.provider.ContactsContract.Contacts.CONTENT_TYPE
-                                putExtra(android.provider.ContactsContract.Intents.Insert.NAME, name)
-                                putExtra(android.provider.ContactsContract.Intents.Insert.PHONE, phones.first())
-                                if (phones.size > 1) {
-                                    putExtra(android.provider.ContactsContract.Intents.Insert.SECONDARY_PHONE, phones[1])
+                    .combinedClickable(
+                        onClick = {
+                            runCatching {
+                                val intent = android.content.Intent(android.content.Intent.ACTION_INSERT).apply {
+                                    type = android.provider.ContactsContract.Contacts.CONTENT_TYPE
+                                    putExtra(android.provider.ContactsContract.Intents.Insert.NAME, name)
+                                    putExtra(android.provider.ContactsContract.Intents.Insert.PHONE, phones.first())
+                                    if (phones.size > 1) {
+                                        putExtra(android.provider.ContactsContract.Intents.Insert.SECONDARY_PHONE, phones[1])
+                                    }
                                 }
+                                context.startActivity(intent)
+                            }.onFailure {
+                                com.example.app.ui.components.TabutToast.show("Could not open the contacts app.")
                             }
-                            context.startActivity(intent)
-                        }.onFailure {
-                            com.example.app.ui.components.TabutToast.show("Could not open the contacts app.")
-                        }
-                    }
+                        },
+                        onDoubleClick = onDoubleTap,
+                        onLongClick = onLongPress,
+                    )
                     .padding(vertical = 9.dp),
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically,
@@ -2297,7 +2395,7 @@ private fun ForwardButton(onClick: () -> Unit) {
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun DocumentRow(message: ChatMessage, mine: Boolean, textColor: Color, onTap: () -> Unit, onLongPress: () -> Unit) {
+private fun DocumentRow(message: ChatMessage, mine: Boolean, textColor: Color, onTap: () -> Unit, onDoubleTap: () -> Unit, onLongPress: () -> Unit) {
     val file = message.mediaPath?.let { java.io.File(it) }?.takeIf { it.exists() }
     val downloading = file == null && message.mediaId != null && !message.mediaUnavailable
     val extension = (message.fileName ?: file?.name ?: "")
@@ -2314,8 +2412,11 @@ private fun DocumentRow(message: ChatMessage, mine: Boolean, textColor: Color, o
             .combinedClickable(
                 // Always tappable: when the file is missing
                 // the tap re-downloads it first instead of
-                // doing nothing.
+                // doing nothing. Double-tap reacts like
+                // every other bubble surface — without it
+                // a double-tap opened the file twice.
                 onClick = onTap,
+                onDoubleClick = onDoubleTap,
                 onLongClick = onLongPress,
             )
             .padding(vertical = 2.dp),
@@ -2955,7 +3056,7 @@ private fun ViewerVideo(model: String) {
 }
 
 @Composable
-private fun VoiceBubble(message: ChatMessage, token: String, mine: Boolean, textColor: Color) {
+private fun VoiceBubble(message: ChatMessage, token: String, mine: Boolean, textColor: Color, onDoubleTap: () -> Unit = {}, onLongPress: () -> Unit = {}) {
     var player by remember(message.id) { mutableStateOf<MediaPlayer?>(null) }
     var playing by remember(message.id) { mutableStateOf(false) }
     var progress by remember(message.id) { mutableStateOf(0f) }
@@ -3122,9 +3223,18 @@ private fun VoiceBubble(message: ChatMessage, token: String, mine: Boolean, text
                         )
                     }
                     .pointerInput(message.id) {
-                        detectTapGestures { offset ->
-                            if (size.width > 0) seekToFraction((offset.x / size.width).coerceIn(0f, 1f))
-                        }
+                        // Tap seeks, double-tap reacts and
+                        // long-press selects — the wave covers
+                        // most of the voice bubble, so without
+                        // these the bubble's own gestures
+                        // never reached it.
+                        detectTapGestures(
+                            onTap = { offset ->
+                                if (size.width > 0) seekToFraction((offset.x / size.width).coerceIn(0f, 1f))
+                            },
+                            onDoubleTap = { onDoubleTap() },
+                            onLongPress = { onLongPress() },
+                        )
                     },
             ) {
                 Row(

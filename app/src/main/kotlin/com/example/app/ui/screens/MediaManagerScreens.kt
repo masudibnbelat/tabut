@@ -44,6 +44,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Send
@@ -320,7 +321,7 @@ private val MarkupColors = listOf(
 )
 
 @Composable
-fun PhotoEditorScreen(uri: Uri, onBack: () -> Unit, onSend: (ByteArray, String) -> Unit) {
+fun PhotoEditorScreen(uri: Uri, onBack: () -> Unit, onSend: (ByteArray, String) -> Unit, confirmLabel: String? = null) {
     val context = LocalContext.current
     var bitmap by remember(uri) { mutableStateOf<Bitmap?>(null) }
     var loadFailed by remember(uri) { mutableStateOf(false) }
@@ -528,25 +529,50 @@ fun PhotoEditorScreen(uri: Uri, onBack: () -> Unit, onSend: (ByteArray, String) 
                     EditorModeButton("Crop", Icons.Outlined.Crop, mode == EditorMode.CROP) { mode = EditorMode.CROP }
                     EditorModeButton("Draw", Icons.Outlined.Draw, mode == EditorMode.DRAW) { mode = EditorMode.DRAW }
                     Spacer(Modifier.weight(1f))
-                    Box(
-                        Modifier.size(AppDimens.FabSize.scaled()).clip(CircleShape).background(AppColors.Primary)
-                            .clickableScale(0.92f) {
-                                val bmp = rotated ?: return@clickableScale
-                                if (sending) return@clickableScale
-                                sending = true
-                                Thread {
-                                    val bytes = renderEditedPhoto(bmp, cropL, cropT, cropR, cropB, strokes)
-                                    android.os.Handler(android.os.Looper.getMainLooper()).post {
-                                        sending = false
-                                        if (bytes != null) onSend(bytes, "photo_${System.currentTimeMillis()}.jpg")
-                                        else TabutToast.show("Could not prepare this photo.")
-                                    }
-                                }.start()
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        if (sending) CircularProgressIndicator(color = Color.White, modifier = Modifier.size(24.dp))
-                        else Icon(Icons.AutoMirrored.Outlined.Send, "Send photo", Modifier.size(26.dp), tint = Color.White)
+                    // Confirm: a labelled pill when the editor
+                    // is setting something (profile photo,
+                    // story), the plain send circle in chat.
+                    val confirm: () -> Unit = {
+                        val bmp = rotated
+                        if (bmp != null && !sending) {
+                            sending = true
+                            Thread {
+                                val bytes = renderEditedPhoto(bmp, cropL, cropT, cropR, cropB, strokes)
+                                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                    sending = false
+                                    if (bytes != null) onSend(bytes, "photo_${System.currentTimeMillis()}.jpg")
+                                    else TabutToast.show("Could not prepare this photo.")
+                                }
+                            }.start()
+                        }
+                    }
+                    if (confirmLabel != null) {
+                        Surface(
+                            shape = RoundedCornerShape(AppDimens.RadiusPill),
+                            color = AppColors.Primary,
+                            modifier = Modifier.clickableScale(0.95f) { confirm() },
+                        ) {
+                            Row(
+                                Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (sending) {
+                                    CircularProgressIndicator(color = Color.White, modifier = Modifier.size(20.dp), strokeWidth = 2.5.dp)
+                                } else {
+                                    Icon(Icons.Rounded.Check, null, Modifier.size(19.dp), tint = Color.White)
+                                }
+                                Text("  $confirmLabel", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.W700)
+                            }
+                        }
+                    } else {
+                        Box(
+                            Modifier.size(AppDimens.FabSize.scaled()).clip(CircleShape).background(AppColors.Primary)
+                                .clickableScale(0.92f) { confirm() },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (sending) CircularProgressIndicator(color = Color.White, modifier = Modifier.size(24.dp))
+                            else Icon(Icons.AutoMirrored.Outlined.Send, "Send photo", Modifier.size(26.dp), tint = Color.White)
+                        }
                     }
                 }
             }

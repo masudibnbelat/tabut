@@ -537,9 +537,31 @@ class E2eeService(
     fun removeSecure(key: String) { secure.edit().remove(key).apply() }
 
     private suspend fun ratchetState(peer: String, staticKey: ByteArray, peerKeyB64: String, forSend: Boolean): RatchetState {
-        states[peer]?.let { return it }
-        secure.getString("e2ee_ratchet_v2_$peer", null)?.let { raw ->
-            runCatching { RatchetState.fromJson(raw) }.getOrNull()?.let { return it.also { states[peer] = it } }
+        val existing = states[peer] ?: secure.getString("e2ee_ratchet_v2_$peer", null)?.let { raw ->
+            runCatching { RatchetState.fromJson(raw) }.getOrNull()?.also { states[peer] = it }
+        }
+        if (existing != null) {
+            // A state with neither chain established and no
+            // peer DH yet is not a session — it is the
+            // leftover of a decrypt attempt that never
+            // succeeded. Sending on its static root makes
+            // messages the peer can never read (their side
+            // derives a different root), so a send replaces
+            // it with a real X3DH initiation.
+            val unestablished = existing.sendChain == null && existing.recvChain == null &&
+                existing.peerDhPub == null && existing.x3dhSpkPub == null
+            if (forSend && unestablished) {
+                val x3dh = tryX3dhInit(peer, peerKeyB64)
+                if (x3dh != null) {
+                    existing.root = x3dh.root
+                    existing.myDhPriv = x3dh.priv
+                    existing.myDhPub = x3dh.pub
+                    existing.x3dhSpkPub = x3dh.spkPub
+                    existing.x3dhSpkId = x3dh.spkId
+                    existing.x3dhOpkId = x3dh.opkId
+                }
+            }
+            return existing
         }
         var root: ByteArray
         var dhPriv: ByteArray
@@ -555,8 +577,17 @@ class E2eeService(
             root = hkdf(staticKey, null, "tabut-ratchet-root-v2".toByteArray(), 32)
             dhPriv = randomBytes(32); dhPub = publicFromPrivate(dhPriv)
         }
-        return RatchetState(root, dhPriv, dhPub, x3dhSpkPub = x3dhSpkPub, x3dhSpkId = x3dhSpkId, x3dhOpkId = x3dhOpkId)
-            .also { states[peer] = it; saveState(peer, it) }
+        val created = RatchetState(root, dhPriv, dhPub, x3dhSpkPub = x3dhSpkPub, x3dhSpkId = x3dhSpkId, x3dhOpkId = x3dhOpkId)
+        // A receive-side state is only real once a decrypt
+        // succeeds (decryptRatchet saves it then). Caching
+        // or persisting it here would leave a poisoned
+        // static-root state behind every failed first
+        // decrypt, and the next send would build on it.
+        if (forSend) {
+            states[peer] = created
+            saveState(peer, created)
+        }
+        return created
     }
 
     private suspend fun ratchetSendStep(state: RatchetState, peerStaticPub: ByteArray): RatchetStep {

@@ -122,6 +122,16 @@ class LiveKitCallManager(
      * channel, so the LiveKit server only relays frames it
      * cannot decrypt. */
     private var pendingCallKey = ""
+    /** True while an incoming call is ringing from the FCM
+     * push alone and the real invite (with the encrypted
+     * call key) is still on its way over the socket. The
+     * ring starts the moment the push lands — on a slow
+     * mobile network the socket reconnect can take most of
+     * the ring window, and the phone must ring anyway. */
+    private var awaitingOffer = false
+    /** The user tapped Answer before the invite arrived;
+     * the accept proceeds the moment the key lands. */
+    private var acceptQueued = false
     private var outgoing = false
     /** Call-history bookkeeping: which chat this call belongs to
      * and whether its entry was already written, so every call
@@ -360,7 +370,10 @@ class LiveKitCallManager(
                 // Outgoing ring timeout: never sit in a silent call forever.
                 ringJob?.cancel()
                 ringJob = scope.launch {
-                    delay(30_000)
+                    // 45s: a callee on a slow mobile network
+                    // needs time for the push to land and the
+                    // socket to reconnect before the ring ends.
+                    delay(45_000)
                     if (_state.value.phase in listOf(CallPhase.DIALING, CallPhase.CONNECTING)) {
                         fail("No answer")
                     }
@@ -373,11 +386,72 @@ class LiveKitCallManager(
         }
     }
 
+    /**
+     * The FCM `call` push landed: ring now, before the
+     * socket has reconnected and delivered the held invite.
+     * The invite (with the encrypted call key) follows over
+     * the socket and completes the ring; answering early
+     * queues the accept until the key arrives.
+     */
+    fun onCallPush(fromUser: String, video: Boolean, room: String) {
+        if (fromUser.isBlank()) return
+        if (_state.value.phase !in listOf(CallPhase.IDLE, CallPhase.ENDED)) return
+        if (session() == null) return
+        callId = room
+        outgoing = false
+        groupCall = false
+        recordChatId = "live-$fromUser"
+        recordPeerName = fromUser
+        recordIsGroup = false
+        inviteSent = true
+        connectedAtMs = 0L
+        invitedMembers = mutableSetOf()
+        declinedMembers = mutableSetOf()
+        routePickedByUser = false
+        pendingCallKey = ""
+        awaitingOffer = true
+        acceptQueued = false
+        ringJob?.cancel()
+        val availability = detectAvailability()
+        _state.value = CallState(
+            phase = CallPhase.INCOMING,
+            peer = fromUser,
+            peerName = fromUser,
+            video = video,
+            audioRoute = when {
+                availability.first -> AudioRoute.BLUETOOTH
+                availability.second -> AudioRoute.WIRED
+                else -> AudioRoute.SPEAKER
+            },
+            bluetoothAvailable = availability.first,
+            wiredAvailable = availability.second,
+            bluetoothName = availability.third,
+        )
+        acquireWakeLock()
+        startIncomingRing()
+        if (!ensureCallService()) {
+            MessageNotifier.notifyIncomingCall(appContext, fromUser, video)
+        }
+        ringJob = scope.launch {
+            delay(45_000)
+            if (_state.value.phase == CallPhase.INCOMING) endCall(notifyPeer = true, reason = "No answer")
+        }
+    }
+
     fun accept() {
         val snapshot = _state.value
         if (snapshot.phase != CallPhase.INCOMING) return
         val current = session() ?: return
         if (pendingCallKey.isBlank()) {
+            if (awaitingOffer) {
+                // Answered from the push ring before the
+                // invite landed: hold the accept and finish
+                // it when the key arrives.
+                acceptQueued = true
+                stopIncomingRing()
+                _state.value = snapshot.copy(phase = CallPhase.CONNECTING, error = "")
+                return
+            }
             fail("Encrypted call key missing")
             return
         }
@@ -616,7 +690,7 @@ class LiveKitCallManager(
         reconnectJob = scope.launch {
             while (_state.value.phase in listOf(CallPhase.DIALING, CallPhase.CONNECTING, CallPhase.CONNECTED)) {
                 if (connectedAtMs == 0L && System.currentTimeMillis() - reconnectStartedAt > 120_000L) {
-                    fail("Could not connect. Check your network and try again.")
+                    fail("Could not connect on this network. Mobile networks need the call server's relay (TURN) — if this keeps happening on mobile data, the relay is not reachable.")
                     return@launch
                 }
                 val backoffMs = minOf(15_000L, 1_000L shl minOf(reconnectAttempt, 4))
@@ -745,6 +819,47 @@ class LiveKitCallManager(
         if (from.isBlank()) return
         when (payload.optString("kind")) {
             "livekit-invite" -> {
+                // The invite behind a push-started ring: this
+                // is the same call, not a busy conflict. Take
+                // the key, finish the ring's bookkeeping, and
+                // complete a queued accept if there is one.
+                if (awaitingOffer && from == _state.value.peer) {
+                    val keyWire = payload.optString("e2ee_key")
+                    scope.launch {
+                        val callKey = if (keyWire.isNotBlank()) {
+                            runCatching { e2ee.decryptText(from, keyWire) }.getOrNull()
+                                ?.takeIf { it.startsWith("tabut-call-key-v1:") }
+                                ?.removePrefix("tabut-call-key-v1:")
+                                ?.takeIf { it.isNotBlank() }
+                        } else null
+                        if (callKey == null) {
+                            endCall(notifyPeer = true, reason = "Could not set up an encrypted call")
+                            return@launch
+                        }
+                        pendingCallKey = callKey
+                        awaitingOffer = false
+                        val room = payload.optString("room").ifBlank { payload.optString("call_id") }
+                        if (room.isNotBlank()) callId = room
+                        groupCall = payload.optBoolean("group", false)
+                        recordIsGroup = groupCall
+                        if (groupCall) {
+                            recordChatId = payload.optString("group_id").ifBlank { "live-$from" }
+                            val groupName = payload.optString("group_name").ifBlank { from }
+                            recordPeerName = groupName
+                            _state.value = _state.value.copy(
+                                peerName = groupName,
+                                groupMembers = listOf(from),
+                                groupSize = payload.optInt("group_size", 0),
+                            )
+                        }
+                        if (acceptQueued) {
+                            acceptQueued = false
+                            _state.value = _state.value.copy(phase = CallPhase.INCOMING)
+                            accept()
+                        }
+                    }
+                    return
+                }
                 if (_state.value.phase !in listOf(CallPhase.IDLE, CallPhase.ENDED)) {
                     signal(from, JSONObject().put("kind", "livekit-busy").put("call_id", payload.optString("call_id")).put("from", session()?.username ?: ""))
                     // Busy on another call still counts as missed.
@@ -879,7 +994,7 @@ class LiveKitCallManager(
                     MessageNotifier.notifyIncomingCall(appContext, peerName, video)
                 }
                 ringJob = scope.launch {
-                    delay(30_000)
+                    delay(45_000)
                     if (_state.value.phase == CallPhase.INCOMING) endCall(notifyPeer = true, reason = "No answer")
                 }
         }
@@ -959,6 +1074,8 @@ class LiveKitCallManager(
         stopIncomingRing()
         releaseWakeLock()
         pendingCallKey = ""
+        awaitingOffer = false
+        acceptQueued = false
         MessageNotifier.cancelIncomingCall(appContext)
         CallForegroundService.stop(appContext)
         if (notifyPeer) {

@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -60,7 +61,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -297,11 +297,17 @@ fun GroupInfoScreen(
     }
 
     Scaffold(topBar = {
-        TopAppBar(
-            title = { Text("Group info") },
-            navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") } },
-            actions = { IconButton(onClick = { showInvite = true }) { Icon(Icons.Outlined.QrCode, "Group invite QR") } },
-        )
+        // Compact custom header: the stock TopAppBar's fixed
+        // height left a tall blank strip above the title.
+        Row(
+            Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)
+                .statusBarsPadding().height(52.dp).padding(start = 4.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onBack, modifier = Modifier.size(40.dp)) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", Modifier.size(22.dp)) }
+            Text("Group info", fontSize = 20.sp, fontWeight = FontWeight.W700, modifier = Modifier.weight(1f).padding(start = 4.dp))
+            IconButton(onClick = { showInvite = true }, modifier = Modifier.size(40.dp)) { Icon(Icons.Outlined.QrCode, "Group invite QR", Modifier.size(23.dp)) }
+        }
     }) { padding ->
         Column(
             Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState())
@@ -665,6 +671,7 @@ fun GroupInfoScreen(
             uri = uri,
             onBack = { editorUri = null },
             onSend = { bytes, _ -> editorUri = null; uploadEditedPhoto(bytes) },
+            confirmLabel = "Set group photo",
         )
     }
     if (showInvite) {

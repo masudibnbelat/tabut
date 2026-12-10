@@ -116,7 +116,9 @@ class TabutApplication : Application() {
         // Automatic updates: check GitHub Releases in the background
         // as soon as the app opens and download a newer version
         // without waiting for the user to ask.
-        updateManager = UpdateManager(this)
+        updateManager = UpdateManager(this) {
+            callManager.state.value.phase != com.example.app.call.CallPhase.IDLE
+        }
         updateManager.start()
 
         // The old persistent "connected" foreground service is

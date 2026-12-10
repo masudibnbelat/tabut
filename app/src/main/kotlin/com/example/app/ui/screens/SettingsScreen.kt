@@ -288,7 +288,7 @@ fun SettingsScreen(
 
     LazyColumn(modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(bottom = 28.dp)) {
         item {
-            Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 8.dp, top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 8.dp, top = 0.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("Settings", fontSize = 24.sp, fontWeight = FontWeight.W800, modifier = Modifier.weight(1f))
                 IconButton({ showMyQr = true }) { Icon(Icons.Outlined.QrCode, "My QR code", Modifier.size(25.dp)) }
             }
@@ -492,39 +492,46 @@ fun SettingsScreen(
         }
     }
 
-    if (cameraOpen) {
-        CameraScreen(
-            onBack = { cameraOpen = false },
-            onCaptured = { file ->
-                cameraOpen = false
-                capturedFile = file
-                editorUri = Uri.fromFile(file)
-            },
-            onOpenGallery = { cameraOpen = false; photoManagerOpen = true },
-        )
-    }
+    // The camera, photo manager and editor sit inside the
+    // same padded area as the settings list: without this
+    // box they fill the whole screen and their bottom
+    // buttons hide behind the bottom navigation bar.
+    Box(modifier.fillMaxSize()) {
+        if (cameraOpen) {
+            CameraScreen(
+                onBack = { cameraOpen = false },
+                onCaptured = { file ->
+                    cameraOpen = false
+                    capturedFile = file
+                    editorUri = Uri.fromFile(file)
+                },
+                onOpenGallery = { cameraOpen = false; photoManagerOpen = true },
+            )
+        }
 
-    if (photoManagerOpen) {
-        PhotoManagerScreen(
-            onBack = { photoManagerOpen = false },
-            onPick = { uri -> photoManagerOpen = false; editorUri = uri },
-        )
-    }
-    editorUri?.let { uri ->
-        PhotoEditorScreen(
-            uri = uri,
-            onBack = {
-                editorUri = null
-                capturedFile?.delete()
-                capturedFile = null
-            },
-            onSend = { bytes, _ ->
-                editorUri = null
-                capturedFile?.delete()
-                capturedFile = null
-                uploadEditedPhoto(bytes)
-            },
-        )
+        if (photoManagerOpen) {
+            PhotoManagerScreen(
+                onBack = { photoManagerOpen = false },
+                onPick = { uri -> photoManagerOpen = false; editorUri = uri },
+            )
+        }
+        editorUri?.let { uri ->
+            PhotoEditorScreen(
+                uri = uri,
+                onBack = {
+                    editorUri = null
+                    capturedFile?.delete()
+                    capturedFile = null
+                },
+                onSend = { bytes, _ ->
+                    editorUri = null
+                    capturedFile?.delete()
+                    capturedFile = null
+                    uploadEditedPhoto(bytes)
+                },
+                confirmLabel = "Set profile photo",
+            )
+        }
     }
     androidx.activity.compose.BackHandler(enabled = photoManagerOpen || editorUri != null || cameraOpen) {
         photoManagerOpen = false

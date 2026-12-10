@@ -265,7 +265,10 @@ fun HomeScreen(
             }
         },
         bottomBar = {
-            com.example.app.ui.components.MainBottomNav(tab) { target ->
+            com.example.app.ui.components.MainBottomNav(
+                tab,
+                buddiesBadge = contacts.count { it.kind == "request" },
+            ) { target ->
                 setTab(target)
                 // Tapping any tab always lands at the top of
                 // its list: from another tab it navigates
@@ -294,7 +297,7 @@ fun HomeScreen(
         when (page) {
             0 -> Column(Modifier.fillMaxSize().padding(padding)) {
                 Row(
-                    Modifier.fillMaxWidth().padding(start = 18.dp, end = 16.dp, top = 10.dp),
+                    Modifier.fillMaxWidth().padding(start = 18.dp, end = 16.dp, top = 0.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
@@ -343,7 +346,7 @@ fun HomeScreen(
                 SearchPill(
                     value = search,
                     onValueChange = { search = it },
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 12.dp),
                 )
                 ChatList(
                     contacts = filtered,

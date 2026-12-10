@@ -41,6 +41,15 @@ class TabutMessagingService : FirebaseMessagingService() {
         when (type) {
             "call" -> {
                 val video = data["is_video"] == "true"
+                // Ring from the push itself: the socket
+                // reconnect above delivers the held invite
+                // (with the encrypted call key) a moment
+                // later, but the phone rings now — on a slow
+                // mobile network that moment can be most of
+                // the ring window.
+                runCatching {
+                    app?.callManager?.onCallPush(fromUser, video, data["room"].orEmpty())
+                }
                 MessageNotifier.notifyIncomingCall(
                     applicationContext,
                     fromUser.ifBlank { "Tabut call" },

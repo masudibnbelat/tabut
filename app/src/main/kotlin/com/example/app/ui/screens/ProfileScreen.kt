@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
@@ -49,8 +50,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -134,12 +133,17 @@ fun ProfileScreen(
     val pins = remember(pinsOpen) { repository.pinned(contact.chatId) }
 
     Scaffold(topBar = {
-        TopAppBar(
-            title = { Text("Profile", fontSize = 20.sp, fontWeight = FontWeight.W700) },
-            navigationIcon = { IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
-            actions = { IconButton({ qrOpen = true }) { Icon(Icons.Outlined.QrCode, "QR code", Modifier.size(24.dp)) } },
-            colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
-        )
+        // Compact custom header: the stock TopAppBar's fixed
+        // height left a tall blank strip above the title.
+        Row(
+            Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)
+                .statusBarsPadding().height(52.dp).padding(start = 4.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onBack, Modifier.size(40.dp)) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", Modifier.size(22.dp)) }
+            Text("Profile", fontSize = 20.sp, fontWeight = FontWeight.W700, modifier = Modifier.weight(1f).padding(start = 4.dp))
+            IconButton({ qrOpen = true }, Modifier.size(40.dp)) { Icon(Icons.Outlined.QrCode, "QR code", Modifier.size(23.dp)) }
+        }
     }) { padding ->
         LazyColumn(Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(bottom = 32.dp)) {
             item {

@@ -83,6 +83,8 @@ fun ChatComposer(
     username: String,
     uploadProgress: Int,
     reply: ChatMessage?,
+    /** Who the reply quotes when it is not me (group nickname). */
+    replySenderLabel: String? = null,
     error: String?,
     sending: Boolean,
     /** Text to restore after a failed send (null = nothing to restore). */
@@ -243,8 +245,11 @@ fun ChatComposer(
                         // full height of the preview card.
                         Box(Modifier.width(3.5.dp).fillMaxHeight().background(TabutColors.Blue))
                         Column(Modifier.weight(1f).padding(horizontal = 10.dp, vertical = 7.dp)) {
-                            Text(if (reply.mine) "You" else contactName, color = TabutColors.Blue, fontSize = 13.sp, fontWeight = FontWeight.W700, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(reply.text.ifBlank { reply.preview }, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 14.sp)
+                            Text(if (reply.mine) "You" else replySenderLabel ?: contactName, color = TabutColors.Blue, fontSize = 13.sp, fontWeight = FontWeight.W700, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            // The preview, not raw text: a
+                            // sticker's text is its reference
+                            // and a contact card's is its JSON.
+                            Text(reply.preview, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 14.sp)
                         }
                     }
                     IconButton(onClick = onCancelReply) { Icon(Icons.Rounded.Close, "Cancel reply") }

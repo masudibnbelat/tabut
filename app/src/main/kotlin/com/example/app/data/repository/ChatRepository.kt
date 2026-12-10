@@ -242,7 +242,13 @@ class ChatRepository(
         // including the first request to a new contact. If
         // encryption is not possible the message is kept on this
         // phone only instead of going out readable.
-        val cipher = if (!localOnly) encryptTextWithRetry(to, clean, reply?.text) else null
+        // The quote travels as the quoted message's preview,
+        // not its raw text: a caption-less photo's text is
+        // empty (and an empty quote never survives
+        // encryption), a sticker's text is its raw reference
+        // and a contact card's text is its JSON — the
+        // preview is the readable label for all of them.
+        val cipher = if (!localOnly) encryptTextWithRetry(to, clean, reply?.preview) else null
         if (!localOnly && cipher == null) {
             val blocked = ChatMessage(
                 id = UUID.randomUUID().toString(),
@@ -251,7 +257,7 @@ class ChatRepository(
                 mine = true,
                 kind = localKind,
                 status = DeliveryStatus.PENDING,
-                replyTo = reply?.text,
+                replyTo = reply?.preview,
                 replySender = if (reply == null) null else if (reply.mine) _owner.value else to,
                 replyMine = reply?.mine ?: false,
                 replyKind = reply?.kind?.wire,
@@ -295,7 +301,7 @@ class ChatRepository(
             mine = true,
             kind = localKind,
             status = DeliveryStatus.PENDING,
-            replyTo = reply?.text,
+            replyTo = reply?.preview,
             replySender = outgoing.replySender,
             replyMine = outgoing.replyMine,
             replyKind = outgoing.replyKind,
@@ -878,7 +884,7 @@ class ChatRepository(
         val owner = _owner.value
         val members = freshGroupMembers(groupId, existing)
         members.forEach { e2ee.warmPeerKey(it) }
-        val (cipher, blockedBy) = e2ee.encryptGroupDetailed(members, text, reply?.text)
+        val (cipher, blockedBy) = e2ee.encryptGroupDetailed(members, text, reply?.preview)
         if (cipher == null) {
             val blocked = ChatMessage(
                 id = "g${System.currentTimeMillis()}",
@@ -888,8 +894,10 @@ class ChatRepository(
                 timestamp = System.currentTimeMillis(),
                 kind = localKind,
                 status = DeliveryStatus.PENDING,
-                replyTo = reply?.text,
-                replySender = if (reply == null) null else if (reply.mine) owner else existing?.name.orEmpty(),
+                replyTo = reply?.preview,
+                // The quoted sender is the member who wrote
+                // the original, never the group's name.
+                replySender = if (reply == null) null else if (reply.mine) owner else (reply.senderUsername ?: existing?.name.orEmpty()),
                 replyMine = reply?.mine ?: false,
                 replyKind = reply?.kind?.wire,
                 replyId = reply?.id,
@@ -915,8 +923,8 @@ class ChatRepository(
             timestamp = now,
             kind = localKind,
             status = DeliveryStatus.SENT,
-            replyTo = reply?.text,
-            replySender = if (reply == null) null else if (reply.mine) owner else existing?.name.orEmpty(),
+            replyTo = reply?.preview,
+            replySender = if (reply == null) null else if (reply.mine) owner else (reply.senderUsername ?: existing?.name.orEmpty()),
             replyMine = reply?.mine ?: false,
             replyKind = reply?.kind?.wire,
             replyId = reply?.id,
@@ -1499,6 +1507,16 @@ class ChatRepository(
         if (sender.isBlank() || messageId.isBlank()) return
         if (!resendRequestedIds.add(messageId)) return
         scope.launch {
+            // The session with this peer is desynced — that
+            // is why the message failed. A resend request
+            // encrypted on the same broken session may be
+            // unreadable on the other side too, so the
+            // request rides a fresh X3DH session instead:
+            // drop my ratchet state first, and the control
+            // below initiates a clean session the peer can
+            // always read. The peer's resend then rebuilds
+            // the conversation on that clean session.
+            e2ee.resetPeerRatchet(sender)
             val payload = JSONObject().put("tabut_control", "resend_request").put("id", messageId)
             val sent = sendControl(sender, MessageKind.REACT, payload.toString(), encrypt = true, notify = false)
             // A failed request (key not ready yet) may be asked
@@ -1652,6 +1670,35 @@ class ChatRepository(
         // They carry no message id, so they are handled before
         // the message-targeted controls below.
         when (control) {
+            "buddy_accepted" -> {
+                // The peer accepted my buddy request: connect
+                // this side now — the contact leaves the
+                // Active (outgoing) list and becomes a chat,
+                // with a system pill marking the moment.
+                val owner = _owner.value
+                if (owner.isBlank() || sender.isBlank()) return
+                val existing = dao.contact(owner, chatId)?.toContact()
+                if (existing != null && existing.kind == "chat") return
+                putContact(
+                    (existing ?: Contact(owner, chatId, sender, sender, "chat", "Tap to open chat"))
+                        .copy(kind = "chat", lastMessage = "Tap to open chat"),
+                )
+                putMessage(
+                    ChatMessage(
+                        chatId = chatId,
+                        text = "@$sender accepted your buddy request",
+                        mine = false,
+                        timestamp = System.currentTimeMillis(),
+                        kind = MessageKind.SYSTEM,
+                        status = DeliveryStatus.READ,
+                        localOnly = true,
+                    ),
+                )
+                syncContactPreview(chatId)
+                // A new buddy gets my profile photo key right away.
+                sendAvatarKeyTo(sender)
+                return
+            }
             "avatar_key" -> {
                 val material = payload.optString("material").takeIf { it.isNotBlank() } ?: return
                 storePhotoKey("avatar_key_${sender.lowercase()}", material, payload.optLong("version", 0L))
@@ -1964,6 +2011,31 @@ class ChatRepository(
         val chatId = "live-$username"
         val contact = dao.contact(_owner.value, chatId)?.toContact() ?: return
         putContact(contact.copy(kind = "chat", lastMessage = "Tap to open chat"))
+        if (_owner.value.isNotBlank()) {
+            putMessage(
+                ChatMessage(
+                    chatId = chatId,
+                    text = "You accepted @$username's buddy request",
+                    mine = false,
+                    timestamp = System.currentTimeMillis(),
+                    kind = MessageKind.SYSTEM,
+                    status = DeliveryStatus.READ,
+                    localOnly = true,
+                ),
+            )
+        }
+        // Tell the requester right away, so their side
+        // connects at the same moment instead of waiting
+        // for my first message. The control is encrypted
+        // like every other control; if it cannot go out
+        // now, my first message still connects them.
+        sendControl(
+            username,
+            MessageKind.REACT,
+            JSONObject().put("tabut_control", "buddy_accepted").toString(),
+            encrypt = true,
+            notify = false,
+        )
         // A new buddy gets my profile photo key right away.
         sendAvatarKeyTo(username)
     }
