@@ -1056,6 +1056,16 @@ fun ChatScreen(
                         pinned = message.id in pinnedIds,
                         highlighted = message.id == highlightedId,
                         onSelect = { selectedMessage = it },
+                        onToggleChecklist = { target, lineIndex ->
+                            // Ticking a checklist item on my own
+                            // message flips its []/[x] marker
+                            // through the normal edit path, so
+                            // the other side sees the tick too.
+                            val newText = com.example.app.ui.components.ListMarkdown.toggleChecklistLine(target.text, lineIndex)
+                            if (newText != null) {
+                                scope.launch { repository.editMessage(contact.username, contact.chatId, target.id, newText) }
+                            }
+                        },
                         onOpenMedia = { viewingMedia = it },
                         onOpenDocument = { doc ->
                             // Make sure the file is really on
@@ -1541,6 +1551,7 @@ private fun MessageBubble(
     onOpenMedia: (ChatMessage) -> Unit,
     onOpenDocument: (ChatMessage) -> Unit,
     onForward: (ChatMessage) -> Unit,
+    onToggleChecklist: (ChatMessage, Int) -> Unit = { _, _ -> },
 ) {
     if (message.kind == MessageKind.SYSTEM) {
         if (message.text.startsWith("📞") || message.text.startsWith("📹")) {
@@ -1715,7 +1726,16 @@ private fun MessageBubble(
                     onLongPress = { onSelect(message) },
                 )
                 message.kind == MessageKind.CONTACT -> ContactBubble(message, mine, textColor)
-                else -> if (message.text.isNotBlank()) MessageBodyText(message.text, textColor)
+                else -> if (message.text.isNotBlank()) MessageBodyText(
+                    message.text,
+                    textColor,
+                    mine = mine,
+                    onToggleCheck = if (mine && message.kind == MessageKind.TEXT && message.deletedBy == null && !message.decryptFailed) {
+                        { lineIndex -> onToggleChecklist(message, lineIndex) }
+                    } else {
+                        null
+                    },
+                )
             }
             // A voice bubble carries its lock, time and ticks in
             // its own single row, so no second meta row under it.
@@ -1961,7 +1981,12 @@ private fun TextRepeaterSheet(onDismiss: () -> Unit, onInsert: (String) -> Unit)
  * before.
  */
 @Composable
-private fun MessageBodyText(text: String, textColor: Color) {
+private fun MessageBodyText(
+    text: String,
+    textColor: Color,
+    mine: Boolean = false,
+    onToggleCheck: ((Int) -> Unit)? = null,
+) {
     val lines = remember(text) { text.split("\n") }
     val parsed = remember(text) { com.example.app.ui.components.ListMarkdown.parseForRender(lines) }
     if (parsed.none { it != null }) {
@@ -1972,6 +1997,55 @@ private fun MessageBodyText(text: String, textColor: Color) {
         lines.forEachIndexed { index, line ->
             val item = parsed[index]
             when {
+                item != null && item.kind == com.example.app.ui.components.ListMarkdown.Kind.CHECKLIST -> Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(start = (item.indent.length * 6).dp.coerceAtMost(36.dp)),
+                ) {
+                    // The tick box: empty square, or filled
+                    // with a check when the item is done. On
+                    // my own messages it taps to flip the
+                    // tick through the edit path.
+                    val boxScale by animateFloatAsState(
+                        targetValue = if (item.checked) 1f else 0.92f,
+                        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow),
+                        label = "checklistTick",
+                    )
+                    Box(
+                        Modifier.size(20.dp).graphicsLayer { scaleX = boxScale; scaleY = boxScale }
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(
+                                when {
+                                    !item.checked -> Color.Transparent
+                                    mine -> Color.White
+                                    else -> TabutColors.Blue
+                                },
+                            )
+                            .border(
+                                1.5.dp,
+                                if (item.checked) Color.Transparent else textColor.copy(alpha = 0.65f),
+                                RoundedCornerShape(6.dp),
+                            )
+                            .then(if (onToggleCheck != null) Modifier.clickableScale(0.85f) { onToggleCheck(index) } else Modifier),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (item.checked) {
+                            Icon(
+                                Icons.Rounded.Done,
+                                "Done",
+                                Modifier.size(14.dp),
+                                tint = if (mine) TabutColors.Blue else Color.White,
+                            )
+                        }
+                    }
+                    Text(
+                        item.content,
+                        color = if (item.checked) textColor.copy(alpha = 0.65f) else textColor,
+                        fontSize = 16.sp,
+                        lineHeight = 21.sp,
+                        textDecoration = if (item.checked) androidx.compose.ui.text.style.TextDecoration.LineThrough else null,
+                        modifier = Modifier.weight(1f).padding(start = 8.dp),
+                    )
+                }
                 item != null -> Row {
                     Text(
                         item.marker,

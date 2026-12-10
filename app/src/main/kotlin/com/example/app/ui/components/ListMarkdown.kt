@@ -2,7 +2,8 @@ package com.example.app.ui.components
 
 /**
  * Markdown-style lists for chat messages: `1.` decimal,
- * `a.` alphabetic, `i.` roman and `*` bullets.
+ * `a.` alphabetic, `i.` roman, `*` bullets and `[]`
+ * checklists (`[x]` ticks an item).
  *
  * The composer uses [continuationEdit] so pressing Enter
  * inside a list item writes the next marker by itself —
@@ -13,11 +14,12 @@ package com.example.app.ui.components
  */
 object ListMarkdown {
 
-    enum class Kind { DECIMAL, ALPHA, ROMAN, BULLET }
+    enum class Kind { DECIMAL, ALPHA, ROMAN, BULLET, CHECKLIST }
 
     /** One parsed list line. [marker] is what the renderer
      * draws ("1.", "a.", "•"); [value] is the item's number
-     * in its sequence (1-based; 0 for bullets). */
+     * in its sequence (1-based; 0 for bullets and checklist
+     * items). [checked] is the checklist tick state. */
     data class Item(
         val indent: String,
         val marker: String,
@@ -26,6 +28,7 @@ object ListMarkdown {
         val content: String,
         val uppercase: Boolean = false,
         val bulletChar: Char = '•',
+        val checked: Boolean = false,
     )
 
     /** A text replacement the composer applies after Enter. */
@@ -45,6 +48,18 @@ object ListMarkdown {
     fun parseStrict(line: String): Item? {
         val indent = line.takeWhile { it == ' ' }
         val rest = line.drop(indent.length)
+        // Checklist: `[] ` (or `[ ] `) opens an unticked
+        // item, `[x] ` a ticked one. The space after the
+        // brackets is required, like every other marker.
+        if (rest.startsWith("[] ") || rest == "[] ") {
+            return Item(indent, "[]", Kind.CHECKLIST, 0, rest.drop(3))
+        }
+        if (rest.length >= 4 && rest[0] == '[' && rest[2] == ']' && rest[3] == ' ') {
+            when (rest[1]) {
+                ' ' -> return Item(indent, "[]", Kind.CHECKLIST, 0, rest.drop(4))
+                'x', 'X' -> return Item(indent, "[x]", Kind.CHECKLIST, 0, rest.drop(4), checked = true)
+            }
+        }
         if (rest.length >= 2 && rest[1] == ' ' && (rest[0] == '*' || rest[0] == '•' || rest[0] == '-')) {
             return Item(indent, "•", Kind.BULLET, 0, rest.drop(2), bulletChar = rest[0])
         }
@@ -107,16 +122,36 @@ object ListMarkdown {
         return top?.kind
     }
 
-    /** The marker that follows [item] inside its block. */
+    /** The marker that follows [item] inside its block. A
+     * checklist item always continues as a checklist, even
+     * under another list kind. */
     fun nextMarker(lines: List<String>, index: Int, item: Item): String {
-        val kind = blockKind(lines, index) ?: item.kind
+        val kind = if (item.kind == Kind.CHECKLIST) Kind.CHECKLIST else blockKind(lines, index) ?: item.kind
         val marker = when (kind) {
             Kind.BULLET -> "${item.bulletChar} "
+            Kind.CHECKLIST -> "[] "
             Kind.DECIMAL -> "${item.value + 1}. "
             Kind.ALPHA -> "${intToAlpha(alphaValueOf(lines, index, item) + 1, item.uppercase)}. "
             Kind.ROMAN -> "${intToRoman(romanValueOf(lines, index, item) + 1, item.uppercase)}. "
         }
         return item.indent + marker
+    }
+
+    /**
+     * [text] with the checklist tick on line [lineIndex]
+     * flipped (`[]` ↔ `[x]`), indent and content kept.
+     * Null when that line is no checklist item. The bubble
+     * uses it to tick items on the sender's own messages
+     * through the normal edit path.
+     */
+    fun toggleChecklistLine(text: String, lineIndex: Int): String? {
+        val lines = text.split('\n').toMutableList()
+        val line = lines.getOrNull(lineIndex) ?: return null
+        val item = parseStrict(line) ?: return null
+        if (item.kind != Kind.CHECKLIST) return null
+        val marker = if (item.checked) "[] " else "[x] "
+        lines[lineIndex] = item.indent + marker + item.content
+        return lines.joinToString("\n")
     }
 
     private fun alphaValueOf(lines: List<String>, index: Int, item: Item): Int {
