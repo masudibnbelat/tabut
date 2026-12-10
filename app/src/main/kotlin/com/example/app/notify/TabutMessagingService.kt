@@ -99,7 +99,7 @@ class TabutMessagingService : FirebaseMessagingService() {
                     CoroutineScope(Dispatchers.IO).launch {
                         delay(10_000)
                         val repo = app?.chatRepository ?: return@launch
-                        if (com.example.app.data.repository.ChatRepository.currentOpenChatId == chatId) return@launch
+                        if (com.example.app.data.repository.ChatRepository.isChatVisible(chatId)) return@launch
                         if (MessageNotifier.lastClearedAt(chatId) > pushAt) return@launch
                         if (MessageNotifier.lastNotifiedAt(chatId) > pushAt - 30_000) return@launch
                         val unread = runCatching { repo.hasUnread(chatId) }.getOrDefault(false)

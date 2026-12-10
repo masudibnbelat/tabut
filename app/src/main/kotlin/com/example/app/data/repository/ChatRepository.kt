@@ -205,6 +205,15 @@ class ChatRepository(
 
     fun ownDeviceId(): String? = e2ee.ownDeviceId()
 
+    /** The app came back on screen: whatever arrived in the
+     * still-open chat while minimized is being read now, so
+     * clear its badge and notification and send the seen
+     * receipts. */
+    fun onAppForeground() {
+        val open = currentOpenChatId ?: return
+        scope.launch { runCatching { markChatRead(open) } }
+    }
+
     /** Re-reads device lists after linking or unlinking, so
      * the next send seals for the current set of devices. */
     suspend fun refreshDevices() {
@@ -526,8 +535,17 @@ class ChatRepository(
         frames.orEmpty().forEach { frame ->
             dao.enqueue(OutboxEntity(frame.id, _owner.value, MessageCodec.encodeOutgoing(frame), System.currentTimeMillis()))
         }
+        // Replying to someone who asked me is an acceptance:
+        // promote my side to a chat and tell theirs, so the
+        // request does not sit in Buddies → Request forever
+        // after we are already talking.
+        val autoAccept = existing?.kind == "request"
         val contact = existing?.copy(
-            kind = if (isRequest) "outgoing" else existing.kind,
+            kind = when {
+                isRequest -> "outgoing"
+                autoAccept -> "chat"
+                else -> existing.kind
+            },
             lastMessage = listPreview,
             lastTime = local.timestamp,
         ) ?: Contact(
@@ -541,6 +559,16 @@ class ChatRepository(
         )
         putContact(contact)
         flushOutbox()
+        if (autoAccept) {
+            sendControl(
+                to,
+                MessageKind.REACT,
+                JSONObject().put("tabut_control", "buddy_accepted").toString(),
+                encrypt = true,
+                notify = false,
+            )
+            sendAvatarKeyTo(to)
+        }
         return local
     }
 
@@ -1660,7 +1688,13 @@ class ChatRepository(
             }
         }
         val existing = dao.contact(owner, chatId)?.toContact()
-        val isNewRequest = message.kind == MessageKind.REQUEST && (existing == null || existing.kind == "outgoing")
+        val isNewRequest = message.kind == MessageKind.REQUEST && existing == null
+        // Both sides asked: a request arriving while my own
+        // request is outstanding is a mutual yes — connect
+        // both sides instead of flipping me into "request"
+        // and making me accept a request I already answered
+        // by asking.
+        val mutualRequest = message.kind == MessageKind.REQUEST && existing?.kind == "outgoing"
         val accepted = existing != null && existing.kind !in setOf("request", "outgoing")
         val repliedToOutgoing = existing?.kind == "outgoing" && message.kind != MessageKind.REQUEST
         val local = ChatMessage(
@@ -1776,13 +1810,14 @@ class ChatRepository(
         val contact = existing?.copy(
             kind = when {
                 isNewRequest -> "request"
+                mutualRequest -> "chat"
                 repliedToOutgoing -> "chat"
                 else -> existing.kind
             },
             lastMessage = preview,
             lastTime = local.timestamp,
             unread = when {
-                currentOpenChatId == chatId -> 0
+                isChatVisible(chatId) -> 0
                 alreadyStored -> existing.unread
                 else -> existing.unread + 1
             },
@@ -1794,10 +1829,20 @@ class ChatRepository(
             kind = if (isNewRequest) "request" else "chat",
             lastMessage = preview,
             lastTime = local.timestamp,
-            unread = if (currentOpenChatId == chatId) 0 else 1,
+            unread = if (isChatVisible(chatId)) 0 else 1,
             members = message.groupId?.let { listOf(message.fromUsername) }.orEmpty(),
         )
         putContact(contact)
+        if (mutualRequest) {
+            sendControl(
+                message.fromUsername,
+                MessageKind.REACT,
+                JSONObject().put("tabut_control", "buddy_accepted").toString(),
+                encrypt = true,
+                notify = false,
+            )
+            sendAvatarKeyTo(message.fromUsername)
+        }
         // Audible system notification for a message in a chat that
         // is not open. Muted chats stay silent and hidden (Black
         // Hole) chats never surface a notification.
@@ -1805,17 +1850,28 @@ class ChatRepository(
         // fresh notification with the real text, replacing
         // the generic one the failed copy posted.
         val healed = existingStored?.decryptFailed == true && !stored.decryptFailed
-        if (currentOpenChatId == chatId) {
+        val chatVisible = isChatVisible(chatId)
+        if (chatVisible) {
             com.example.app.notify.MessageNotifier.cancelMessage(appContext, chatId)
         }
-        if ((!alreadyStored || healed) && currentOpenChatId != chatId && !contact.muted && !contact.hidden && tombstoneSender == null) {
+        if ((!alreadyStored || healed) && !chatVisible && !contact.muted && !contact.hidden && tombstoneSender == null) {
             val title = contact.name.ifBlank { message.fromUsername }
             val body = when {
                 stored.decryptFailed -> "New message"
                 isNewRequest -> "Sent you a message request"
+                // Group notifications name the sender in the
+                // style itself, so the "@sender:" prefix the
+                // chat list uses would only duplicate it.
+                message.groupId != null -> stored.preview
                 else -> preview
             }
-            com.example.app.notify.MessageNotifier.notifyMessage(appContext, chatId, title, body)
+            com.example.app.notify.MessageNotifier.notifyMessage(
+                appContext,
+                chatId,
+                title,
+                body,
+                senderName = message.fromUsername.takeIf { message.groupId != null },
+            )
         }
         if (stored.mediaId != null && !stored.mediaUnavailable) {
             scope.launch { downloadAndDecryptMedia(stored, mediaMaterial) }
@@ -2557,7 +2613,62 @@ class ChatRepository(
     suspend fun sendBuddyRequest(username: String) {
         val chatId = "live-$username"
         val existing = dao.contact(_owner.value, chatId)?.toContact()
-        putContact((existing ?: Contact(_owner.value, chatId, username, username, "outgoing", "Buddy request sent")).copy(kind = "outgoing", lastMessage = "Buddy request sent"))
+        if (existing?.kind == "chat") return
+        if (existing?.kind == "request") {
+            // They already asked me: asking back accepts.
+            acceptRequest(username)
+            return
+        }
+        // The request must actually travel: seal a REQUEST
+        // envelope for the other phone (per-device when they
+        // have devices, exactly like a first message). The
+        // receiving phone files it under Buddies → Request
+        // with Accept / Decline. Writing only a local
+        // "outgoing" row — the old behaviour — sent nothing,
+        // so no request ever arrived on either side.
+        val text = "Hi! I'd like to add you as a buddy on Tabut."
+        val logicalId = UUID.randomUUID().toString()
+        val frames = buildTextFrames(
+            to = username,
+            logicalId = logicalId,
+            kind = MessageKind.REQUEST,
+            plaintext = text,
+            replyPreview = null,
+            replySender = null,
+            replyMine = false,
+            replyKind = null,
+            replyId = null,
+            includeSync = false,
+        )
+        val now = System.currentTimeMillis()
+        if (frames == null) {
+            putContact(
+                (existing ?: Contact(_owner.value, chatId, username, username, "outgoing", "Buddy request sent"))
+                    .copy(kind = "outgoing", lastMessage = "Buddy request sent", lastTime = now),
+            )
+            _warnings.tryEmit("The buddy request could not be encrypted, so it was not sent. Check your connection and try again.")
+            return
+        }
+        putMessage(
+            ChatMessage(
+                id = logicalId,
+                chatId = chatId,
+                text = text,
+                mine = true,
+                timestamp = now,
+                kind = MessageKind.TEXT,
+                status = DeliveryStatus.PENDING,
+                encrypted = true,
+            ),
+        )
+        frames.forEach { frame ->
+            dao.enqueue(OutboxEntity(frame.id, _owner.value, MessageCodec.encodeOutgoing(frame), now))
+        }
+        putContact(
+            (existing ?: Contact(_owner.value, chatId, username, username, "outgoing", "Buddy request sent"))
+                .copy(kind = "outgoing", lastMessage = text, lastTime = now),
+        )
+        flushOutbox()
     }
 
     suspend fun removeBuddy(chatId: String) {
@@ -2711,7 +2822,7 @@ class ChatRepository(
             ),
         )
         val existing = dao.contact(owner, chatId)?.toContact()
-        val bumpUnread = missed && currentOpenChatId != chatId
+        val bumpUnread = missed && !isChatVisible(chatId)
         val contact = existing?.copy(
             // A call (missed or answered) is a real conversation:
             // promote request/outgoing rows so the entry shows in
@@ -2773,6 +2884,18 @@ class ChatRepository(
 
     companion object {
         @Volatile var currentOpenChatId: String? = null
+
+        /** True while the app is on screen. An open chat only
+         * counts as "being read" while the app is in the
+         * foreground: minimize the app with a chat open and
+         * new messages must notify (and vibrate) like any
+         * other, instead of being silently swallowed because
+         * the chat screen is still composed behind the
+         * launcher. */
+        @Volatile var appInForeground: Boolean = true
+
+        fun isChatVisible(chatId: String): Boolean =
+            appInForeground && currentOpenChatId == chatId
     }
 }
 

@@ -27,7 +27,12 @@ import com.example.app.R
  * it to Bluetooth / speaker correctly.
  */
 object MessageNotifier {
-    private const val MESSAGE_CHANNEL = "tabut_messages"
+    // v2: channels are immutable once created, so installs
+    // whose "tabut_messages" channel was created by an older
+    // build (possibly without vibration) get a fresh channel
+    // with sound + vibration guaranteed.
+    private const val MESSAGE_CHANNEL = "tabut_messages_v2"
+    private const val LEGACY_MESSAGE_CHANNEL = "tabut_messages"
     private const val CALL_CHANNEL = "tabut_calls_incoming"
     private const val CALL_NOTIFICATION_ID = 7001
 
@@ -72,6 +77,7 @@ object MessageNotifier {
 
     private fun ensureChannels(context: Context) {
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        runCatching { manager.deleteNotificationChannel(LEGACY_MESSAGE_CHANNEL) }
         if (manager.getNotificationChannel(MESSAGE_CHANNEL) == null) {
             val sound = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
             val channel = NotificationChannel(
@@ -116,7 +122,7 @@ object MessageNotifier {
         return NotificationManagerCompat.from(context).areNotificationsEnabled()
     }
 
-    fun notifyMessage(context: Context, chatId: String, title: String, body: String) {
+    fun notifyMessage(context: Context, chatId: String, title: String, body: String, senderName: String? = null) {
         if (!canNotify(context)) return
         ensureChannels(context)
         val openIntent = Intent(context, MainActivity::class.java).apply {
@@ -131,12 +137,25 @@ object MessageNotifier {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val text = body.ifBlank { "New message" }
+        // MessagingStyle renders the real message text in the
+        // shade (expandable, multi-line), so the message can
+        // be read from the notification itself instead of a
+        // one-line truncation. Group messages name their
+        // sender; the conversation title carries the group.
+        val sender = androidx.core.app.Person.Builder()
+            .setName(senderName?.takeIf { it.isNotBlank() } ?: title.ifBlank { "Tabut" })
+            .build()
+        val self = androidx.core.app.Person.Builder().setName("You").build()
+        val style = NotificationCompat.MessagingStyle(self)
+            .setConversationTitle(title.ifBlank { "Tabut" })
+            .setGroupConversation(senderName != null)
+            .addMessage(text, System.currentTimeMillis(), sender)
         val builder = NotificationCompat.Builder(context, MESSAGE_CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_tabut)
             .setColor(ContextCompat.getColor(context, R.color.brand_blue))
             .setContentTitle(title.ifBlank { "Tabut" })
             .setContentText(text)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setStyle(style)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)

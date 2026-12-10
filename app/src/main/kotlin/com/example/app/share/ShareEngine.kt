@@ -144,7 +144,12 @@ class ShareEngine(private val context: Context, private val token: String, priva
 
     suspend fun start(peer: String, displayName: String, kindName: String) {
         stop()
-        qualityTier = 1; sentVideoWindow = 0; droppedVideoWindow = 0; goodWindows = 0; windowStartedAt = 0L
+        // Low-end phones start capture at the lightest tier
+        // and step up only while send windows stay clean:
+        // starting mid-tier makes their encoder fall behind
+        // from the first second.
+        qualityTier = if (com.example.app.util.DeviceProfile.isLowEnd(context)) 0 else 1
+        sentVideoWindow = 0; droppedVideoWindow = 0; goodWindows = 0; windowStartedAt = 0L
         stopping = false; _error.value = null; _state.value = State.STARTING
         _reconnecting.value = false; _networkQuality.value = com.example.app.data.model.NetworkQuality.SLOW
         lastFrameAt = 0L
@@ -165,6 +170,7 @@ class ShareEngine(private val context: Context, private val token: String, priva
                 val projection = com.example.app.share.ScreenShareActivity.pendingConsent ?: error("Screen capture was not allowed.")
                 if (projection.first != android.app.Activity.RESULT_OK || !RelayCaptureService.startScreen(context, projection.first, projection.second, "720")) error("Could not start screen capture.")
             } else if (!RelayCaptureService.startCamera(context, "front", "720")) error("Could not start the camera.")
+            RelayCaptureService.setQualityTier(qualityTier)
             ScreenShareActivity.pendingConsent = null
             // The capture service starts on the main looper, so this wait
             // must not block it — get() on Main deadlocked share start.

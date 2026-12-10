@@ -115,6 +115,23 @@ class TabutApplication : Application() {
         authRepository = AuthRepository(sessionStore, api, socket)
         e2eeService = E2eeService(this, api, { authRepository.session.value?.token }, { authRepository.session.value?.username })
         chatRepository = ChatRepository(this, database, api, socket, deviceSocket, e2eeService)
+        // Foreground tracking for notifications: a chat left
+        // open while the app is minimized must not swallow
+        // new-message notifications (or their vibration).
+        // Coming back to the foreground marks that chat read
+        // again, clearing whatever arrived meanwhile.
+        androidx.lifecycle.ProcessLifecycleOwner.get().lifecycle.addObserver(
+            object : androidx.lifecycle.DefaultLifecycleObserver {
+                override fun onStart(owner: androidx.lifecycle.LifecycleOwner) {
+                    com.example.app.data.repository.ChatRepository.appInForeground = true
+                    chatRepository.onAppForeground()
+                }
+
+                override fun onStop(owner: androidx.lifecycle.LifecycleOwner) {
+                    com.example.app.data.repository.ChatRepository.appInForeground = false
+                }
+            },
+        )
         callManager = LiveKitCallManager(this, api, chatRepository, e2eeService) { authRepository.session.value }
         // Automatic updates: check GitHub Releases in the background
         // as soon as the app opens and download a newer version

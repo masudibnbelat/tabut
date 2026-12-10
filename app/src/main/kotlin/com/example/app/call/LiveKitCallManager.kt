@@ -164,6 +164,16 @@ class LiveKitCallManager(
     private var ringtonePlayer: MediaPlayer? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var routePickedByUser = false
+
+    /** Go-edition and other low-memory phones cannot encode
+     * three simulcast layers at 720p30 while also running
+     * E2EE frame encryption — calls stutter, freeze, or die.
+     * They publish one 360p layer instead and cap what they
+     * receive, so audio always survives and video stays
+     * smooth. */
+    private val lowEndDevice: Boolean by lazy {
+        com.example.app.util.DeviceProfile.isLowEnd(appContext)
+    }
     private val audio = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
     // LiveKit's own audio-device manager. It detects Bluetooth /
@@ -350,7 +360,20 @@ class LiveKitCallManager(
                 val wires = mutableMapOf<String, String>()
                 for (member in invitees) {
                     repository.warmPeerKey(member)
-                    val wire = e2ee.encryptFor(member, "tabut-call-key-v1:$callKey")?.text
+                    // Seal the call key on the session the
+                    // callee actually reads with: their phone's
+                    // device session when they have devices
+                    // (the live messaging session), the legacy
+                    // session otherwise. Sealing only on the
+                    // legacy session left the key riding a
+                    // session that multi-device messaging no
+                    // longer keeps in step, so invites were
+                    // auto-declined as undecryptable.
+                    val phoneDevice = runCatching { e2ee.peerDevices(member) }.getOrDefault(emptyList())
+                        .firstOrNull { it.platform == "android" }
+                    val wire = (phoneDevice?.let {
+                        e2ee.encryptForDeviceWithRecovery(member, it.deviceId, "tabut-call-key-v1:$callKey")?.text
+                    }) ?: e2ee.encryptFor(member, "tabut-call-key-v1:$callKey")?.text
                         ?: run {
                             repository.warmPeerKey(member)
                             e2ee.encryptFor(member, "tabut-call-key-v1:$callKey")?.text
@@ -606,14 +629,25 @@ class LiveKitCallManager(
         // uplink, and audio (far cheaper) always gets through.
         runCatching {
             val local = newRoom.localParticipant
-            local.videoTrackPublishDefaults = local.videoTrackPublishDefaults.copy(
-                simulcast = true,
-                videoEncoding = VideoEncoding(1_700_000, 30),
-                degradationPreference = livekit.org.webrtc.RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE,
-            )
-            local.videoTrackCaptureDefaults = local.videoTrackCaptureDefaults.copy(
-                captureParams = VideoCaptureParameter(1280, 720, 30),
-            )
+            if (lowEndDevice) {
+                local.videoTrackPublishDefaults = local.videoTrackPublishDefaults.copy(
+                    simulcast = false,
+                    videoEncoding = VideoEncoding(600_000, 24),
+                    degradationPreference = livekit.org.webrtc.RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE,
+                )
+                local.videoTrackCaptureDefaults = local.videoTrackCaptureDefaults.copy(
+                    captureParams = VideoCaptureParameter(640, 360, 24),
+                )
+            } else {
+                local.videoTrackPublishDefaults = local.videoTrackPublishDefaults.copy(
+                    simulcast = true,
+                    videoEncoding = VideoEncoding(1_700_000, 30),
+                    degradationPreference = livekit.org.webrtc.RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE,
+                )
+                local.videoTrackCaptureDefaults = local.videoTrackCaptureDefaults.copy(
+                    captureParams = VideoCaptureParameter(1280, 720, 30),
+                )
+            }
         }
         scope.launch {
             newRoom.events.events.collect { event ->
@@ -743,7 +777,7 @@ class LiveKitCallManager(
      * per-call E2EE key is reused, and the mic/camera toggles
      * are reapplied — the peer sees a brief freeze, not a
      * dropped call. Only a call that never connected at all
-     * gives up (after two minutes), so a dead first join
+     * gives up (after one minute), so a dead first join
      * still fails honestly instead of spinning forever.
      */
     private fun scheduleReconnect() {
@@ -757,8 +791,8 @@ class LiveKitCallManager(
         reconnectJob?.cancel()
         reconnectJob = scope.launch {
             while (_state.value.phase in listOf(CallPhase.DIALING, CallPhase.CONNECTING, CallPhase.CONNECTED)) {
-                if (connectedAtMs == 0L && System.currentTimeMillis() - reconnectStartedAt > 120_000L) {
-                    fail("Could not connect on this network. Mobile networks need the call server's relay (TURN) — if this keeps happening on mobile data, the relay is not reachable.")
+                if (connectedAtMs == 0L && System.currentTimeMillis() - reconnectStartedAt > 60_000L) {
+                    fail("Could not connect the call on this network. Try Wi-Fi, or turn mobile data off and on and try again.")
                     return@launch
                 }
                 val backoffMs = minOf(15_000L, 1_000L shl minOf(reconnectAttempt, 4))
@@ -805,13 +839,17 @@ class LiveKitCallManager(
      * so the picture does not flap between layers.
      */
     private fun applyReceiveQuality(quality: com.example.app.data.model.NetworkQuality) {
+        // Low-end phones decode the medium layer at best:
+        // the 720p layer costs more than their decoder and
+        // renderer can spare alongside everything else.
+        val best = if (lowEndDevice) VideoQuality.MEDIUM else VideoQuality.HIGH
         val target = when (quality) {
-            com.example.app.data.model.NetworkQuality.GOOD -> VideoQuality.HIGH
+            com.example.app.data.model.NetworkQuality.GOOD -> best
             com.example.app.data.model.NetworkQuality.SLOW -> VideoQuality.LOW
             com.example.app.data.model.NetworkQuality.BAD -> VideoQuality.LOW
         }
         if (target == lastReceiveQuality) return
-        val downgrade = lastReceiveQuality == VideoQuality.HIGH && target == VideoQuality.LOW
+        val downgrade = lastReceiveQuality == best && target == VideoQuality.LOW
         qualityUpgradeJob?.cancel()
         if (downgrade || lastReceiveQuality == null) {
             setReceiveQuality(target)
@@ -819,7 +857,7 @@ class LiveKitCallManager(
             qualityUpgradeJob = scope.launch {
                 delay(4_000)
                 if (_state.value.networkQuality == com.example.app.data.model.NetworkQuality.GOOD) {
-                    setReceiveQuality(VideoQuality.HIGH)
+                    setReceiveQuality(best)
                 }
             }
         }

@@ -716,6 +716,24 @@ class E2eeService(
         if (parts.size != if (isV3) 7 else 5) throw IllegalArgumentException("e2ee: bad envelope")
         val spkId = if (isV3) parts[0].toIntOrNull() ?: throw IllegalArgumentException("bad spk") else 0
         val opkId = if (isV3) parts[1].toIntOrNull() ?: throw IllegalArgumentException("bad opk") else 0
+        // Slot routing by one-time-prekey range: an init wire
+        // sealed against my DEVICE bundle carries a device
+        // OPK id (> DEVICE_OPK_BASE), one sealed against my
+        // legacy bundle a legacy id. A phone's legacy and
+        // device identity keys are the same key, so without
+        // this guard a trial on the wrong slot can decrypt an
+        // init wire and commit its session there — clobbering
+        // that slot's real session and consuming the OPK, so
+        // the correct slot then fails until a resend heals it.
+        if (isV3 && opkId != 0) {
+            val deviceRange = opkId > DEVICE_OPK_BASE
+            if (deviceRange && deviceId == null) {
+                throw IllegalArgumentException("e2ee: device-bundle init on legacy slot")
+            }
+            if (!deviceRange && deviceId != null) {
+                throw IllegalArgumentException("e2ee: legacy-bundle init on device slot")
+            }
+        }
         val senderDh = b64urlDecode(parts[if (isV3) 2 else 0])
         val counter = parts[if (isV3) 3 else 1].toIntOrNull()?.takeIf { it >= 0 } ?: throw IllegalArgumentException("bad counter")
         val nonce = b64urlDecode(parts[if (isV3) 4 else 2])

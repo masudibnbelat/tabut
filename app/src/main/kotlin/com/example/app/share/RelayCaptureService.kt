@@ -383,6 +383,10 @@ class RelayCaptureService : Service() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        // Low-end phones capture at the lightest tier from
+        // the first frame; ShareEngine steps it up only
+        // while send windows stay clean.
+        if (com.example.app.util.DeviceProfile.isLowEnd(this)) applyQualityTier(0)
         val thread = HandlerThread("RelayCapture").apply { start() }
         captureThread = thread
         captureHandler = Handler(thread.looper)
