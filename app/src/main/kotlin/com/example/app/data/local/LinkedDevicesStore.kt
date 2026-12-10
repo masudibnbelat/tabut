@@ -40,14 +40,27 @@ class LinkedDevicesStore(context: Context) {
         }).toString()).apply()
     }
 
+    /** A scanned device-link QR. [linkCode] is set only for the
+     * QR-first landing code (server 1.5.4): the web was not
+     * logged in when it drew the QR, so approval goes through
+     * POST /link/approve with this one-time code. The older
+     * after-login QR has no code and approves the registered
+     * device directly. */
+    data class ParsedLink(val deviceId: String, val name: String?, val linkCode: String?)
+
     companion object {
-        fun parse(raw: String): Pair<String, String?>? {
+        fun parse(raw: String): ParsedLink? {
             val uri = runCatching { URI(raw.trim()) }.getOrNull() ?: return null
             if (uri.scheme != "tabut" || uri.host != "link-device") return null
             val segments = uri.path.orEmpty().split('/').filter { it.isNotEmpty() }
             if (segments.size != 1 || !Regex("[A-Za-z0-9_-]{4,64}").matches(segments[0])) return null
-            return segments[0] to uri.query.orEmpty().split('&').firstOrNull { it.startsWith("name=") }
-                ?.substringAfter('=')?.let { java.net.URLDecoder.decode(it, "UTF-8") }
+            val params = uri.query.orEmpty().split('&').mapNotNull { part ->
+                val eq = part.indexOf('=')
+                if (eq <= 0) null else part.substring(0, eq) to part.substring(eq + 1)
+            }.toMap()
+            val name = params["name"]?.let { java.net.URLDecoder.decode(it, "UTF-8") }
+            val linkCode = params["code"]?.takeIf { Regex("[A-Za-z0-9_-]{4,64}").matches(it) }
+            return ParsedLink(segments[0], name, linkCode)
         }
 
         fun currentLabel(): String = "${Build.BRAND} ${Build.MODEL}".trim().ifBlank { "This device" }

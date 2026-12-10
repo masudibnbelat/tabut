@@ -40,6 +40,7 @@ fun DeviceLinkScanScreen(api: ApiClient, token: String, onBack: () -> Unit, onLi
     val scope = rememberCoroutineScope()
     var scannedCode by remember { mutableStateOf<String?>(null) }
     var scannedName by remember { mutableStateOf<String?>(null) }
+    var scannedLinkCode by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
@@ -50,8 +51,9 @@ fun DeviceLinkScanScreen(api: ApiClient, token: String, onBack: () -> Unit, onLi
         accept = { raw ->
             val parsed = LinkedDevicesStore.parse(raw) ?: return@QrScanScreen false
             if (scannedCode == null) {
-                scannedCode = parsed.first
-                scannedName = parsed.second
+                scannedCode = parsed.deviceId
+                scannedName = parsed.name
+                scannedLinkCode = parsed.linkCode
             }
             true
         },
@@ -83,7 +85,11 @@ fun DeviceLinkScanScreen(api: ApiClient, token: String, onBack: () -> Unit, onLi
                     busy = true
                     error = null
                     scope.launch {
-                        runCatching { api.approveDevice(token, code) }
+                        runCatching {
+                            val linkCode = scannedLinkCode
+                            if (linkCode != null) api.approveLink(token, linkCode, code)
+                            else api.approveDevice(token, code)
+                        }
                             .onSuccess {
                                 LinkedDevicesStore(context).add(code, scannedName)
                                 TabutToast.show("Device linked")
@@ -91,8 +97,10 @@ fun DeviceLinkScanScreen(api: ApiClient, token: String, onBack: () -> Unit, onLi
                             }
                             .onFailure { e ->
                                 busy = false
-                                error = if (e is ApiException && e.statusCode == 404) {
-                                    "This device is not waiting to link. Open Tabut Web, sign in, and scan its code again."
+                                error = if (e is ApiException && e.statusCode == 410) {
+                                    "This code expired. Scan the fresh code on Tabut Web."
+                                } else if (e is ApiException && e.statusCode == 404) {
+                                    "This device is not waiting to link. Open Tabut Web and scan its code again."
                                 } else {
                                     "Could not link this device. Check your connection and try again."
                                 }

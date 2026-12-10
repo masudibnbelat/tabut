@@ -1163,6 +1163,7 @@ fun ChatScreen(
                             scope.launch { repository.react(contact.username, contact.chatId, target.id, "❤️") }
                         },
                         onJumpToMessage = { jumpToMessage(it) },
+                        screenProtect = screenProtected,
                         onToggleChecklist = { target, lineIndex ->
                             // Ticking a checklist item on my own
                             // message flips its []/[x] marker
@@ -1188,11 +1189,13 @@ fun ChatScreen(
                             }
                         },
                         onForward = { target ->
-                            // Screen protect: photos, videos and
-                            // drawings never forward out of a
-                            // protected chat (the repository
-                            // enforces the same rule).
-                            if (screenProtected && target.kind in setOf(MessageKind.IMAGE, MessageKind.VIDEO, MessageKind.DRAWING)) {
+                            // Screen protect: nothing forwards
+                            // out of a protected chat. The
+                            // button is hidden while it is on;
+                            // this guard covers any other path
+                            // (the repository enforces the
+                            // same rule).
+                            if (screenProtected) {
                                 com.example.app.ui.components.TabutToast.show("Screen protect is on — forwarding is blocked in this chat.")
                             } else {
                                 forwardTarget = target
@@ -1715,6 +1718,7 @@ private fun MessageBubble(
     myReaction: String? = null,
     onDoubleTapReact: (ChatMessage) -> Unit = {},
     onJumpToMessage: (String) -> Unit = {},
+    screenProtect: Boolean = false,
 ) {
     if (message.kind == MessageKind.SYSTEM) {
         if (message.text.startsWith("📞") || message.text.startsWith("📹")) {
@@ -1801,7 +1805,10 @@ private fun MessageBubble(
     // bubble — except deleted, undecryptable and view-once
     // messages, which must never travel further. Only real
     // message kinds forward; system and control kinds do not.
-    val canForward = message.deletedBy == null && !message.decryptFailed && !message.viewOnce &&
+    // Screen protect removes the button entirely: while it is
+    // on, nothing in this chat forwards out; turning it off
+    // brings the button back.
+    val canForward = !screenProtect && message.deletedBy == null && !message.decryptFailed && !message.viewOnce &&
         message.kind in setOf(
             MessageKind.TEXT, MessageKind.STICKER, MessageKind.CONTACT, MessageKind.IMAGE, MessageKind.VIDEO,
             MessageKind.VOICE, MessageKind.DOCUMENT, MessageKind.DRAWING,
@@ -3104,23 +3111,24 @@ private fun MediaViewer(
                             Text(" Copy", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.W700)
                         }
                     }
-                    Surface(
-                        shape = RoundedCornerShape(24.dp),
-                        color = Color.White.copy(alpha = 0.14f),
-                        modifier = Modifier.clickableScale(0.95f) {
-                            if (screenProtect) {
-                                com.example.app.ui.components.TabutToast.show("Screen protect is on — forwarding is blocked in this chat.")
-                            } else {
+                    // Screen protect removes the Forward
+                    // button here too, same as in the chat
+                    // list; turning it off brings it back.
+                    if (!screenProtect) {
+                        Surface(
+                            shape = RoundedCornerShape(24.dp),
+                            color = Color.White.copy(alpha = 0.14f),
+                            modifier = Modifier.clickableScale(0.95f) {
                                 onForward(current)
-                            }
-                        },
-                    ) {
-                        Row(
-                            Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                            },
                         ) {
-                            Icon(com.example.app.ui.components.ForwardIcon, null, Modifier.size(17.dp), tint = Color.White)
-                            Text(" Forward", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.W700)
+                            Row(
+                                Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(com.example.app.ui.components.ForwardIcon, null, Modifier.size(17.dp), tint = Color.White)
+                                Text(" Forward", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.W700)
+                            }
                         }
                     }
                     Surface(

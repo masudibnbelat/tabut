@@ -2386,12 +2386,11 @@ class ChatRepository(
      */
     suspend fun forwardMessage(message: ChatMessage, target: Contact): Boolean {
         if (message.deletedBy != null || message.decryptFailed || message.viewOnce) return false
-        // Screen protect: a photo, video or drawing from a
-        // protected chat never forwards out — forwarding it to
-        // an unprotected chat would defeat the save block.
-        if (isScreenProtected(message.chatId) &&
-            message.kind in setOf(MessageKind.IMAGE, MessageKind.VIDEO, MessageKind.DRAWING)
-        ) return false
+        // Screen protect: nothing forwards out of a protected
+        // chat — forwarding to an unprotected chat would defeat
+        // the save block. The UI hides the forward button while
+        // it is on; this is the enforcement behind it.
+        if (isScreenProtected(message.chatId)) return false
         return runCatching {
             when (message.kind) {
                 MessageKind.TEXT -> {

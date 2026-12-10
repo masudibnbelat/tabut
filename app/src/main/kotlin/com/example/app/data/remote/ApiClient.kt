@@ -210,6 +210,18 @@ class ApiClient(
         Unit
     }
 
+    /** QR-first link approval (server 1.5.4): the web landing QR
+     * was drawn before login, so the one-time [code] from the QR
+     * is what authorises creating + approving the device. */
+    suspend fun approveLink(token: String, code: String, deviceId: String): Unit = withContext(Dispatchers.IO) {
+        post(
+            "/link/approve",
+            JSONObject().put("code", code).put("device_id", deviceId),
+            token,
+        )
+        Unit
+    }
+
     suspend fun deleteDevice(token: String, deviceId: String): Unit = withContext(Dispatchers.IO) {
         delete("/devices/" + android.net.Uri.encode(deviceId), token)
         Unit
