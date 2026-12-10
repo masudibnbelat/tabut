@@ -1529,11 +1529,18 @@ class ChatRepository(
         }
     }
 
-    private val resendRequestedIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val resendRequestedAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     private fun requestResend(sender: String, messageId: String) {
         if (sender.isBlank() || messageId.isBlank()) return
-        if (!resendRequestedIds.add(messageId)) return
+        // One request per message per 30s: a resend that
+        // arrives but still cannot be read must be askable
+        // again, or the message stays stuck for the whole
+        // app run.
+        val now = System.currentTimeMillis()
+        val last = resendRequestedAt[messageId]
+        if (last != null && now - last < 30_000) return
+        resendRequestedAt[messageId] = now
         scope.launch {
             // The session with this peer is desynced — that
             // is why the message failed. A resend request
@@ -1550,7 +1557,7 @@ class ChatRepository(
             // A failed request (key not ready yet) may be asked
             // again on a later chat open instead of being
             // forgotten for the rest of the app run.
-            if (!sent) resendRequestedIds.remove(messageId)
+            if (!sent) resendRequestedAt.remove(messageId)
         }
     }
 
@@ -1808,7 +1815,16 @@ class ChatRepository(
             )
         ) return
         e2ee.peerPublicKey(requester, force = true)
-        e2ee.resetPeerRatchet(requester)
+        // The resend request just decrypted on the current
+        // session, which means this state adopted the
+        // requester's initiation — encrypting the resend
+        // on it produces a message the requester can read.
+        // Resetting here would start a rival initiation
+        // and ping-pong the session between roots. Only a
+        // session with no receiving chain is reset.
+        if (!e2ee.hasEstablishedSession(requester)) {
+            e2ee.resetPeerRatchet(requester)
+        }
         val cipher = if (message.text.isNotBlank()) {
             encryptTextWithRetry(requester, message.text, message.replyTo) ?: return
         } else null

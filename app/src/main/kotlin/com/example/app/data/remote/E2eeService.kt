@@ -50,6 +50,14 @@ private data class RatchetState(
     var x3dhSpkPub: ByteArray? = null,
     var x3dhSpkId: Int = 0,
     var x3dhOpkId: Int = 0,
+    // Root and DH private from before my last send-side
+    // ratchet step. When both sides ratchet at the same
+    // time (rapid two-way chat), the peer's new chain was
+    // derived against my PREVIOUS public key and root —
+    // deriving with only the current pair fails, so the
+    // receive path retries once with these.
+    var prevRoot: ByteArray? = null,
+    var prevMyDhPriv: ByteArray? = null,
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("root", b64(root)); put("myDhPriv", b64(myDhPriv)); put("myDhPub", b64(myDhPub))
@@ -60,6 +68,7 @@ private data class RatchetState(
         put("prevRecvCounter", prevRecvCounter); put("prevRecvDhPub", b64n(prevRecvDhPub))
         put("prevSkipped", skippedJson(prevSkipped)); put("x3dhSpkPub", b64n(x3dhSpkPub))
         put("x3dhSpkId", x3dhSpkId); put("x3dhOpkId", x3dhOpkId)
+        put("prevRoot", b64n(prevRoot)); put("prevMyDhPriv", b64n(prevMyDhPriv))
     }
 
     companion object {
@@ -83,6 +92,8 @@ private data class RatchetState(
                 x3dhSpkPub = unb64n(j.optString("x3dhSpkPub")),
                 x3dhSpkId = j.optInt("x3dhSpkId", 0),
                 x3dhOpkId = j.optInt("x3dhOpkId", 0),
+                prevRoot = unb64n(j.optString("prevRoot")),
+                prevMyDhPriv = unb64n(j.optString("prevMyDhPriv")),
             )
         }
 
@@ -392,6 +403,7 @@ class E2eeService(
         var chainCounter = state.recvCounter
         var skipped = state.skipped
         var isPrev = false
+        var canRetryPrev = false
         when {
             state.peerDhPub?.contentEquals(senderDh) == true -> Unit
             state.prevRecvDhPub?.contentEquals(senderDh) == true -> {
@@ -419,32 +431,55 @@ class E2eeService(
                 state.peerDhPub = senderDh
                 state.needsRatchet = true
                 chain = state.recvChain; chainCounter = 0; skipped = state.skipped
+                canRetryPrev = !(isV3 && x3dhRoot != null && x3dhDh3 != null) &&
+                    state.prevRoot != null && state.prevMyDhPriv != null
             }
         }
-        val activeChain = chain ?: throw IllegalArgumentException("e2ee: no receiving chain")
-        val messageKey: ByteArray
-        if (counter < chainCounter) {
-            messageKey = skipped.remove(counter) ?: throw IllegalArgumentException("e2ee: key already used")
-        } else {
-            var working = activeChain
-            var workingCounter = chainCounter
-            while (workingCounter < counter) {
-                if (skipped.size >= 100) throw IllegalArgumentException("e2ee: too many skipped messages")
-                val step = chainStep(working)
-                skipped[workingCounter] = step.first
-                working = step.second
-                workingCounter++
-            }
-            val step = chainStep(working)
-            messageKey = step.first
-            if (isPrev) {
-                state.prevRecvChain = step.second; state.prevRecvCounter = counter + 1
+        fun walkAndDecrypt(): String {
+            val activeChain = chain ?: throw IllegalArgumentException("e2ee: no receiving chain")
+            val messageKey: ByteArray
+            if (counter < chainCounter) {
+                messageKey = skipped.remove(counter) ?: throw IllegalArgumentException("e2ee: key already used")
             } else {
-                state.recvChain = step.second; state.recvCounter = counter + 1
+                var working = activeChain
+                var workingCounter = chainCounter
+                while (workingCounter < counter) {
+                    if (skipped.size >= 100) throw IllegalArgumentException("e2ee: too many skipped messages")
+                    val step = chainStep(working)
+                    skipped[workingCounter] = step.first
+                    working = step.second
+                    workingCounter++
+                }
+                val step = chainStep(working)
+                messageKey = step.first
+                if (isPrev) {
+                    state.prevRecvChain = step.second; state.prevRecvCounter = counter + 1
+                } else {
+                    state.recvChain = step.second; state.recvCounter = counter + 1
+                }
             }
+            val clear = aesGcmDecrypt(ct, nonce, tag, messageKey)
+            return String(clear, Charsets.UTF_8)
         }
-        val clear = aesGcmDecrypt(ct, nonce, tag, messageKey)
-        return String(clear, Charsets.UTF_8)
+        return try {
+            walkAndDecrypt()
+        } catch (e: Exception) {
+            if (!canRetryPrev) throw e
+            // Simultaneous ratchet: the peer derived this
+            // chain against my previous public key and the
+            // root from before my last send step. Derive
+            // from that pair instead — the chains then
+            // match and the session stays rooted.
+            val pair = kdfRoot(state.prevRoot!!, x25519(state.prevMyDhPriv!!, senderDh))
+            state.root = pair.first
+            state.recvChain = pair.second
+            state.recvCounter = 0
+            state.skipped = mutableMapOf()
+            state.peerDhPub = senderDh
+            state.needsRatchet = true
+            chain = state.recvChain; chainCounter = 0; skipped = state.skipped
+            walkAndDecrypt()
+        }
     }
 
     /**
@@ -453,6 +488,23 @@ class E2eeService(
      * for that peer fails — a stale or damaged state must not
      * block the chat forever.
      */
+    /**
+     * True when this peer's session has a receiving chain —
+     * the peer's latest initiation was adopted and read
+     * successfully, so encrypting on the current state
+     * produces messages the peer can read. A resend on
+     * such a session must not reset it: resetting would
+     * start yet another initiation and ping-pong the two
+     * sides between roots forever.
+     */
+    fun hasEstablishedSession(peerUsername: String): Boolean {
+        val peer = peerUsername.lowercase()
+        val state = states[peer] ?: secure.getString("e2ee_ratchet_v2_$peer", null)?.let { raw ->
+            runCatching { RatchetState.fromJson(raw) }.getOrNull()
+        }
+        return state?.recvChain != null
+    }
+
     fun resetPeerRatchet(peerUsername: String) {
         val peer = peerUsername.lowercase()
         states.remove(peer)
@@ -634,6 +686,12 @@ class E2eeService(
                 val fresh = randomBytes(32)
                 val shared = x25519(fresh, partner)
                 val pair = kdfRoot(state.root, shared)
+                // Keep the pre-step root + private: a peer
+                // chain created against my previous public
+                // key (simultaneous ratchet) can only be
+                // derived from these.
+                state.prevRoot = state.root
+                state.prevMyDhPriv = state.myDhPriv
                 state.root = pair.first; state.sendChain = pair.second; state.sendCounter = 0; state.needsRatchet = false
                 state.myDhPriv = fresh; state.myDhPub = publicFromPrivate(fresh)
             }
