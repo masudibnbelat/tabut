@@ -25,6 +25,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -229,14 +231,19 @@ fun ChatComposer(
                 ) {
                     Row(
                         Modifier.weight(1f)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                            .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp))
+                            .height(IntrinsicSize.Min)
                             .padding(end = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Box(Modifier.width(3.dp).height(38.dp).background(TabutColors.Blue))
-                        Column(Modifier.weight(1f).padding(horizontal = 10.dp, vertical = 6.dp)) {
-                            Text(if (reply.mine) "You" else contactName, color = TabutColors.Blue, fontSize = 12.sp, fontWeight = FontWeight.W700)
+                        // The same accent bar as the quote
+                        // block inside the bubble, running the
+                        // full height of the preview card.
+                        Box(Modifier.width(3.5.dp).fillMaxHeight().background(TabutColors.Blue))
+                        Column(Modifier.weight(1f).padding(horizontal = 10.dp, vertical = 7.dp)) {
+                            Text(if (reply.mine) "You" else contactName, color = TabutColors.Blue, fontSize = 13.sp, fontWeight = FontWeight.W700, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(reply.text.ifBlank { reply.preview }, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 14.sp)
                         }
                     }

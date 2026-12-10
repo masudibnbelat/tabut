@@ -129,8 +129,11 @@ class UpdateManager(context: Context) {
      * Cold start: a known newer release whose download was
      * interrupted resumes right away; otherwise GitHub is
      * checked. While the app stays open, the check repeats
-     * every 30 minutes, so an update published mid-session
-     * still downloads on its own.
+     * every minute, so an update published mid-session is
+     * found and downloads on its own within a minute. A
+     * ready-to-install update is re-checked too (a still
+     * newer release replaces it), but the same ready
+     * version never re-offers itself.
      */
     fun start() {
         val current = _state.value
@@ -146,8 +149,7 @@ class UpdateManager(context: Context) {
                 val state = _state.value
                 val busy = job?.isActive == true ||
                     state.phase == UpdatePhase.DOWNLOADING ||
-                    state.phase == UpdatePhase.VERIFYING ||
-                    state.phase == UpdatePhase.READY
+                    state.phase == UpdatePhase.VERIFYING
                 if (!busy) check(auto = true)
             }
         }
@@ -291,7 +293,8 @@ class UpdateManager(context: Context) {
     private fun check(auto: Boolean) {
         if (job?.isActive == true) return
         job = scope.launch {
-            val wasReady = _state.value.phase == UpdatePhase.READY
+            val previousPhase = _state.value.phase
+            val wasReady = previousPhase == UpdatePhase.READY
             // Keep a ready install offer on screen while a
             // background re-check runs, instead of flickering it.
             if (!wasReady) {
@@ -330,6 +333,18 @@ class UpdateManager(context: Context) {
 
                 val existing = finalFile(release.version)
                 if (existing.exists() && verifyApk(existing, release) == null) {
+                    // The every-minute re-check found the same
+                    // update that is already downloaded and
+                    // offered: leave the offer exactly as it
+                    // is instead of re-popping the install
+                    // sheet and notification every minute.
+                    val state = _state.value
+                    if (state.phase == UpdatePhase.READY &&
+                        state.latestVersion == release.version &&
+                        state.apkPath == existing.absolutePath
+                    ) {
+                        return@launch
+                    }
                     markReady(release, existing)
                     return@launch
                 }
@@ -359,6 +374,20 @@ class UpdateManager(context: Context) {
                     // A failed background re-check must not hide a
                     // downloaded update that is ready to install.
                     _state.update { it.copy(phase = UpdatePhase.READY) }
+                } else if (auto && previousPhase != UpdatePhase.FAILED) {
+                    // The every-minute background check fails
+                    // quietly: it restores the phase it found
+                    // instead of flashing an error every minute
+                    // while the network is down. A manual
+                    // check still reports its failure below,
+                    // and a manual failure stays visible until
+                    // a check succeeds.
+                    _state.update {
+                        it.copy(
+                            phase = if (previousPhase == UpdatePhase.CHECKING) UpdatePhase.IDLE else previousPhase,
+                            errorMessage = null,
+                        )
+                    }
                 } else {
                     fail(
                         when (e) {
@@ -1085,7 +1114,9 @@ class UpdateManager(context: Context) {
         const val PREFS = "tabut_update"
         const val CHANNEL = "tabut_updates"
         const val NOTIFICATION_ID = 7101
-        const val FOREGROUND_RECHECK_MS = 30L * 60L * 1000L
+        // Update checks repeat every minute while the app
+        // is open, and a found update downloads on its own.
+        const val FOREGROUND_RECHECK_MS = 60L * 1000L
         const val KEY_AUTO = "auto_download"
         const val KEY_LAST_CHECKED = "last_checked_at"
         const val KEY_DOWNLOADED_VERSION = "downloaded_version"

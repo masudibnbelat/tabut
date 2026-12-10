@@ -71,6 +71,10 @@ object TabutColors {
     val ToastBorderLight = AppColors.ToastBorderLight
     val ToastBorderDark = AppColors.ToastBorderDark
     val ToastAccent = AppColors.ToastAccent
+    // Reply quote block colours — see [replyQuoteBackground].
+    val QuoteMineBackground = AppColors.QuoteMineBackground
+    val QuoteTheirsLight = AppColors.QuoteTheirsLight
+    val QuoteTheirsDark = AppColors.QuoteTheirsDark
 }
 
 /**
@@ -107,6 +111,19 @@ fun toastBackground(): Color =
 @Composable
 fun toastText(): Color =
     if (isDarkPage()) TabutColors.ToastTextDark else TabutColors.ToastTextLight
+
+/**
+ * Background of the quoted-message block inside a reply
+ * bubble: deep blue on my blue bubbles, a quiet grey
+ * panel on theirs (darker than the bubble on dark pages,
+ * soft blue-grey on light ones).
+ */
+@Composable
+fun replyQuoteBackground(mine: Boolean): Color = when {
+    mine -> TabutColors.QuoteMineBackground
+    isDarkPage() -> TabutColors.QuoteTheirsDark
+    else -> TabutColors.QuoteTheirsLight
+}
 
 /** Toast border colour for the current theme, so the card edge stays visible over any page. */
 @Composable

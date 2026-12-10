@@ -49,6 +49,15 @@ object AppColors {
     // in the empty space next to the bubble.
     val ForwardIconGray = Color(0xFF323232)
 
+    // Reply quote blocks inside bubbles (Signal-style):
+    // a shade apart from the bubble behind them — deeper
+    // blue on my blue bubbles, a quiet grey panel on
+    // theirs — so the quoted message reads as its own
+    // card at a glance.
+    val QuoteMineBackground = Color(0xFF005CBE)
+    val QuoteTheirsLight = Color(0xFFEEF1F6)
+    val QuoteTheirsDark = DarkBar
+
     // Surfaces
     val BackgroundLight = Color(0xFFFFFFFF)
     val BackgroundDark = DarkBackground

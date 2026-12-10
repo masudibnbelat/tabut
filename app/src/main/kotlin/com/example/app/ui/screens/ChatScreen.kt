@@ -27,6 +27,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.animation.AnimatedContent
@@ -117,8 +119,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -168,6 +168,11 @@ import com.example.app.ui.components.formatLastSeen
 import com.example.app.ui.components.formatTime
 import com.example.app.ui.theme.TabutColors
 import com.example.app.ui.theme.destructiveRed
+import com.example.app.ui.theme.replyQuoteBackground
+import androidx.compose.animation.core.Animatable
+import androidx.compose.runtime.key
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -730,104 +735,103 @@ fun ChatScreen(
     Scaffold(
         topBar = {
             Column(Modifier.then(selectionBlur)) {
-            TopAppBar(
-                // A touch taller than the default bar, with
-                // bigger pieces and tighter gaps, so the whole
-                // header reads comfortably and the last-seen
-                // line still fits on one line.
-                modifier = Modifier.height(68.dp),
-                title = {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.clickableScale(0.97f) {
-                            if (contact.kind == "group") groupInfoOpen = true else onOpenProfile()
-                        },
-                    ) {
-                        AvatarImage(contact.username, contact.name, size = 44.dp, kind = contact.kind, online = if (contact.kind == "chat") (presence[contact.username] ?: false) else null)
-                        // The name column takes every spare dp
-                        // between the avatar and the call buttons.
-                        // The name sits a step bigger; the
-                        // last-seen line stays small (12sp) so
-                        // "Last seen yesterday, 2:44 PM" fits on
-                        // one line instead of cutting off.
-                        Column(Modifier.weight(1f).padding(start = 6.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(contact.name, fontSize = 17.sp, fontWeight = FontWeight.W700, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                                // This chat is end-to-end encrypted:
-                                // a small lock beside the name says so.
-                                if (contact.kind == "chat" || contact.kind == "group") {
-                                    Icon(
-                                        Icons.Outlined.Lock,
-                                        "End-to-end encrypted",
-                                        Modifier.size(13.dp).padding(start = 5.dp),
-                                        tint = TabutColors.Success,
-                                    )
-                                }
+            // A custom header row instead of the stock
+            // TopAppBar: the stock bar's fixed height kept
+            // the avatar and name cramped against its edges
+            // and hugging the status bar. This bar is a full
+            // 80dp tall with a small top inset, so the
+            // content sits a little lower and breathes, and
+            // the tight side buttons leave the name column
+            // enough width for the whole last-seen line.
+            Row(
+                Modifier.fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surface)
+                    .statusBarsPadding()
+                    .height(80.dp)
+                    .padding(start = 2.dp, end = 2.dp, top = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                // A tighter back button: the arrow sits close
+                // to the avatar instead of floating a wide
+                // gap away from it.
+                IconButton(onClick = onBack, modifier = Modifier.size(36.dp)) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f).clickableScale(0.97f) {
+                        if (contact.kind == "group") groupInfoOpen = true else onOpenProfile()
+                    },
+                ) {
+                    AvatarImage(contact.username, contact.name, size = 46.dp, kind = contact.kind, online = if (contact.kind == "chat") (presence[contact.username] ?: false) else null)
+                    // The name column takes every spare dp
+                    // between the avatar and the call buttons.
+                    // The last-seen line stays small so
+                    // "Last seen yesterday, 2:44 PM" fits on
+                    // one line instead of cutting off.
+                    Column(Modifier.weight(1f).padding(start = 7.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(contact.name, fontSize = 17.sp, fontWeight = FontWeight.W700, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                            // This chat is end-to-end encrypted:
+                            // a small lock beside the name says so.
+                            if (contact.kind == "chat" || contact.kind == "group") {
+                                Icon(
+                                    Icons.Outlined.Lock,
+                                    "End-to-end encrypted",
+                                    Modifier.size(13.dp).padding(start = 5.dp),
+                                    tint = TabutColors.Success,
+                                )
                             }
-                            val online = presence[contact.username] == true
-                            Text(
-                                when {
-                                    typing.contains(contact.username) -> "typing…"
-                                    online -> "Online"
-                                    contact.kind == "group" -> {
-                                        val memberCount = contact.members.size.coerceAtLeast(1)
-                                        "$memberCount member${if (memberCount == 1) "" else "s"}"
-                                    }
-                                    contact.kind == "note" -> "On this phone only"
-                                    else -> formatLastSeen(contact.lastTime.takeIf { it > 0 })
-                                },
-                                fontSize = 12.sp,
-                                color = if (online || typing.contains(contact.username)) TabutColors.Success else MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
                         }
+                        val online = presence[contact.username] == true
+                        Text(
+                            when {
+                                typing.contains(contact.username) -> "typing…"
+                                online -> "Online"
+                                contact.kind == "group" -> {
+                                    val memberCount = contact.members.size.coerceAtLeast(1)
+                                    "$memberCount member${if (memberCount == 1) "" else "s"}"
+                                }
+                                contact.kind == "note" -> "On this phone only"
+                                else -> formatLastSeen(contact.lastTime.takeIf { it > 0 })
+                            },
+                            fontSize = 11.5.sp,
+                            color = if (online || typing.contains(contact.username)) TabutColors.Success else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
-                },
-                navigationIcon = {
-                    // A tighter back button: the arrow sits
-                    // close to the avatar instead of floating
-                    // a wide gap away from it.
-                    IconButton(onClick = onBack, modifier = Modifier.size(38.dp)) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") }
-                },
-                actions = {
-                    // Auto-delete on: a small round badge with
-                    // just the timer number ("1h", "30m", "7d")
-                    // sits before the call buttons — no banner
-                    // over the messages. Tapping it opens the
-                    // profile, where the timer is changed.
-                    if (disappearingSeconds > 0) {
-                        val timerText = com.example.app.ui.components.disappearingShortLabel(disappearingSeconds)
-                        Box(
-                            Modifier.size(32.dp).clip(CircleShape)
-                                .background(TabutColors.Blue.copy(alpha = 0.14f))
-                                .border(1.dp, TabutColors.Blue.copy(alpha = 0.4f), CircleShape)
-                                .clickableScale(0.92f) {
-                                    if (contact.kind == "group") groupInfoOpen = true else onOpenProfile()
-                                },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                timerText,
-                                color = TabutColors.Blue,
-                                fontSize = if (timerText.length > 3) 11.sp else 12.sp,
-                                fontWeight = FontWeight.W700,
-                                maxLines = 1,
-                            )
-                        }
+                }
+                // Auto-delete on: a small round badge with
+                // just the timer number ("1h", "30m", "7d")
+                // sits before the call buttons — no banner
+                // over the messages. Tapping it opens the
+                // profile, where the timer is changed.
+                if (disappearingSeconds > 0) {
+                    val timerText = com.example.app.ui.components.disappearingShortLabel(disappearingSeconds)
+                    Box(
+                        Modifier.size(34.dp).clip(CircleShape)
+                            .background(TabutColors.Blue.copy(alpha = 0.14f))
+                            .border(1.dp, TabutColors.Blue.copy(alpha = 0.4f), CircleShape)
+                            .clickableScale(0.92f) {
+                                if (contact.kind == "group") groupInfoOpen = true else onOpenProfile()
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            timerText,
+                            color = TabutColors.Blue,
+                            fontSize = if (timerText.length > 3) 11.sp else 12.sp,
+                            fontWeight = FontWeight.W700,
+                            maxLines = 1,
+                        )
                     }
-                    // Calls exist for people and groups only — a
-                    // note or a pending request has nobody to ring.
-                    if (contact.kind == "chat" || contact.kind == "group") {
-                        IconButton(onClick = { onCall(false) }, modifier = Modifier.size(38.dp)) { Icon(Icons.Outlined.Phone, "Voice call") }
-                        IconButton(onClick = { onCall(true) }, modifier = Modifier.size(38.dp)) { Icon(Icons.Outlined.Videocam, "Video call") }
-                    }
-                },
-                // A bar that reads as a bar: its own surface tone
-                // plus a divider, so the header never blends into
-                // the messages scrolling under it.
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
-            )
+                }
+                // Calls exist for people and groups only — a
+                // note or a pending request has nobody to ring.
+                if (contact.kind == "chat" || contact.kind == "group") {
+                    IconButton(onClick = { onCall(false) }, modifier = Modifier.size(37.dp)) { Icon(Icons.Outlined.Phone, "Voice call") }
+                    IconButton(onClick = { onCall(true) }, modifier = Modifier.size(37.dp)) { Icon(Icons.Outlined.Videocam, "Video call") }
+                }
+            }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
             }
         },
@@ -998,7 +1002,7 @@ fun ChatScreen(
             }
             // No full-width banner for the auto-delete timer:
             // the header carries a small round badge with just
-            // the timer number instead (see the TopAppBar
+            // the timer number instead (see the header
             // actions), so the chat itself stays clean.
             if (screenProtected) {
                 Box(
@@ -1056,6 +1060,11 @@ fun ChatScreen(
                         pinned = message.id in pinnedIds,
                         highlighted = message.id == highlightedId,
                         onSelect = { selectedMessage = it },
+                        myReaction = message.reactions[session.username] ?: message.reactions["me"],
+                        onDoubleTapReact = { target ->
+                            scope.launch { repository.react(contact.username, contact.chatId, target.id, "❤️") }
+                        },
+                        onJumpToMessage = { jumpToMessage(it) },
                         onToggleChecklist = { target, lineIndex ->
                             // Ticking a checklist item on my own
                             // message flips its []/[x] marker
@@ -1552,6 +1561,9 @@ private fun MessageBubble(
     onOpenDocument: (ChatMessage) -> Unit,
     onForward: (ChatMessage) -> Unit,
     onToggleChecklist: (ChatMessage, Int) -> Unit = { _, _ -> },
+    myReaction: String? = null,
+    onDoubleTapReact: (ChatMessage) -> Unit = {},
+    onJumpToMessage: (String) -> Unit = {},
 ) {
     if (message.kind == MessageKind.SYSTEM) {
         if (message.text.startsWith("📞") || message.text.startsWith("📹")) {
@@ -1587,13 +1599,17 @@ private fun MessageBubble(
     val shape = if (mine) RoundedCornerShape(20.dp, 20.dp, 6.dp, 20.dp) else RoundedCornerShape(20.dp, 20.dp, 20.dp, 6.dp)
     // Swipe-to-reply: drag the bubble toward the centre
     // (right for theirs, left for mine); past the threshold
-    // the reply opens and the bubble springs back. Tapping
-    // the bubble still replies too.
+    // the reply opens and the bubble springs back. A plain
+    // tap does nothing — double-tap reacts instead.
     val density = androidx.compose.ui.platform.LocalDensity.current
+    val haptics = LocalHapticFeedback.current
     val maxDragPx = with(density) { 76.dp.toPx() }
-    val replyThresholdPx = with(density) { 52.dp.toPx() }
+    val replyThresholdPx = with(density) { 44.dp.toPx() }
     var swiping by remember(message.id) { mutableStateOf(false) }
     var dragX by remember(message.id) { mutableFloatStateOf(0f) }
+    var thresholdTicked by remember(message.id) { mutableStateOf(false) }
+    // Double-tap heart burst: a nonce restarts the pop.
+    var heartBurst by remember(message.id) { mutableIntStateOf(0) }
     val animatedDragX by animateFloatAsState(
         targetValue = if (swiping) dragX else 0f,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
@@ -1634,9 +1650,16 @@ private fun MessageBubble(
             Modifier.pointerInput(message.id, message.deletedBy) {
                 if (message.deletedBy != null) return@pointerInput
                 detectHorizontalDragGestures(
-                    onDragStart = { swiping = true; dragX = 0f },
+                    onDragStart = { swiping = true; dragX = 0f; thresholdTicked = false },
                     onHorizontalDrag = { change, dragAmount ->
                         dragX = if (mine) (dragX + dragAmount).coerceIn(-maxDragPx, 0f) else (dragX + dragAmount).coerceIn(0f, maxDragPx)
+                        // A small tick the moment the swipe is
+                        // far enough to reply, so the finger
+                        // feels the threshold before letting go.
+                        if (!thresholdTicked && kotlin.math.abs(dragX) >= replyThresholdPx) {
+                            thresholdTicked = true
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        }
                         change.consume()
                     },
                     onDragEnd = {
@@ -1647,12 +1670,20 @@ private fun MessageBubble(
                 )
             },
         ) {
-            // The reply arrow revealed behind the bubble.
+            // The reply arrow revealed behind the bubble; it
+            // pops a little larger once the swipe passes the
+            // reply threshold.
             if (swipeProgress > 0f) {
+                val badgeScale by animateFloatAsState(
+                    targetValue = if (swipeProgress >= 1f) 1.18f else 1f,
+                    animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow),
+                    label = "swipeReplyBadge",
+                )
                 Box(
                     Modifier.align(if (mine) Alignment.CenterEnd else Alignment.CenterStart)
                         .padding(horizontal = 8.dp)
                         .size((26 + 10 * swipeProgress).dp)
+                        .graphicsLayer { scaleX = badgeScale; scaleY = badgeScale }
                         .clip(CircleShape)
                         .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = swipeProgress)),
                     contentAlignment = Alignment.Center,
@@ -1673,7 +1704,20 @@ private fun MessageBubble(
                 .background(bubbleColor)
                 .background(highlightColor)
                 .then(if (selected || highlighted) Modifier.border(1.dp, TabutColors.Blue, shape) else Modifier)
-                .combinedClickable(onClick = { if (message.deletedBy == null) onReply(message) }, onLongClick = { onSelect(message) })
+                // A plain tap does nothing. Double-tap reacts
+                // with the first reaction (❤️) — again to take
+                // it back — and long-press selects, as before.
+                .combinedClickable(
+                    onClick = {},
+                    onDoubleClick = {
+                        if (message.deletedBy == null && !message.decryptFailed) {
+                            if (myReaction != "❤️") heartBurst++
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onDoubleTapReact(message)
+                        }
+                    },
+                    onLongClick = { onSelect(message) },
+                )
                 .padding(horizontal = 12.dp, vertical = 8.dp),
         ) {
             if (!mine && contact.kind == "group") {
@@ -1683,13 +1727,52 @@ private fun MessageBubble(
                 )
             }
             message.replyTo?.takeIf { message.deletedBy == null }?.let { quote ->
-                Column(
-                    Modifier.padding(bottom = 6.dp)
-                        .background(if (mine) Color.White.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(8.dp))
-                        .padding(7.dp),
+                // Signal-style quote block: its own card
+                // inside the bubble — a shade apart from the
+                // bubble, a bright accent bar down its left
+                // edge, the quoted sender's name in bold,
+                // then the quoted words. Tapping it jumps to
+                // the original message.
+                val quoteShape = RoundedCornerShape(12.dp)
+                Row(
+                    Modifier.padding(bottom = 7.dp)
+                        .clip(quoteShape)
+                        .background(replyQuoteBackground(mine))
+                        .then(
+                            if (message.replyId != null) {
+                                Modifier.clickableScale(0.98f) { onJumpToMessage(message.replyId) }
+                            } else {
+                                Modifier
+                            },
+                        )
+                        .height(IntrinsicSize.Min),
                 ) {
-                    Text(if (message.replyMine) "You" else message.replySender ?: contact.username, color = if (mine) Color.White else TabutColors.Blue, fontSize = 12.sp, fontWeight = FontWeight.W700)
-                    Text(quote, color = textColor.copy(alpha = 0.85f), fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Box(
+                        Modifier.width(3.5.dp).fillMaxHeight()
+                            .background(if (mine) Color.White else TabutColors.Blue),
+                    )
+                    Column(Modifier.weight(1f).padding(horizontal = 10.dp, vertical = 7.dp)) {
+                        Text(
+                            when {
+                                message.replyMine -> "You"
+                                contact.kind == "group" -> nicknames[message.replySender?.lowercase()] ?: message.replySender ?: contact.name
+                                else -> contact.name
+                            },
+                            color = if (mine) Color.White else TabutColors.Blue,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.W700,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            quote,
+                            color = if (mine) Color.White.copy(alpha = 0.92f) else textColor.copy(alpha = 0.88f),
+                            fontSize = 14.sp,
+                            lineHeight = 18.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
             val sticker = com.example.app.ui.components.StickerCatalog.parse(message.text)
@@ -1719,6 +1802,13 @@ private fun MessageBubble(
                     message, token, mine, textColor,
                     onOpen = { onOpenMedia(message) },
                     onLongPress = { onSelect(message) },
+                    onDoubleTap = {
+                        if (message.deletedBy == null && !message.decryptFailed) {
+                            if (myReaction != "❤️") heartBurst++
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onDoubleTapReact(message)
+                        }
+                    },
                 )
                 message.kind == MessageKind.DOCUMENT -> DocumentRow(
                     message, mine, textColor,
@@ -1742,6 +1832,26 @@ private fun MessageBubble(
             val voiceRendered = message.kind == MessageKind.VOICE && message.deletedBy == null && !message.decryptFailed
             if (!voiceRendered) {
                 BubbleMeta(message, mine, textColor, Modifier.align(Alignment.End))
+            }
+        }
+        // The double-tap heart: pops over the bubble centre
+        // with a spring, rests a beat, then fades away.
+        if (heartBurst > 0) {
+            key(heartBurst) {
+                val heartScale = remember { Animatable(0.3f) }
+                val heartAlpha = remember { Animatable(1f) }
+                LaunchedEffect(Unit) {
+                    heartScale.animateTo(1.15f, spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow))
+                    heartScale.animateTo(1f, spring(stiffness = Spring.StiffnessMediumLow))
+                    delay(320)
+                    heartAlpha.animateTo(0f, tween(260))
+                }
+                Text(
+                    "❤️",
+                    fontSize = 46.sp,
+                    modifier = Modifier.align(Alignment.Center)
+                        .graphicsLayer { scaleX = heartScale.value; scaleY = heartScale.value; alpha = heartAlpha.value },
+                )
             }
         }
         // Reaction badge attached right below the bubble's
@@ -2388,14 +2498,15 @@ private fun MediaBubble(
     textColor: Color,
     onOpen: () -> Unit,
     onLongPress: () -> Unit,
+    onDoubleTap: () -> Unit = {},
 ) {
     val model = when {
         message.mediaUnavailable -> null
         message.encrypted && message.mediaPath == null -> null
         else -> message.mediaPath ?: message.mediaId?.let { "${ApiConfig.BASE_URL}/media/$it?token=${Uri.encode(token)}" }
     }
-    // Tapping the photo/video itself opens it full-screen; the
-    // bubble's own tap (reply) only applies outside the media.
+    // Tapping the photo/video itself opens it full-screen;
+    // double-tapping it reacts, like the rest of the bubble.
     // Media stays inside the bubble's two-thirds-screen cap.
     val maxMediaWidth = ((androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp * 2 / 3) - 24).dp
     if (model == null) {
@@ -2432,7 +2543,7 @@ private fun MediaBubble(
     }
     Box(
         Modifier.clip(RoundedCornerShape(16.dp))
-            .combinedClickable(onClick = onOpen, onLongClick = onLongPress),
+            .combinedClickable(onClick = onOpen, onDoubleClick = onDoubleTap, onLongClick = onLongPress),
     ) {
         if (message.kind == MessageKind.VIDEO) {
             ChatVideoThumbnail(
