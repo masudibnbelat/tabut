@@ -110,7 +110,7 @@ class TabutApplication : Application() {
         api = ApiClient()
         socket = TabutSocket()
         authRepository = AuthRepository(sessionStore, api, socket)
-        e2eeService = E2eeService(this, api) { authRepository.session.value?.token }
+        e2eeService = E2eeService(this, api, { authRepository.session.value?.token }, { authRepository.session.value?.username })
         chatRepository = ChatRepository(this, database, api, socket, e2eeService)
         callManager = LiveKitCallManager(this, api, chatRepository, e2eeService) { authRepository.session.value }
         // Automatic updates: check GitHub Releases in the background

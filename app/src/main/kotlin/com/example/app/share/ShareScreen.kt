@@ -299,20 +299,22 @@ fun ShareScreen(
                             isHost -> local ?: viewer
                             else -> remote
                         }
+                        // The preview takes at most half the
+                        // screen height — a full-height mirror
+                        // swallows the controls and the link.
+                        // The picture keeps its own shape
+                        // inside that half (Fit, centred).
+                        val previewMaxHeight = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.5f).dp
                         Box(
                             Modifier.fillMaxWidth()
                                 .animateContentSize(tween(300))
-                                .aspectRatio(
-                                    when {
-                                        expanded -> 0.58f
-                                        // A real picture keeps its
-                                        // own shape (a phone screen
-                                        // is tall, a camera frame
-                                        // less so).
-                                        frame != null -> (frame.width.toFloat() / frame.height.coerceAtLeast(1))
-                                            .coerceIn(0.5f, 1.6f)
-                                        isHost && kind == "screen" -> 1.35f
-                                        else -> 1.02f
+                                .then(
+                                    if (expanded) {
+                                        Modifier.aspectRatio(0.58f)
+                                    } else if (frame != null) {
+                                        Modifier.height(previewMaxHeight)
+                                    } else {
+                                        Modifier.aspectRatio(if (isHost && kind == "screen") 1.35f else 1.02f)
                                     },
                                 )
                                 .clip(RoundedCornerShape(AppDimens.RadiusMd.scaled()))

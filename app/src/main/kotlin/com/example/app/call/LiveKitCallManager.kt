@@ -673,7 +673,23 @@ class LiveKitCallManager(
         if (video && _state.value.cameraOn) {
             scope.launch {
                 runCatching { newRoom.localParticipant.setCameraEnabled(true) }
-                if (room === newRoom) refreshTracks()
+                // The pre-connect publish can land without a
+                // local-participant event firing, leaving the
+                // preview state empty while the camera is in
+                // fact on. Poll briefly until the publication
+                // shows up (or the user turns the camera off).
+                repeat(16) {
+                    if (room !== newRoom || !_state.value.cameraOn) return@launch
+                    refreshTracks()
+                    if (_state.value.localVideo != null) return@launch
+                    kotlinx.coroutines.delay(300)
+                }
+                // Still nothing after ~5s: one retry, in case
+                // the first enable raced the room setup.
+                if (room === newRoom && _state.value.cameraOn && _state.value.localVideo == null) {
+                    runCatching { newRoom.localParticipant.setCameraEnabled(true) }
+                    refreshTracks()
+                }
             }
         }
         scope.launch {

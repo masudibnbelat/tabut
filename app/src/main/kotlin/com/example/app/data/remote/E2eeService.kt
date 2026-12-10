@@ -99,6 +99,7 @@ class E2eeService(
     context: Context,
     private val api: ApiClient,
     private val tokenProvider: suspend () -> String?,
+    private val usernameProvider: () -> String? = { null },
 ) {
     private val appContext = context.applicationContext
     private val prefs: SharedPreferences = appContext.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
@@ -313,6 +314,35 @@ class E2eeService(
             // keys, so the retry — and later messages — failed
             // too, permanently.
             val committed = ratchetState(peer, staticKey, peerKey, forSend = false)
+            // Simultaneous X3DH initiation: both sides sent a
+            // first message before receiving the other's, so
+            // each built a session on a different root and
+            // neither can read the other — forever. One side
+            // must win: the lexicographically smaller
+            // username is the initiator. The loser abandons
+            // its own initiation and adopts the winner's
+            // session (its earlier messages heal through the
+            // resend flow); the winner refuses the loser's
+            // initiation so it never adopts the wrong root.
+            val ownInitUnacked = committed.sendChain != null &&
+                committed.recvChain == null && committed.peerDhPub == null
+            if (isV3 && ownInitUnacked) {
+                val me = usernameProvider()?.lowercase().orEmpty()
+                if (me.isNotEmpty()) {
+                    if (me < peer) {
+                        throw IllegalArgumentException("e2ee: simultaneous initiation — this side is the initiator, peer must resend")
+                    }
+                    val adopted = RatchetState(
+                        root = hkdf(staticKey, null, "tabut-ratchet-root-v2".toByteArray(), 32),
+                        myDhPriv = ownPriv!!,
+                        myDhPub = ownPub!!,
+                    )
+                    val adoptedClear = attemptRatchetDecrypt(adopted, senderDh, counter, nonce, ct, tag, isV3, x3dhRoot, x3dhDh3)
+                    saveState(peer, adopted)
+                    if (opkId != 0) consumeOwnOneTimePrekey(opkId)
+                    return@withPeerLock adoptedClear
+                }
+            }
             val working = committed.copy(
                 skipped = committed.skipped.toMutableMap(),
                 prevSkipped = committed.prevSkipped.toMutableMap(),

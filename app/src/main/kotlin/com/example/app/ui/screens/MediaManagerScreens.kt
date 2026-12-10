@@ -168,6 +168,37 @@ private fun PermissionGate(video: Boolean, onAllow: () -> Unit) {
 // ---------------------------------------------------------------------------
 
 
+/**
+ * Recent | Folders switch for the media managers: Recent
+ * is the gallery grid (newest first), Folders is the
+ * phone's folder list.
+ */
+@Composable
+private fun ManagerTabs(tab: Int, onTab: (Int) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        listOf("Recent", "Folders").forEachIndexed { index, label ->
+            val selected = tab == index
+            Surface(
+                color = if (selected) AppColors.Primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+                shape = RoundedCornerShape(AppDimens.RadiusPill),
+                modifier = Modifier.weight(1f).clickableScale(0.96f) { onTab(index) },
+            ) {
+                Text(
+                    label,
+                    color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.W700,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    modifier = Modifier.padding(vertical = 10.dp),
+                )
+            }
+        }
+    }
+}
+
 /** One phone folder (MediaStore bucket) with its cover item. */
 private data class MediaFolder(val name: String, val count: Int, val coverUri: Uri)
 
@@ -204,10 +235,12 @@ fun PhotoManagerScreen(onBack: () -> Unit, onPick: (Uri) -> Unit) {
     val photos by com.example.app.data.local.DeviceMediaCache.photos.collectAsState()
     val scanning by com.example.app.data.local.DeviceMediaCache.scanningPhotos.collectAsState()
     val loading = scanning && photos.isEmpty()
-    // Folder browsing: the manager opens on the phone's
-    // folders (Camera, Downloads, Screenshots, …); opening a
-    // folder shows only its photos. "All photos" is the full
-    // grid. Back from a folder returns to the folder list.
+    // The manager opens on Recent: every photo, newest
+    // first, gallery-style. The Folders tab switches to
+    // the phone's folders (Camera, Downloads, …); opening
+    // one shows only its photos, and Back returns to the
+    // folder list.
+    var tab by remember { mutableStateOf(0) }
     var folderOpen by remember { mutableStateOf(false) }
     var selectedFolder by remember { mutableStateOf<String?>(null) }
     BackHandler(enabled = folderOpen) { folderOpen = false }
@@ -215,7 +248,7 @@ fun PhotoManagerScreen(onBack: () -> Unit, onPick: (Uri) -> Unit) {
         photos.groupBy { it.bucket.ifBlank { "Other" } }
             .map { (name, items) -> MediaFolder(name, items.size, items.first().uri) }
     }
-    val visiblePhotos = if (selectedFolder == null) {
+    val visiblePhotos = if (tab == 0 || selectedFolder == null) {
         photos
     } else {
         photos.filter { it.bucket.ifBlank { "Other" } == selectedFolder }
@@ -227,35 +260,23 @@ fun PhotoManagerScreen(onBack: () -> Unit, onPick: (Uri) -> Unit) {
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(Modifier.fillMaxSize()) {
             ManagerHeader(
-                title = if (folderOpen) selectedFolder ?: "All photos" else "Photos",
+                title = if (folderOpen) selectedFolder ?: "Photos" else "Photos",
                 onBack = { if (folderOpen) folderOpen = false else onBack() },
             )
+            if (granted && !folderOpen) {
+                ManagerTabs(tab = tab, onTab = { tab = it })
+            }
             when {
                 !granted -> PermissionGate(video = false, onAllow = request)
                 loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
                 photos.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     EmptyIllustration(Icons.Outlined.Image, "No photos found", "Photos on this phone will appear here.")
                 }
-                !folderOpen -> LazyColumn(
+                tab == 1 && !folderOpen -> LazyColumn(
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.fillMaxSize(),
                 ) {
-                    item(key = "all-photos") {
-                        MediaFolderRow(
-                            name = "All photos",
-                            count = photos.size,
-                            countLabel = "photos",
-                            cover = {
-                                AsyncImage(
-                                    model = photos.first().uri,
-                                    contentDescription = "All photos",
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize(),
-                                )
-                            },
-                        ) { selectedFolder = null; folderOpen = true }
-                    }
                     items(folders, key = { it.name }) { folder ->
                         MediaFolderRow(
                             name = folder.name,
@@ -741,8 +762,9 @@ fun VideoManagerScreen(onBack: () -> Unit, onSend: (Uri) -> Unit) {
     val scanning by com.example.app.data.local.DeviceMediaCache.scanningVideos.collectAsState()
     val loading = scanning && videos.isEmpty()
     var preview by remember { mutableStateOf<GalleryVideo?>(null) }
-    // Folder browsing, like the photo manager: folders first,
-    // then only the opened folder's videos.
+    // Recent first, like the photo manager: newest videos
+    // on open, folders behind the Folders tab.
+    var tab by remember { mutableStateOf(0) }
     var folderOpen by remember { mutableStateOf(false) }
     var selectedFolder by remember { mutableStateOf<String?>(null) }
     BackHandler(enabled = folderOpen && preview == null) { folderOpen = false }
@@ -750,7 +772,7 @@ fun VideoManagerScreen(onBack: () -> Unit, onSend: (Uri) -> Unit) {
         videos.groupBy { it.bucket.ifBlank { "Other" } }
             .map { (name, items) -> MediaFolder(name, items.size, items.first().uri) }
     }
-    val visibleVideos = if (selectedFolder == null) {
+    val visibleVideos = if (tab == 0 || selectedFolder == null) {
         videos
     } else {
         videos.filter { it.bucket.ifBlank { "Other" } == selectedFolder }
@@ -768,28 +790,23 @@ fun VideoManagerScreen(onBack: () -> Unit, onSend: (Uri) -> Unit) {
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(Modifier.fillMaxSize()) {
             ManagerHeader(
-                title = if (folderOpen) selectedFolder ?: "All videos" else "Videos",
+                title = if (folderOpen) selectedFolder ?: "Videos" else "Videos",
                 onBack = { if (folderOpen) folderOpen = false else onBack() },
             )
+            if (granted && !folderOpen) {
+                ManagerTabs(tab = tab, onTab = { tab = it })
+            }
             when {
                 !granted -> PermissionGate(video = true, onAllow = request)
                 loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
                 videos.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     EmptyIllustration(Icons.Outlined.Videocam, "No videos found", "Videos on this phone will appear here.")
                 }
-                !folderOpen -> LazyColumn(
+                tab == 1 && !folderOpen -> LazyColumn(
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.fillMaxSize(),
                 ) {
-                    item(key = "all-videos") {
-                        MediaFolderRow(
-                            name = "All videos",
-                            count = videos.size,
-                            countLabel = "videos",
-                            cover = { VideoThumbnail(videos.first().uri, Modifier.fillMaxSize()) },
-                        ) { selectedFolder = null; folderOpen = true }
-                    }
                     items(folders, key = { it.name }) { folder ->
                         MediaFolderRow(
                             name = folder.name,

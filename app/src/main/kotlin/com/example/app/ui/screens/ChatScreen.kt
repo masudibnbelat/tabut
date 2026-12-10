@@ -1068,14 +1068,10 @@ fun ChatScreen(
             // the header carries a small round badge with just
             // the timer number instead (see the header
             // actions), so the chat itself stays clean.
-            if (screenProtected) {
-                Box(
-                    Modifier.then(selectionBlur).fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.7f)).padding(vertical = 7.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text("Screen protect is on — screenshots and saving are blocked", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
+            // Screen protect holds silently inside the inbox:
+            // no warning strip over the chat — enforcement
+            // (FLAG_SECURE, save/copy/forward blocks) is
+            // unchanged, it just never announces itself.
         LazyColumn(
             state = listState,
             reverseLayout = true,
@@ -1722,15 +1718,27 @@ private fun MessageBubble(
     // so the bubble behind it stays transparent and the
     // meta row reads on the page background.
     val contactCard = message.kind == MessageKind.CONTACT && !deleted && !message.decryptFailed
+    // An emoji-only message (one to three emoji, nothing
+    // else) renders as big bare emoji — no bubble behind
+    // them, the way WhatsApp shows a lone emoji.
+    val emojiCount = if (message.kind == MessageKind.TEXT && !deleted && !message.decryptFailed) {
+        emojiOnlyCount(message.text)
+    } else {
+        0
+    }
+    val emojiOnly = emojiCount in 1..3
+    // A sticker goes background-free too: just the sticker
+    // art on the page, no bubble behind it.
+    val stickerOnly = message.kind == MessageKind.STICKER && !deleted && !message.decryptFailed
     val bubbleColor = when {
-        contactCard -> Color.Transparent
+        contactCard || emojiOnly || stickerOnly -> Color.Transparent
         deleted -> MaterialTheme.colorScheme.surfaceContainerHigh
         mine -> TabutColors.Blue
         dark -> MaterialTheme.colorScheme.surfaceContainerHigh
         else -> Color.White
     }
     val textColor = when {
-        contactCard -> MaterialTheme.colorScheme.onSurfaceVariant
+        contactCard || emojiOnly || stickerOnly -> MaterialTheme.colorScheme.onSurfaceVariant
         deleted -> MaterialTheme.colorScheme.onSurfaceVariant
         mine -> Color.White
         else -> MaterialTheme.colorScheme.onSurface
@@ -1864,8 +1872,8 @@ private fun MessageBubble(
                     onLongClick = { onSelect(message) },
                 )
                 .padding(
-                    horizontal = if (contactCard) 0.dp else 12.dp,
-                    vertical = if (contactCard) 0.dp else 8.dp,
+                    horizontal = if (contactCard || emojiOnly || stickerOnly) 0.dp else 12.dp,
+                    vertical = if (contactCard || emojiOnly || stickerOnly) 0.dp else 8.dp,
                 ),
         ) {
             if (!mine && contact.kind == "group") {
@@ -1973,6 +1981,19 @@ private fun MessageBubble(
                     message, mine, textColor,
                     onDoubleTap = reactWithHeart,
                     onLongPress = { onSelect(message) },
+                )
+                emojiOnly -> Text(
+                    message.text.trim(),
+                    fontSize = when (emojiCount) {
+                        1 -> 54.sp
+                        2 -> 46.sp
+                        else -> 40.sp
+                    },
+                    lineHeight = when (emojiCount) {
+                        1 -> 62.sp
+                        2 -> 54.sp
+                        else -> 48.sp
+                    },
                 )
                 else -> if (message.text.isNotBlank()) MessageBodyText(
                     message.text,
@@ -2249,6 +2270,39 @@ private fun TextRepeaterSheet(onDismiss: () -> Unit, onInsert: (String) -> Unit)
  * before.
  */
 @Composable
+/**
+ * Counts the emoji in [text] when the whole message is
+ * emoji (and spaces) — 0 when any other character rides
+ * along. Grapheme clusters come from BreakIterator, so
+ * ZWJ sequences and skin tones count as one emoji.
+ */
+private fun emojiOnlyCount(text: String): Int {
+    val trimmed = text.trim()
+    if (trimmed.isEmpty()) return 0
+    val iterator = java.text.BreakIterator.getCharacterInstance()
+    iterator.setText(trimmed)
+    var count = 0
+    var start = iterator.first()
+    var end = iterator.next()
+    while (end != java.text.BreakIterator.DONE) {
+        val cluster = trimmed.substring(start, end)
+        if (cluster.isNotBlank()) {
+            if (!cluster.codePoints().anyMatch { cp ->
+                    cp in 0x1F000..0x1FAFF || cp in 0x2600..0x27BF ||
+                        cp in 0x2B00..0x2BFF || cp in 0x2194..0x21AA ||
+                        cp == 0x2764 || cp == 0x203C || cp == 0x2049
+                }
+            ) {
+                return 0
+            }
+            count++
+        }
+        start = end
+        end = iterator.next()
+    }
+    return count
+}
+
 private fun MessageBodyText(
     text: String,
     textColor: Color,
@@ -2646,20 +2700,20 @@ private fun DeliveryTicks(
         DeliveryStatus.PENDING -> Icon(
             Icons.Rounded.Schedule,
             "Sending",
-            modifier.size(16.dp),
+            modifier.size(13.dp),
             tint = tickColor.copy(alpha = 0.85f),
         )
         DeliveryStatus.SENT -> Icon(
             Icons.Outlined.CheckCircle,
             "Sent",
-            modifier.size(16.dp),
+            modifier.size(13.dp),
             tint = tickColor,
         )
-        DeliveryStatus.DELIVERED -> Box(modifier.width(24.dp).height(16.dp)) {
+        DeliveryStatus.DELIVERED -> Box(modifier.width(20.dp).height(13.dp)) {
             Icon(
                 Icons.Outlined.CheckCircle,
                 null,
-                Modifier.size(16.dp).align(Alignment.CenterStart),
+                Modifier.size(13.dp).align(Alignment.CenterStart),
                 tint = tickColor,
             )
             // The front circle sits on a bubble-coloured disc
@@ -2668,24 +2722,24 @@ private fun DeliveryTicks(
             // hidden where the front circle covers it, with
             // no gap and no crossing lines.
             Box(
-                Modifier.size(16.dp).align(Alignment.CenterEnd),
+                Modifier.size(13.dp).align(Alignment.CenterEnd),
                 contentAlignment = Alignment.Center,
             ) {
-                Box(Modifier.size(13.5.dp).clip(CircleShape).background(discColor))
-                Icon(Icons.Outlined.CheckCircle, "Received", Modifier.size(16.dp), tint = tickColor)
+                Box(Modifier.size(11.dp).clip(CircleShape).background(discColor))
+                Icon(Icons.Outlined.CheckCircle, "Received", Modifier.size(13.dp), tint = tickColor)
             }
         }
-        DeliveryStatus.READ -> Box(modifier.width(24.dp).height(16.dp)) {
+        DeliveryStatus.READ -> Box(modifier.width(20.dp).height(13.dp)) {
             Icon(
                 Icons.Filled.CheckCircle,
                 null,
-                Modifier.size(16.dp).align(Alignment.CenterStart),
+                Modifier.size(13.dp).align(Alignment.CenterStart),
                 tint = tickColor.copy(alpha = 0.55f),
             )
             Icon(
                 Icons.Filled.CheckCircle,
                 "Seen",
-                Modifier.size(16.dp).align(Alignment.CenterEnd),
+                Modifier.size(13.dp).align(Alignment.CenterEnd),
                 tint = tickColor,
             )
         }
