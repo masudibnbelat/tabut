@@ -233,7 +233,7 @@ fun HomeScreen(
         owner = session.username,
         chatId = "note-self",
         username = "",
-        name = "Note to self",
+        name = "Idea",
         kind = "note",
         lastMessage = "Your private notes, on this phone only",
         pinned = true,
@@ -356,6 +356,7 @@ fun HomeScreen(
                 )
                 ChatList(
                     contacts = filtered,
+                    allContacts = contacts,
                     filter = filter,
                     onFilter = { filter = it },
                     search = search,
@@ -461,6 +462,7 @@ private fun NewSheetTile(title: String, subtitle: String, icon: ImageVector, onC
 @Composable
 private fun ChatList(
     contacts: List<Contact>,
+    allContacts: List<Contact> = contacts,
     filter: ChatFilter,
     onFilter: (ChatFilter) -> Unit,
     search: String,
@@ -487,7 +489,7 @@ private fun ChatList(
                 typists.isEmpty() -> null
                 typists.size == 1 -> {
                     val who = typists.first()
-                    val name = contacts.firstOrNull { it.username == who }?.name?.ifBlank { who } ?: who
+                    val name = allContacts.firstOrNull { it.username == who }?.name?.ifBlank { who } ?: who
                     "$name is typing…"
                 }
                 else -> "typing…"

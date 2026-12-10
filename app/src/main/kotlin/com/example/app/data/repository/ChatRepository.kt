@@ -53,13 +53,20 @@ class ChatRepository(
 
     private val _typingFrom = MutableStateFlow<Set<String>>(emptySet())
     val typingFrom: StateFlow<Set<String>> = _typingFrom.asStateFlow()
-    private val typingJobs = mutableMapOf<String, kotlinx.coroutines.Job>()
+    private val typingJobs = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.Job>()
+    // When this phone last wrote its own missed-call record
+    // per chat, so a late server missed-call envelope for
+    // the same call does not become a second record.
+    private val lastLocalMissedAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     private val _presence = MutableStateFlow<Map<String, Boolean>>(emptyMap())
     val presence: StateFlow<Map<String, Boolean>> = _presence.asStateFlow()
 
     private val callFlow = MutableSharedFlowExtra<SocketEvent.Signal>()
     val callEvents = callFlow.flow
+    private val serverMissedCallFlow = MutableSharedFlowExtra<String>()
+    /** Senders whose call the server stored as a missed-call envelope. */
+    val serverMissedCallEvents = serverMissedCallFlow.flow
     private val peerOfflineFlow = MutableSharedFlowExtra<String>()
     /** Usernames the server reported unreachable for a call signal. */
     val peerOfflineEvents = peerOfflineFlow.flow
@@ -1444,6 +1451,21 @@ class ChatRepository(
                 waveform = extras.waveform.ifEmpty { base.waveform },
             )
         }
+        // A server missed-call envelope ends any push ring
+        // still running for that caller; if this phone
+        // already wrote its own missed record moments ago,
+        // the envelope is the same call — ack it without
+        // storing a second record.
+        val serverMissedCall = message.kind == MessageKind.SYSTEM &&
+            (message.text == "📹 Missed video call" || message.text == "📞 Missed voice call")
+        if (serverMissedCall) {
+            serverMissedCallFlow.tryEmit(message.fromUsername)
+            val lastLocal = lastLocalMissedAt[chatId] ?: 0L
+            if (System.currentTimeMillis() - lastLocal < 120_000) {
+                socket.sendAck(message.id)
+                return
+            }
+        }
         // A delete that arrived before this message applies
         // now, so the original content never shows.
         val tombstoneSender = takePendingTombstone(displayed.id)
@@ -2278,6 +2300,7 @@ class ChatRepository(
         val owner = _owner.value
         if (owner.isBlank() || chatId.isBlank() || text.isBlank()) return
         val now = System.currentTimeMillis()
+        if (missed) lastLocalMissedAt[chatId] = now
         putMessage(
             ChatMessage(
                 chatId = chatId,

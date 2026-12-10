@@ -166,16 +166,22 @@ fun ProfileScreen(
                             modifier = Modifier.padding(top = 10.dp),
                         ) { timerOpen = true }
                     }
+                    // Idea (the note chat) is not a user: no
+                    // calls, no mute, no buddy button — just
+                    // the way into the notes.
+                    val isNote = contact.kind == "note"
                     Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 18.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
                         ProfileAction(ChatRoundIcon, "Message") { onOpenChat(contact.copy(name = displayedName)) }
-                        ProfileAction(Icons.Outlined.Phone, "Audio") { onCall(false) }
-                        ProfileAction(Icons.Outlined.Videocam, "Video") { onCall(true) }
-                        val muted = contact.muted
-                        ProfileAction(if (muted) Icons.Outlined.NotificationsOff else Icons.Outlined.Notifications, "Mute") {
-                            scope.launch { repository.setMuted(contact.chatId, !muted) }
+                        if (!isNote) {
+                            ProfileAction(Icons.Outlined.Phone, "Audio") { onCall(false) }
+                            ProfileAction(Icons.Outlined.Videocam, "Video") { onCall(true) }
+                            val muted = contact.muted
+                            ProfileAction(if (muted) Icons.Outlined.NotificationsOff else Icons.Outlined.Notifications, "Mute") {
+                                scope.launch { repository.setMuted(contact.chatId, !muted) }
+                            }
                         }
                     }
-                    Button(
+                    if (!isNote) Button(
                         onClick = {
                             when {
                                 isFriend -> removeOpen = true

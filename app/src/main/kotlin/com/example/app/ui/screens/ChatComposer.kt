@@ -151,7 +151,11 @@ fun ChatComposer(
     androidx.compose.runtime.LaunchedEffect(inputState) {
         androidx.compose.runtime.snapshotFlow { inputState.text.toString() }
             .collect { newText ->
-                onInputActivity()
+                // Only real typing counts: the first emission
+                // (and our own list edits) must not tell the
+                // other side "typing…" for merely opening
+                // the chat.
+                if (newText != lastDraftText && !applyingListEdit) onInputActivity()
                 if (applyingListEdit) {
                     applyingListEdit = false
                     lastDraftText = newText

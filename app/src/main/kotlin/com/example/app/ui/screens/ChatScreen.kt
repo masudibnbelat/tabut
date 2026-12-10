@@ -224,7 +224,7 @@ fun ChatScreen(
     // named the wrong person on every incoming reply.
     val messagesById = remember(messages) { messages.associateBy { it.id } }
     val typing by repository.typingFrom.collectAsState()
-    var lastTypingSentAt by remember { mutableLongStateOf(0L) }
+    var lastTypingSentAt by remember { mutableLongStateOf(System.currentTimeMillis()) }
     val presence by repository.presence.collectAsState()
     var restoreDraft by remember { mutableStateOf<String?>(null) }
     var reply by remember { mutableStateOf<ChatMessage?>(null) }

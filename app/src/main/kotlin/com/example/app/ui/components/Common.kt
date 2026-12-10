@@ -977,23 +977,27 @@ fun NoteAvatar(modifier: Modifier = Modifier, size: Dp = 52.dp) {
     val bulb = MaterialTheme.colorScheme.onSurface
     val back = MaterialTheme.colorScheme.surfaceContainerHighest
     Canvas(modifier.size(size.scaled()).clip(CircleShape).background(back)) {
-        val w = this.size.width
-        val h = this.size.height
-        val cx = w * 0.5f
-        val cy = h * 0.40f
+        // The bulb sits inside an inset box so the circle
+        // keeps breathing room around it on every side.
+        val w = this.size.width * 0.66f
+        val h = this.size.height * 0.66f
+        val x0 = (this.size.width - w) / 2f
+        val y0 = (this.size.height - h) / 2f
+        val cx = x0 + w * 0.5f
+        val cy = y0 + h * 0.40f
         val r = w * 0.235f
         val stroke = w * 0.062f
         // Bulb glass: a stroked circle.
         drawCircle(bulb, radius = r, center = Offset(cx, cy), style = Stroke(width = stroke))
         // Neck: two uprights from the glass down to the base.
         val neckTop = cy + r * 0.82f
-        val neckBottom = h * 0.695f
+        val neckBottom = y0 + h * 0.695f
         drawRect(bulb, Offset(cx - w * 0.105f, neckTop), Size(stroke, neckBottom - neckTop))
         drawRect(bulb, Offset(cx + w * 0.105f - stroke, neckTop), Size(stroke, neckBottom - neckTop))
         // Screw base: two bars and the bottom contact.
         drawRect(bulb, Offset(cx - w * 0.105f, neckBottom), Size(w * 0.21f, h * 0.052f))
-        drawRect(bulb, Offset(cx - w * 0.105f, h * 0.795f), Size(w * 0.21f, h * 0.052f))
-        drawRect(bulb, Offset(cx - w * 0.045f, h * 0.847f), Size(w * 0.09f, h * 0.045f))
+        drawRect(bulb, Offset(cx - w * 0.105f, y0 + h * 0.795f), Size(w * 0.21f, h * 0.052f))
+        drawRect(bulb, Offset(cx - w * 0.045f, y0 + h * 0.847f), Size(w * 0.09f, h * 0.045f))
     }
 }
 

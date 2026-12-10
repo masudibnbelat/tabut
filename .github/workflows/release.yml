@@ -21,8 +21,8 @@ jobs:
       - name: Check out the tagged code
         uses: actions/checkout@v4
 
-      # release.sh can publish the release locally from the
-      # developer's terminal. It pushes the tag first and uploads
+      # The release can be published locally from the
+      # developer's terminal. That pushes the tag first and uploads
       # the APKs seconds later, so wait a little for the assets to
       # appear before deciding: checking instantly would race the
       # local publish and build everything a second time. When the

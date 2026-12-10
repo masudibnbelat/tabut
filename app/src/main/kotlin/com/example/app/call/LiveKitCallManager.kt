@@ -212,6 +212,18 @@ class LiveKitCallManager(
             }
         }
         scope.launch {
+            repository.serverMissedCallEvents.collect { from ->
+                // The server turned this call into a missed-call
+                // record (caller cancelled while our socket was
+                // still reconnecting): stop the push ring and
+                // let the server record be the one record.
+                if (awaitingOffer && from == _state.value.peer) {
+                    if (callId.isNotBlank()) recordedCallIds.add(callId)
+                    endCall(notifyPeer = false, reason = "Missed call")
+                }
+            }
+        }
+        scope.launch {
             repository.peerOfflineEvents.collect { peer ->
                 val current = _state.value
                 if (!outgoing || current.phase !in listOf(CallPhase.DIALING, CallPhase.CONNECTING)) return@collect
@@ -449,7 +461,15 @@ class LiveKitCallManager(
                 // it when the key arrives.
                 acceptQueued = true
                 stopIncomingRing()
-                _state.value = snapshot.copy(phase = CallPhase.CONNECTING, error = "")
+                _state.value = snapshot.copy(phase = CallPhase.CONNECTING, error = "", cameraOn = snapshot.video)
+                // If the invite never lands (caller cancelled
+                // while the socket was still reconnecting), do
+                // not sit on "Connecting" forever.
+                ringJob?.cancel()
+                ringJob = scope.launch {
+                    delay(30_000)
+                    if (awaitingOffer && acceptQueued) endCall(notifyPeer = false, reason = "No answer")
+                }
                 return
             }
             fail("Encrypted call key missing")
@@ -463,6 +483,10 @@ class LiveKitCallManager(
         _state.value = snapshot.copy(
             phase = CallPhase.CONNECTING,
             error = "",
+            // An answered video call starts with the camera
+            // on, like an outgoing one, so the self preview
+            // shows as soon as the room joins.
+            cameraOn = snapshot.video,
             // Keep a route the user picked while ringing; otherwise
             // the answered call starts on earpiece (or Bluetooth /
             // wired when a headset is connected).
@@ -810,7 +834,10 @@ class LiveKitCallManager(
             remoteAudio = publications.values.firstOrNull { it.kind == Track.Kind.AUDIO }?.track,
             localVideo = local.getTrackPublication(Track.Source.CAMERA)?.track as? VideoTrack,
             localAudio = local.getTrackPublication(Track.Source.MICROPHONE)?.track,
-            cameraOn = local.isCameraEnabled(),
+            // Before CONNECTED the SDK may not have created
+            // the camera publication yet; keep the intended
+            // camera state instead of flipping it off.
+            cameraOn = if (_state.value.phase == CallPhase.CONNECTED) local.isCameraEnabled() else _state.value.cameraOn,
             muted = !local.isMicrophoneEnabled(),
         )
         // A camera that subscribed after the last quality
