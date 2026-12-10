@@ -288,16 +288,14 @@ fun ShareScreen(
                             }
                             Spacer(Modifier.height(16.dp))
                         }
-                        // The host watches their own outgoing picture; the
-                        // viewer's camera rides along as a small preview.
-                        // A screen-share host gets no live mirror: showing
-                        // the captured screen inside itself creates an
-                        // endless recursive picture and buries the real
-                        // controls, so that case shows a clean status
-                        // placeholder instead (the host is already
-                        // looking at the actual screen).
+                        // The host watches their own outgoing
+                        // picture — screen shares included: the
+                        // preview shows exactly what viewers
+                        // see, instead of a blank status card.
+                        // (While this very screen is front, the
+                        // preview mirrors it; in any other app
+                        // it shows that app.)
                         val frame = when {
-                            isHost && kind == "screen" -> null
                             isHost -> local ?: viewer
                             else -> remote
                         }
@@ -307,10 +305,12 @@ fun ShareScreen(
                                 .aspectRatio(
                                     when {
                                         expanded -> 0.58f
-                                        // Screen-host placeholder carries no
-                                        // picture, so it stays short and
-                                        // leaves room for the controls
-                                        // and link below it.
+                                        // A real picture keeps its
+                                        // own shape (a phone screen
+                                        // is tall, a camera frame
+                                        // less so).
+                                        frame != null -> (frame.width.toFloat() / frame.height.coerceAtLeast(1))
+                                            .coerceIn(0.5f, 1.6f)
                                         isHost && kind == "screen" -> 1.35f
                                         else -> 1.02f
                                     },
