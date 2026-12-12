@@ -96,7 +96,14 @@ class TabutMessagingService : FirebaseMessagingService() {
                     // message is sitting there unannounced.
                     val pushAt = System.currentTimeMillis()
                     val context = applicationContext
+                    // goAsync keeps this process alive while the
+                    // socket syncs (v3.15.1): without it Android
+                    // could kill the just-woken app before the
+                    // stored envelope arrived, and the closed-app
+                    // notification never appeared.
+                    val pending = goAsync()
                     CoroutineScope(Dispatchers.IO).launch {
+                      try {
                         delay(10_000)
                         val repo = app?.chatRepository ?: return@launch
                         if (com.example.app.data.repository.ChatRepository.isChatVisible(chatId)) return@launch
@@ -112,6 +119,9 @@ class TabutMessagingService : FirebaseMessagingService() {
                                 "New message",
                             )
                         }
+                      } finally {
+                        pending.finish()
+                      }
                     }
                 }
             }

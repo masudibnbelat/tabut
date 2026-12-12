@@ -74,6 +74,8 @@ import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Monitor
+import androidx.compose.material.icons.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.outlined.CheckCircle
@@ -191,6 +193,7 @@ fun ChatScreen(
     onBack: () -> Unit,
     onOpenGroupInfo: (Contact) -> Unit = {},
     onOpenShare: () -> Unit = {},
+    onJoinShareLink: (String) -> Unit = {},
     onOpenDocuments: () -> Unit = {},
     onOpenProfile: () -> Unit = {},
     onOpenMedia: (String, Int) -> Unit = { _, _ -> },
@@ -1197,6 +1200,7 @@ fun ChatScreen(
                                 else com.example.app.ui.components.TabutToast.show("This file is not available on this phone yet.")
                             }
                         },
+                        onJoinShareLink = onJoinShareLink,
                         onForward = { target ->
                             // Screen protect: nothing forwards
                             // out of a protected chat. The
@@ -1733,6 +1737,7 @@ private fun MessageBubble(
     myReaction: String? = null,
     onDoubleTapReact: (ChatMessage) -> Unit = {},
     onJumpToMessage: (String) -> Unit = {},
+    onJoinShareLink: (String) -> Unit = {},
     screenProtect: Boolean = false,
 ) {
     if (message.kind == MessageKind.SYSTEM) {
@@ -2050,6 +2055,13 @@ private fun MessageBubble(
                     },
                 )
             }
+            // Link buttons (v3.15.1): a message holding a link
+            // gets one-tap actions under the text — Join share
+            // for a Tabut share link, Open link for any other,
+            // and Copy either way.
+            if (message.kind == MessageKind.TEXT && message.deletedBy == null && !message.decryptFailed) {
+                LinkActions(message.text, mine, textColor, onJoinShareLink)
+            }
             // A voice bubble carries its lock, time and ticks in
             // its own single row, so no second meta row under it.
             val voiceRendered = message.kind == MessageKind.VOICE && message.deletedBy == null && !message.decryptFailed
@@ -2347,6 +2359,65 @@ private fun emojiOnlyCount(text: String): Int {
 }
 
 @Composable
+/** First link in a message, trailing sentence punctuation trimmed. */
+private fun firstLink(text: String): String? =
+    Regex("https?://[^\\s<>\"']+").find(text)?.value?.trimEnd('.', ',', ')', ']', '!', '?', ';', ':', '\'', '"')
+
+/** Join/Open + Copy pills under a link message (v3.15.1). */
+@Composable
+private fun LinkActions(text: String, mine: Boolean, textColor: Color, onJoinShareLink: (String) -> Unit) {
+    val url = remember(text) { firstLink(text) } ?: return
+    val share = remember(url) { Regex("/share/[A-Za-z0-9_-]+(\\?p=|#)").containsMatchIn(url) }
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    var copied by remember(url) { mutableStateOf(false) }
+    val pillBg = if (mine) Color.White.copy(alpha = 0.22f) else TabutColors.Blue.copy(alpha = 0.14f)
+    val pillFg = if (mine) Color.White else TabutColors.Blue
+    Row(
+        Modifier.padding(top = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            Modifier.clip(RoundedCornerShape(50)).background(pillBg)
+                .clickableScale(0.94f) {
+                    if (share) onJoinShareLink(url)
+                    else runCatching {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                    }
+                }
+                .padding(horizontal = 14.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                if (share) Icons.Outlined.Monitor else Icons.Outlined.OpenInNew,
+                null, Modifier.size(15.dp), tint = pillFg,
+            )
+            Text(
+                if (share) "Join share" else "Open link",
+                color = pillFg, fontSize = 13.sp, fontWeight = FontWeight.W700,
+                modifier = Modifier.padding(start = 6.dp),
+            )
+        }
+        Row(
+            Modifier.clip(RoundedCornerShape(50)).background(pillBg)
+                .clickableScale(0.94f) {
+                    clipboard.setText(AnnotatedString(url))
+                    copied = true
+                    com.example.app.ui.components.TabutToast.show("Link copied")
+                }
+                .padding(horizontal = 14.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Outlined.ContentCopy, null, Modifier.size(15.dp), tint = pillFg)
+            Text(
+                if (copied) "Copied" else "Copy",
+                color = pillFg, fontSize = 13.sp, fontWeight = FontWeight.W700,
+                modifier = Modifier.padding(start = 6.dp),
+            )
+        }
+    }
+}
+
 private fun MessageBodyText(
     text: String,
     textColor: Color,

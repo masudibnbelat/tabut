@@ -343,6 +343,15 @@ fun ShareScreen(
                                 inSession -> PreviewPlaceholder(
                                     icon = if (kind == "camera") Icons.Rounded.Videocam else Icons.Rounded.Monitor,
                                     title = if (isHost) "Waiting for a viewer" else "Connecting",
+                                    // Joined the room but no frame yet:
+                                    // the host created a link without
+                                    // starting the broadcast (v3.15.1
+                                    // says so instead of spinning).
+                                    subtitle = if (!isHost && elapsed > 12) {
+                                        "The host has not started broadcasting yet. Ask them to start sharing — this connects by itself."
+                                    } else {
+                                        null
+                                    },
                                 )
                                 else -> PreviewPlaceholder(
                                     icon = if (kind == "camera") Icons.Rounded.Videocam else Icons.Rounded.Monitor,

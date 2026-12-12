@@ -568,6 +568,7 @@ fun TabutRoot(app: TabutApplication, inPip: Boolean = false) {
                         session = currentSession,
                         repository = app.chatRepository,
                         onOpenShare = { shareOpen = true },
+                        onJoinShareLink = { link -> shareAutoStart = null; shareLink = link; shareOpen = true },
                         onOpenDocuments = { documentsOpen = true },
                         onOpenProfile = { profileContact = contact },
                         onOpenMedia = { chat, tab -> mediaChat = chat; mediaTab = tab },
