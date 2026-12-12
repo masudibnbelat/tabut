@@ -31,6 +31,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
@@ -171,6 +172,7 @@ fun SettingsScreen(
     var deleteDialog by remember { mutableStateOf(false) }
     var recoveryOpen by remember { mutableStateOf(false) }
     var devicesOpen by remember { mutableStateOf(false) }
+    var appIconOpen by remember { mutableStateOf(false) }
     var showMyQr by remember { mutableStateOf(false) }
     var showLockSetup by remember { mutableStateOf(false) }
     var showLockVerify by remember { mutableStateOf(false) }
@@ -339,6 +341,12 @@ fun SettingsScreen(
                     TabutSwitch(darkOn) { scope.launch { themeStore.setMode(if (it) AppThemeMode.DARK else AppThemeMode.LIGHT) } }
                 },
             ) { scope.launch { themeStore.setMode(if (darkOn) AppThemeMode.LIGHT else AppThemeMode.DARK) } }
+        }
+        item {
+            SettingRowCard(
+                Icons.Outlined.Apps, "App icon",
+                "Change the icon and name on your home screen",
+            ) { appIconOpen = true }
         }
         item { SectionLabelCaps("Chat") }
         item {
@@ -644,6 +652,7 @@ fun SettingsScreen(
         )
     }
 
+    if (appIconOpen) AppIconSheet(onDismiss = { appIconOpen = false })
     if (devicesOpen) LinkedDevicesSheet(
         api = api,
         token = session.token,

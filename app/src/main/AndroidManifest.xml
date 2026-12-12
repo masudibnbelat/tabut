@@ -49,10 +49,6 @@
             android:windowSoftInputMode="adjustResize"
             android:theme="@style/Theme.Tabut.Splash">
             <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-            <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
@@ -62,6 +58,244 @@
                 <data android:scheme="tabut" android:host="chat" />
             </intent-filter>
         </activity>
+
+        <!-- App icon choices (v3.15.8, like Signal): exactly one
+             alias is enabled; Settings switches them and the
+             launcher shows that icon + name. -->
+        <activity-alias
+            android:name=".MainActivityDefault"
+            android:enabled="true"
+            android:exported="true"
+            android:icon="@mipmap/ic_icon_default"
+            android:label="Tabut"
+            android:roundIcon="@mipmap/ic_icon_default"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".MainActivityBlue"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_icon_blue"
+            android:label="Tabut"
+            android:roundIcon="@mipmap/ic_icon_blue"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".MainActivityDark"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_icon_dark"
+            android:label="Tabut"
+            android:roundIcon="@mipmap/ic_icon_dark"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".MainActivityGreen"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_icon_green"
+            android:label="Tabut"
+            android:roundIcon="@mipmap/ic_icon_green"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".MainActivityPurple"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_icon_purple"
+            android:label="Tabut"
+            android:roundIcon="@mipmap/ic_icon_purple"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".MainActivityOrange"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_icon_orange"
+            android:label="Tabut"
+            android:roundIcon="@mipmap/ic_icon_orange"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".MainActivitySunset"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_icon_sunset"
+            android:label="Tabut"
+            android:roundIcon="@mipmap/ic_icon_sunset"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".MainActivityTeal"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_icon_teal"
+            android:label="Tabut"
+            android:roundIcon="@mipmap/ic_icon_teal"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".MainActivityNews"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_icon_news"
+            android:label="News"
+            android:roundIcon="@mipmap/ic_icon_news"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".MainActivityNotes"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_icon_notes"
+            android:label="Notes"
+            android:roundIcon="@mipmap/ic_icon_notes"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".MainActivityWeather"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_icon_weather"
+            android:label="Weather"
+            android:roundIcon="@mipmap/ic_icon_weather"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".MainActivityWaves"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_icon_waves"
+            android:label="Waves"
+            android:roundIcon="@mipmap/ic_icon_waves"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".MainActivityGoogleAdmin"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_icon_gadmin"
+            android:label="Google Admin"
+            android:roundIcon="@mipmap/ic_icon_gadmin"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".MainActivityEmergency"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_icon_emergencias"
+            android:label="Emergency"
+            android:roundIcon="@mipmap/ic_icon_emergencias"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".MainActivityAutomotive"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_icon_automotive"
+            android:label="Google Automotive App Host"
+            android:roundIcon="@mipmap/ic_icon_automotive"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".MainActivityGoogleOne"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_icon_gone"
+            android:label="Google One"
+            android:roundIcon="@mipmap/ic_icon_gone"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".MainActivityServicios"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_icon_servicios"
+            android:label="Carrier Services"
+            android:roundIcon="@mipmap/ic_icon_servicios"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".MainActivityAccesibilidad"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_icon_accesibilidad"
+            android:label="Android Accessibility Suite"
+            android:roundIcon="@mipmap/ic_icon_accesibilidad"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
 
         <service
             android:name=".call.CallForegroundService"
