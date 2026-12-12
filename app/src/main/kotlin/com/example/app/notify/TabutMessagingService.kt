@@ -96,12 +96,21 @@ class TabutMessagingService : FirebaseMessagingService() {
                     // message is sitting there unannounced.
                     val pushAt = System.currentTimeMillis()
                     val context = applicationContext
-                    // goAsync keeps this process alive while the
-                    // socket syncs (v3.15.1): without it Android
-                    // could kill the just-woken app before the
+                    // A short wake lock keeps the CPU (and this
+                    // just-woken process) alive while the socket
+                    // syncs (v3.15.2): without it Android could
+                    // put the phone back to sleep before the
                     // stored envelope arrived, and the closed-app
-                    // notification never appeared.
-                    val pending = goAsync()
+                    // notification never appeared. (goAsync is a
+                    // BroadcastReceiver API — a Service has none.)
+                    val wakeLock = runCatching {
+                        val power = context.getSystemService(android.content.Context.POWER_SERVICE)
+                            as android.os.PowerManager
+                        power.newWakeLock(
+                            android.os.PowerManager.PARTIAL_WAKE_LOCK,
+                            "tabut:push-sync",
+                        ).apply { acquire(30_000L) }
+                    }.getOrNull()
                     CoroutineScope(Dispatchers.IO).launch {
                       try {
                         delay(10_000)
@@ -120,7 +129,7 @@ class TabutMessagingService : FirebaseMessagingService() {
                             )
                         }
                       } finally {
-                        pending.finish()
+                        runCatching { if (wakeLock?.isHeld == true) wakeLock.release() }
                       }
                     }
                 }

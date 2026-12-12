@@ -230,6 +230,17 @@ fun ChatScreen(
     val typing by repository.typingFrom.collectAsState()
     var lastTypingSentAt by remember { mutableLongStateOf(System.currentTimeMillis()) }
     val presence by repository.presence.collectAsState()
+    val lastSeen by repository.lastSeen.collectAsState()
+    // Presence poll (v3.15.3): frames only announce changes, so
+    // ask directly while this chat is open — a peer already
+    // active on web must show Online + the green dot at once.
+    LaunchedEffect(contact.username, contact.kind) {
+        if (contact.kind != "chat") return@LaunchedEffect
+        while (true) {
+            repository.refreshPresence(contact.username)
+            kotlinx.coroutines.delay(20_000)
+        }
+    }
     var restoreDraft by remember { mutableStateOf<String?>(null) }
     var reply by remember { mutableStateOf<ChatMessage?>(null) }
     var selectedMessage by remember { mutableStateOf<ChatMessage?>(null) }
@@ -840,7 +851,7 @@ fun ChatScreen(
                                     "$memberCount member${if (memberCount == 1) "" else "s"}"
                                 }
                                 contact.kind == "note" -> "On this phone only"
-                                else -> formatLastSeen(contact.lastTime.takeIf { it > 0 })
+                                else -> formatLastSeen(lastSeen[contact.username] ?: contact.lastTime.takeIf { it > 0 })
                             },
                             fontSize = 11.5.sp,
                             color = if (online || peerTyping) TabutColors.Success else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -2358,7 +2369,6 @@ private fun emojiOnlyCount(text: String): Int {
     return count
 }
 
-@Composable
 /** First link in a message, trailing sentence punctuation trimmed. */
 private fun firstLink(text: String): String? =
     Regex("https?://[^\\s<>\"']+").find(text)?.value?.trimEnd('.', ',', ')', ']', '!', '?', ';', ':', '\'', '"')
@@ -2418,6 +2428,7 @@ private fun LinkActions(text: String, mine: Boolean, textColor: Color, onJoinSha
     }
 }
 
+@Composable
 private fun MessageBodyText(
     text: String,
     textColor: Color,

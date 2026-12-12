@@ -230,6 +230,17 @@ fun HomeScreen(
         if (owner.isNotBlank()) repository.refreshGroups()
     }
 
+    // Presence poll for the chat list (v3.15.3): same reason as
+    // the chat header — already-online peers send no frame, so
+    // their dot stayed grey while they were active.
+    val dmUsernames = contacts.filter { it.kind == "chat" }.map { it.username }
+    LaunchedEffect(dmUsernames) {
+        while (true) {
+            repository.refreshPresenceFor(dmUsernames)
+            kotlinx.coroutines.delay(30_000)
+        }
+    }
+
     val note = Contact(
         owner = session.username,
         chatId = "note-self",

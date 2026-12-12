@@ -36,7 +36,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.LazyColumn
@@ -132,7 +131,7 @@ private fun rememberMediaPermission(video: Boolean): Pair<Boolean, () -> Unit> {
 @Composable
 private fun ManagerHeader(title: String, onBack: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().statusBarsPadding().height(56.dp).padding(start = 4.dp, end = 18.dp),
+        Modifier.fillMaxWidth().height(56.dp).padding(start = 4.dp, end = 18.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         IconButton(
@@ -498,7 +497,7 @@ fun PhotoEditorScreen(uri: Uri, onBack: () -> Unit, onSend: (ByteArray, String) 
     Surface(Modifier.fillMaxSize(), color = Color.Black) {
         Column(Modifier.fillMaxSize()) {
             Row(
-                Modifier.fillMaxWidth().statusBarsPadding().height(56.dp).padding(start = 4.dp, end = 10.dp),
+                Modifier.fillMaxWidth().height(56.dp).padding(start = 4.dp, end = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IconButton(
@@ -981,7 +980,7 @@ private fun VideoPreviewScreen(video: GalleryVideo, onBack: () -> Unit, onSend: 
     Surface(Modifier.fillMaxSize(), color = Color.Black) {
         Column(Modifier.fillMaxSize()) {
             Row(
-                Modifier.fillMaxWidth().statusBarsPadding().height(56.dp).padding(start = 4.dp, end = 18.dp),
+                Modifier.fillMaxWidth().height(56.dp).padding(start = 4.dp, end = 18.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IconButton(

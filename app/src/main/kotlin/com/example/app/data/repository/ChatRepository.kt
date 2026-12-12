@@ -62,6 +62,29 @@ class ChatRepository(
 
     private val _presence = MutableStateFlow<Map<String, Boolean>>(emptyMap())
     val presence: StateFlow<Map<String, Boolean>> = _presence.asStateFlow()
+    private val _lastSeen = MutableStateFlow<Map<String, Long>>(emptyMap())
+    val lastSeen: StateFlow<Map<String, Long>> = _lastSeen.asStateFlow()
+
+    /**
+     * Ask the server whether [username] is online right now
+     * (v3.15.3). Presence frames only fire on a connect or
+     * disconnect, so a peer who was already online before this
+     * phone connected never produced one — the header sat on
+     * grey + "Last seen" while they were active on web. The
+     * chat screen and chat list poll this while visible.
+     */
+    suspend fun refreshPresence(username: String) {
+        if (username.isBlank()) return
+        val result = runCatching { api.presence(username) }.getOrNull() ?: return
+        _presence.value = _presence.value + (username to result.online)
+        result.lastSeenAt?.takeIf { it > 0 }?.let {
+            _lastSeen.value = _lastSeen.value + (username to it)
+        }
+    }
+
+    suspend fun refreshPresenceFor(usernames: Collection<String>) {
+        for (username in usernames.distinct()) refreshPresence(username)
+    }
 
     private val callFlow = MutableSharedFlowExtra<SocketEvent.Signal>()
     val callEvents = callFlow.flow
@@ -167,6 +190,9 @@ class ChatRepository(
                 }
                 is SocketEvent.Presence -> {
                     _presence.value = _presence.value + (event.username to event.online)
+                    event.lastSeenAt?.takeIf { it > 0 }?.let {
+                        _lastSeen.value = _lastSeen.value + (event.username to it)
+                    }
                 }
                 is SocketEvent.Signal -> {
                     callFlow.tryEmit(event)
