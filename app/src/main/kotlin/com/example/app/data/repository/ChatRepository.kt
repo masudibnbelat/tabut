@@ -1894,6 +1894,11 @@ class ChatRepository(
                 // message instead of losing it permanently.
                 local.copy(text = "This message couldn’t be decrypted.", decryptFailed = true, rawCipher = message.rawText)
             clear != null -> local.copy(text = clear.text, replyTo = clear.replyTo ?: local.replyTo, decryptFailed = false)
+            // Media-only envelope (web file/photo): no text
+            // cipher at all, the media key is the encrypted
+            // part. Once that decrypts, this is a good
+            // message — not "couldn't be decrypted" (v3.16.4).
+            mediaMaterial != null -> local.copy(text = "", decryptFailed = false)
             else -> local
         }.let { base ->
             val stickerText = base.text
