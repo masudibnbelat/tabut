@@ -66,6 +66,8 @@ class TabutSocket(
     private var webSocket: WebSocket? = null
     private var connectionJob: Job? = null
     private var sendJob: Job? = null
+    private var heartbeatJob: Job? = null
+    @Volatile private var lastFrameAt = 0L
     private var token: String? = null
     private var username: String = ""
     private var deviceId: String? = null
@@ -86,7 +88,34 @@ class TabutSocket(
         username = newUsername
         stopped = false
         sendJob = scope.launch { drainOutbound() }
+        heartbeatJob = scope.launch { heartbeat() }
         openConnection()
+    }
+
+    /**
+     * Text heartbeat every 25s (v3.15.0). OkHttp's protocol
+     * ping alone was NOT enough: the server only counts text
+     * frames as proof of life, so 60s after connecting (or
+     * after the last message) it treated this socket as dead,
+     * stored incoming messages instead of delivering them
+     * live, and they only surfaced on the next reconnect —
+     * "message ashe na, ashleo derite ashe". The web client
+     * always sent this text ping, which is why web was fine.
+     * The server answers each ping with a pong; if nothing at
+     * all arrives for 70s the socket is silently dead (mobile
+     * NAT), so force a reconnect instead of trusting it.
+     */
+    private suspend fun heartbeat() {
+        while (!stopped) {
+            delay(25_000)
+            if (stopped || !_connected.value) continue
+            val silenceMs = System.currentTimeMillis() - lastFrameAt
+            if (lastFrameAt > 0 && silenceMs > 70_000) {
+                webSocket?.cancel()
+            } else {
+                webSocket?.send("{\"type\":\"ping\"}")
+            }
+        }
     }
 
     private fun openConnection() {
@@ -102,11 +131,13 @@ class TabutSocket(
                     return
                 }
                 reconnectDelayMs = 1_000L
+                lastFrameAt = System.currentTimeMillis()
                 _connected.value = true
                 scope.launch { _events.emit(SocketEvent.Connected) }
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
+                lastFrameAt = System.currentTimeMillis()
                 handleFrame(text)
             }
 
@@ -350,6 +381,8 @@ class TabutSocket(
         connectionJob = null
         sendJob?.cancel()
         sendJob = null
+        heartbeatJob?.cancel()
+        heartbeatJob = null
         _connected.value = false
         webSocket?.cancel()
         webSocket = null

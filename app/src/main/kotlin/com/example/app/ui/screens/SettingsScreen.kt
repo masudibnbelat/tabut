@@ -104,6 +104,7 @@ import com.example.app.data.model.Session
 import com.example.app.data.remote.ApiClient
 import com.example.app.data.repository.AuthRepository
 import com.example.app.ui.components.BuiltInAvatar
+import com.example.app.ui.components.GithubIcon
 import com.example.app.ui.components.ProfilePhotoViewer
 import com.example.app.ui.components.clickableScale
 import com.example.app.ui.components.PillButton
@@ -326,15 +327,8 @@ fun SettingsScreen(
                 }
                 // The username is not shown on the profile — it is
                 // already inside the QR code and invite link.
-                if (hasAvatar) TextButton({
-                    scope.launch {
-                        runCatching { repository.deleteMyAvatar() }.onSuccess {
-                            localAvatar = null
-                            avatarFile().delete()
-                            TabutToast.show("Profile photo removed")
-                        }.onFailure { message = it.message }
-                    }
-                }) { Text("Remove photo", color = TabutColors.Blue, fontWeight = FontWeight.W600) }
+                // Removing the photo lives in the camera-icon
+                // sheet (v3.14.9), not as a button under the name.
             }
         }
         item { SectionLabelCaps("Appearance") }
@@ -408,6 +402,11 @@ fun SettingsScreen(
         }
         item { SectionLabelCaps("About") }
         item { AboutUpdateCard(updateManager) }
+        item {
+            SettingRowCard(GithubIcon, "Open source", "github.com/${BuildConfig.GITHUB_UPDATE_REPO}", external = true) {
+                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/${BuildConfig.GITHUB_UPDATE_REPO}"))) }
+            }
+        }
         item {
             SettingRowCard(Icons.Outlined.Code, "Developer Contact", "masudibnbelat.vercel.app", external = true) {
                 runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://masudibnbelat.vercel.app"))) }
@@ -487,6 +486,18 @@ fun SettingsScreen(
                 SettingRowCard(Icons.Outlined.Face, "Choose an avatar", "Built-in illustrations") {
                     photoSheetOpen = false
                     avatarPickerOpen = true
+                }
+                if (hasAvatar) {
+                    SettingRowCard(Icons.Outlined.DeleteForever, "Remove photo", "Go back to the built-in avatar", destructive = true, showChevron = false) {
+                        photoSheetOpen = false
+                        scope.launch {
+                            runCatching { repository.deleteMyAvatar() }.onSuccess {
+                                localAvatar = null
+                                avatarFile().delete()
+                                TabutToast.show("Profile photo removed")
+                            }.onFailure { message = it.message }
+                        }
+                    }
                 }
             }
         }
