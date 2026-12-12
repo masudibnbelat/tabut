@@ -152,8 +152,21 @@ fun StoriesScreen(session: Session, api: ApiClient, repository: ChatRepository, 
             gridState.animateScrollToItem(0)
         }
     }
-    var stories by remember { mutableStateOf(listOf<Story>()) }
-    var loading by remember { mutableStateOf(true) }
+    // Start from the saved feed so the Story tab shows
+    // instantly on every visit — no loading spinner, even
+    // when there are no stories. The network refresh runs
+    // quietly behind it (v3.16.3).
+    val storyPrefs = remember { context.getSharedPreferences("tabut_stories", 0) }
+    var stories by remember {
+        mutableStateOf(
+            runCatching {
+                val cached = JSONArray(storyPrefs.getString("feed_cache", "[]"))
+                (0 until cached.length()).map { Story.from(cached.getJSONObject(it)) }
+                    .filter { it.id.isNotBlank() && it.expiresAt > System.currentTimeMillis() }
+            }.getOrDefault(emptyList()),
+        )
+    }
+    var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var createOpen by remember { mutableStateOf(false) }
     var textEditorOpen by remember { mutableStateOf(false) }
@@ -198,18 +211,19 @@ fun StoriesScreen(session: Session, api: ApiClient, repository: ChatRepository, 
     }
 
     suspend fun load() {
-        loading = true; error = null
+        // Background refresh: the saved feed is already on
+        // screen, so no spinner ever shows for this.
+        error = null
         runCatching { api.storyFeed(session.token) }.onSuccess { array ->
             stories = (0 until array.length()).map { Story.from(array.getJSONObject(it)) }
                 .filter { it.id.isNotBlank() && it.expiresAt > System.currentTimeMillis() }
             prefs.edit().putString("feed_cache", JSONArray(stories.map { it.toJson() }).toString()).apply()
             prefetchStories(stories)
         }.onFailure {
-            error = it.message
-            val cached = runCatching { JSONArray(prefs.getString("feed_cache", "[]")) }.getOrNull()
-            if (cached != null) stories = (0 until cached.length()).map { Story.from(cached.getJSONObject(it)) }.filter { it.expiresAt > System.currentTimeMillis() }
+            // Keep showing the saved feed; only surface the
+            // error when there is nothing saved to show.
+            if (stories.isEmpty()) error = it.message
         }
-        loading = false
     }
     LaunchedEffect(Unit) { load() }
 

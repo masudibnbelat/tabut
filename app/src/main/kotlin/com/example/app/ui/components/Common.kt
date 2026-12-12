@@ -1036,12 +1036,18 @@ fun AvatarImage(
     val scaledSize = size.scaled()
     val repository by PhotoLoader.repository.collectAsState()
     val keyVersion by (repository?.photoKeyVersion?.collectAsState() ?: remember { mutableIntStateOf(0) })
-    var bitmap by remember(username, kind, photoVersion, keyVersion) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    // Start from whatever is already cached so revisiting a
+    // screen (Settings above all) shows the photo on the
+    // first frame — never a flash of the built-in avatar
+    // while a load runs (v3.16.2).
+    var bitmap by remember(username, kind) {
+        mutableStateOf(repository?.peekAvatarBitmap(username, kind))
+    }
     LaunchedEffect(username, kind, photoVersion, keyVersion, repository) {
-        bitmap = null
         val repo = repository
         if (username.isNotBlank() && repo != null) {
-            bitmap = if (kind == "group") repo.loadGroupPhotoBitmap(username) else repo.loadAvatarBitmap(username)
+            val loaded = if (kind == "group") repo.loadGroupPhotoBitmap(username) else repo.loadAvatarBitmap(username)
+            if (loaded != null) bitmap = loaded
         }
     }
     Box(modifier = modifier.size(scaledSize)) {

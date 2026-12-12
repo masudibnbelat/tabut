@@ -136,6 +136,33 @@ class ChatRepository(
         photoBitmapFetchedAt[key] = System.currentTimeMillis()
     }
 
+    /** Instant peek for the UI: whatever photo is already in
+     * memory, shown on the first frame instead of flashing
+     * the built-in avatar while a load runs (v3.16.2). */
+    fun peekAvatarBitmap(username: String, kind: String?): android.graphics.Bitmap? {
+        val key = if (kind == "group") "group-$username" else "avatar-${username.lowercase()}"
+        return photoBitmapCache[key]
+    }
+
+    // Photos also live on disk (app-private filesDir) so they
+    // survive app restarts: opening Settings shows the saved
+    // profile picture at once, with no fetch and no flash.
+    // A background refresh once per session picks up changes.
+    private val photoRefreshedThisSession = mutableSetOf<String>()
+
+    private fun photoDiskFile(cacheKey: String): java.io.File {
+        val dir = java.io.File(appContext.filesDir, "photo_cache").apply { mkdirs() }
+        return java.io.File(dir, cacheKey.replace(Regex("[^A-Za-z0-9._-]"), "_") + ".webp")
+    }
+
+    private fun savePhotoToDisk(cacheKey: String, plain: ByteArray) {
+        runCatching { photoDiskFile(cacheKey).writeBytes(plain) }
+    }
+
+    private fun deletePhotoFromDisk(cacheKey: String) {
+        runCatching { photoDiskFile(cacheKey).delete() }
+    }
+
     private val _disappearing = MutableStateFlow(loadDisappearingTimers())
     val disappearing: StateFlow<Map<String, Int>> = _disappearing.asStateFlow()
 
@@ -990,6 +1017,7 @@ class ChatRepository(
         api.uploadAvatar(token, cipher, "application/octet-stream")
         val version = System.currentTimeMillis()
         storePhotoKey("my_avatar_key", material, version)
+        savePhotoToDisk("avatar-${_owner.value.lowercase()}", webp)
         photoBitmapCache.remove("avatar-${_owner.value.lowercase()}")
         _photoKeyVersion.value++
         val buddies = contacts().first()
@@ -1002,6 +1030,7 @@ class ChatRepository(
         val token = currentTokenOrThrow()
         api.deleteAvatar(token)
         e2ee.removeSecure("my_avatar_key")
+        deletePhotoFromDisk("avatar-${_owner.value.lowercase()}")
         photoBitmapCache.remove("avatar-${_owner.value.lowercase()}")
         _photoKeyVersion.value++
     }
@@ -1032,6 +1061,29 @@ class ChatRepository(
         sendGroupControl(groupId, JSONObject().put("tabut_control", "group_photo_key_request"), notify = false)
     }
 
+    /** Once per session, quietly re-fetch an avatar behind
+     * the saved copy so a changed photo lands in the local
+     * cache without ever blocking or flashing the UI. */
+    private fun refreshAvatarInBackground(user: String, cacheKey: String) {
+        synchronized(photoRefreshedThisSession) {
+            if (!photoRefreshedThisSession.add(cacheKey)) return
+        }
+        scope.launch {
+            val token = activeToken ?: return@launch
+            val bytes = runCatching {
+                api.authenticatedBytes(token, "/users/${android.net.Uri.encode(user)}/avatar")
+            }.getOrNull() ?: return@launch
+            val plain = decryptPhotoBytes(bytes, "avatar_key_$user", mine = user == _owner.value.lowercase())
+                ?: return@launch
+            val old = runCatching { photoDiskFile(cacheKey).readBytes() }.getOrNull()
+            if (old == null || !old.contentEquals(plain)) {
+                savePhotoToDisk(cacheKey, plain)
+                decodeSampledBitmap(plain)?.let { cachePhoto(cacheKey, it) }
+                _photoKeyVersion.value++
+            }
+        }
+    }
+
     /** Decrypted avatar bitmap for [username], or null when
      * there is no photo or its key has not arrived yet. */
     suspend fun loadAvatarBitmap(username: String, maxDim: Int = 256): android.graphics.Bitmap? {
@@ -1041,6 +1093,16 @@ class ChatRepository(
         // small avatar decode stays cached separately.
         val cacheKey = if (maxDim <= 256) "avatar-$user" else "avatar-full-$user"
         cachedPhoto(cacheKey)?.let { return it }
+        // Saved copy first: no fetch, no flash on revisit.
+        val disk = runCatching { photoDiskFile(cacheKey).takeIf { it.exists() }?.readBytes() }.getOrNull()
+        if (disk != null) {
+            val bitmap = decodeSampledBitmap(disk, maxDim)
+            if (bitmap != null) {
+                cachePhoto(cacheKey, bitmap)
+                refreshAvatarInBackground(user, cacheKey)
+                return bitmap
+            }
+        }
         val token = activeToken ?: return null
         val bytes = runCatching { api.authenticatedBytes(token, "/users/${android.net.Uri.encode(user)}/avatar") }.getOrNull() ?: return null
         val plain = decryptPhotoBytes(bytes, "avatar_key_$user", mine = user == _owner.value.lowercase())
@@ -1048,6 +1110,7 @@ class ChatRepository(
             if (isTpe1(bytes)) requestAvatarKey(user)
             return null
         }
+        savePhotoToDisk(cacheKey, plain)
         val bitmap = decodeSampledBitmap(plain, maxDim) ?: return null
         cachePhoto(cacheKey, bitmap)
         return bitmap
@@ -1059,6 +1122,14 @@ class ChatRepository(
         if (groupId.isBlank()) return null
         val cacheKey = if (maxDim <= 256) "group-$groupId" else "group-full-$groupId"
         cachedPhoto(cacheKey)?.let { return it }
+        val disk = runCatching { photoDiskFile(cacheKey).takeIf { it.exists() }?.readBytes() }.getOrNull()
+        if (disk != null) {
+            val bitmap = decodeSampledBitmap(disk, maxDim)
+            if (bitmap != null) {
+                cachePhoto(cacheKey, bitmap)
+                return bitmap
+            }
+        }
         val token = activeToken ?: return null
         val bytes = runCatching { api.authenticatedBytes(token, "/groups/${android.net.Uri.encode(groupId)}/photo") }.getOrNull() ?: return null
         val plain = decryptPhotoBytes(bytes, "group_photo_key_$groupId", mine = false)
@@ -1066,6 +1137,7 @@ class ChatRepository(
             if (isTpe1(bytes)) requestGroupPhotoKey(groupId)
             return null
         }
+        savePhotoToDisk(cacheKey, plain)
         val bitmap = decodeSampledBitmap(plain, maxDim) ?: return null
         cachePhoto(cacheKey, bitmap)
         return bitmap
