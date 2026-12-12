@@ -278,91 +278,95 @@ fun PhotoManagerScreen(
             if (granted && !folderOpen) {
                 ManagerTabs(tab = tab, onTab = { tab = it })
             }
-            when {
-                !granted -> PermissionGate(video = false, onAllow = request)
-                loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-                photos.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    EmptyIllustration(Icons.Outlined.Image, "No photos found", "Photos on this phone will appear here.")
-                }
-                tab == 1 && !folderOpen -> LazyColumn(
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.fillMaxSize(),
-                ) {
-                    items(folders, key = { it.name }) { folder ->
-                        MediaFolderRow(
-                            name = folder.name,
-                            count = folder.count,
-                            countLabel = "photos",
-                            cover = {
+            // weight(1f): the grid takes only the space left,
+            // so the Preview | Send bar below stays on screen.
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                when {
+                    !granted -> PermissionGate(video = false, onAllow = request)
+                    loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                    photos.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        EmptyIllustration(Icons.Outlined.Image, "No photos found", "Photos on this phone will appear here.")
+                    }
+                    tab == 1 && !folderOpen -> LazyColumn(
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        items(folders, key = { it.name }) { folder ->
+                            MediaFolderRow(
+                                name = folder.name,
+                                count = folder.count,
+                                countLabel = "photos",
+                                cover = {
+                                    AsyncImage(
+                                        model = folder.coverUri,
+                                        contentDescription = folder.name,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                },
+                            ) { selectedFolder = folder.name; folderOpen = true }
+                        }
+                    }
+                    else -> LazyVerticalGrid(
+                        GridCells.Fixed(3),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        items(visiblePhotos, key = { it.uri.toString() }) { photo ->
+                            val selectionIndex = selectedPhotos.indexOf(photo.uri)
+                            Box(
+                                Modifier.aspectRatio(1f).clip(RoundedCornerShape(AppDimens.RadiusMd.scaled()))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                                    .then(
+                                        if (selectionIndex >= 0) {
+                                            Modifier.border(3.dp, AppColors.Primary, RoundedCornerShape(AppDimens.RadiusMd.scaled()))
+                                        } else {
+                                            Modifier
+                                        },
+                                    )
+                                    .clickableScale(0.96f) {
+                                        if (onSendSelected == null) {
+                                            onPick(photo.uri)
+                                        } else {
+                                            selectedPhotos = if (selectionIndex >= 0) {
+                                                selectedPhotos - photo.uri
+                                            } else {
+                                                selectedPhotos + photo.uri
+                                            }
+                                        }
+                                    },
+                            ) {
                                 AsyncImage(
-                                    model = folder.coverUri,
-                                    contentDescription = folder.name,
+                                    model = photo.uri,
+                                    contentDescription = photo.name,
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize(),
                                 )
-                            },
-                        ) { selectedFolder = folder.name; folderOpen = true }
-                    }
-                }
-                else -> LazyVerticalGrid(
-                    GridCells.Fixed(3),
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.fillMaxSize(),
-                ) {
-                    items(visiblePhotos, key = { it.uri.toString() }) { photo ->
-                        val selectionIndex = selectedPhotos.indexOf(photo.uri)
-                        Box(
-                            Modifier.aspectRatio(1f).clip(RoundedCornerShape(AppDimens.RadiusMd.scaled()))
-                                .background(MaterialTheme.colorScheme.surfaceVariant)
-                                .then(
-                                    if (selectionIndex >= 0) {
-                                        Modifier.border(3.dp, AppColors.Primary, RoundedCornerShape(AppDimens.RadiusMd.scaled()))
-                                    } else {
-                                        Modifier
-                                    },
-                                )
-                                .clickableScale(0.96f) {
-                                    if (onSendSelected == null) {
-                                        onPick(photo.uri)
-                                    } else {
-                                        selectedPhotos = if (selectionIndex >= 0) {
-                                            selectedPhotos - photo.uri
-                                        } else {
-                                            selectedPhotos + photo.uri
-                                        }
+                                if (selectionIndex >= 0) {
+                                    Box(
+                                        Modifier.align(Alignment.TopEnd).padding(5.dp).size(24.dp)
+                                            .clip(CircleShape).background(AppColors.Primary),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            "${selectionIndex + 1}",
+                                            color = Color.White,
+                                            fontSize = AppDimens.TextCaption.scaled(),
+                                            fontWeight = FontWeight.W700,
+                                        )
                                     }
-                                },
-                        ) {
-                            AsyncImage(
-                                model = photo.uri,
-                                contentDescription = photo.name,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                            if (selectionIndex >= 0) {
-                                Box(
-                                    Modifier.align(Alignment.TopEnd).padding(5.dp).size(24.dp)
-                                        .clip(CircleShape).background(AppColors.Primary),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        "${selectionIndex + 1}",
-                                        color = Color.White,
-                                        fontSize = AppDimens.TextCaption.scaled(),
-                                        fontWeight = FontWeight.W700,
-                                    )
                                 }
-                            }
-                            if (photo.name.lowercase().endsWith(".gif")) {
-                                Box(
-                                    Modifier.align(Alignment.BottomStart).padding(5.dp)
-                                        .clip(RoundedCornerShape(AppDimens.RadiusPill)).background(Color.Black.copy(alpha = 0.65f))
-                                        .padding(horizontal = 6.dp, vertical = 2.dp),
-                                ) {
-                                    Text("GIF", color = Color.White, fontSize = AppDimens.TextCaption.scaled(), fontWeight = FontWeight.W700)
+                                if (photo.name.lowercase().endsWith(".gif")) {
+                                    Box(
+                                        Modifier.align(Alignment.BottomStart).padding(5.dp)
+                                            .clip(RoundedCornerShape(AppDimens.RadiusPill)).background(Color.Black.copy(alpha = 0.65f))
+                                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                                    ) {
+                                        Text("GIF", color = Color.White, fontSize = AppDimens.TextCaption.scaled(), fontWeight = FontWeight.W700)
+                                    }
                                 }
                             }
                         }
@@ -890,46 +894,49 @@ fun VideoManagerScreen(onBack: () -> Unit, onSend: (Uri) -> Unit) {
             if (granted && !folderOpen) {
                 ManagerTabs(tab = tab, onTab = { tab = it })
             }
-            when {
-                !granted -> PermissionGate(video = true, onAllow = request)
-                loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-                videos.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    EmptyIllustration(Icons.Outlined.Videocam, "No videos found", "Videos on this phone will appear here.")
-                }
-                tab == 1 && !folderOpen -> LazyColumn(
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.fillMaxSize(),
-                ) {
-                    items(folders, key = { it.name }) { folder ->
-                        MediaFolderRow(
-                            name = folder.name,
-                            count = folder.count,
-                            countLabel = "videos",
-                            cover = { VideoThumbnail(folder.coverUri, Modifier.fillMaxSize()) },
-                        ) { selectedFolder = folder.name; folderOpen = true }
+            // weight(1f): the grid takes only the space left
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                when {
+                    !granted -> PermissionGate(video = true, onAllow = request)
+                    loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                    videos.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        EmptyIllustration(Icons.Outlined.Videocam, "No videos found", "Videos on this phone will appear here.")
                     }
-                }
-                else -> LazyVerticalGrid(
-                    GridCells.Fixed(3),
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.fillMaxSize(),
-                ) {
-                    items(visibleVideos, key = { it.uri.toString() }) { video ->
-                        Box(
-                            Modifier.aspectRatio(1f).clip(RoundedCornerShape(AppDimens.RadiusMd.scaled()))
-                                .background(Color.Black)
-                                .clickableScale(0.96f) { preview = video },
-                        ) {
-                            VideoThumbnail(video.uri, Modifier.fillMaxSize())
+                    tab == 1 && !folderOpen -> LazyColumn(
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        items(folders, key = { it.name }) { folder ->
+                            MediaFolderRow(
+                                name = folder.name,
+                                count = folder.count,
+                                countLabel = "videos",
+                                cover = { VideoThumbnail(folder.coverUri, Modifier.fillMaxSize()) },
+                            ) { selectedFolder = folder.name; folderOpen = true }
+                        }
+                    }
+                    else -> LazyVerticalGrid(
+                        GridCells.Fixed(3),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        items(visibleVideos, key = { it.uri.toString() }) { video ->
                             Box(
-                                Modifier.align(Alignment.BottomStart).padding(6.dp)
-                                    .clip(RoundedCornerShape(AppDimens.RadiusPill)).background(Color.Black.copy(alpha = 0.65f))
-                                    .padding(horizontal = 7.dp, vertical = 2.dp),
+                                Modifier.aspectRatio(1f).clip(RoundedCornerShape(AppDimens.RadiusMd.scaled()))
+                                    .background(Color.Black)
+                                    .clickableScale(0.96f) { preview = video },
                             ) {
-                                Text(formatDuration(video.durationMs), color = Color.White, fontSize = AppDimens.TextCaption.scaled(), fontWeight = FontWeight.W600)
+                                VideoThumbnail(video.uri, Modifier.fillMaxSize())
+                                Box(
+                                    Modifier.align(Alignment.BottomStart).padding(6.dp)
+                                        .clip(RoundedCornerShape(AppDimens.RadiusPill)).background(Color.Black.copy(alpha = 0.65f))
+                                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                                ) {
+                                    Text(formatDuration(video.durationMs), color = Color.White, fontSize = AppDimens.TextCaption.scaled(), fontWeight = FontWeight.W600)
+                                }
                             }
                         }
                     }
