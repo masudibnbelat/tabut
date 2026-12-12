@@ -214,7 +214,14 @@ fun SettingsScreen(
     }
     var recoveryStatus by remember { mutableStateOf<RecoveryStatus?>(null) }
     var cancelRecoveryOpen by remember { mutableStateOf(false) }
-    var localAvatar by remember { mutableStateOf<File?>(null) }
+    // Saved photo from the first frame: no built-in avatar
+    // flash while a refresh runs behind it (v3.16.5).
+    var localAvatar by remember {
+        mutableStateOf(
+            File(context.filesDir, "avatar_${session.username.lowercase()}.jpg")
+                .takeIf { it.exists() && it.length() > 0 },
+        )
+    }
     val hasAvatar = localAvatar != null
     val darkOn = mode == AppThemeMode.DARK || mode == AppThemeMode.AMOLED
 
@@ -228,7 +235,7 @@ fun SettingsScreen(
         // decrypt it through the repository.
         runCatching {
             val bitmap = repository.loadAvatarBitmap(session.username)
-            if (bitmap != null) {
+            if (bitmap != null && !file.exists()) {
                 file.writeBytes(com.example.app.data.media.MediaConverter.bitmapToWebP(bitmap, quality = 85))
                 localAvatar = file
             }

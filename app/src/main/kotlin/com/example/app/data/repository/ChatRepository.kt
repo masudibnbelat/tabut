@@ -141,7 +141,18 @@ class ChatRepository(
      * the built-in avatar while a load runs (v3.16.2). */
     fun peekAvatarBitmap(username: String, kind: String?): android.graphics.Bitmap? {
         val key = if (kind == "group") "group-$username" else "avatar-${username.lowercase()}"
-        return photoBitmapCache[key]
+        photoBitmapCache[key]?.let { return it }
+        // First frame after opening a screen: decode the
+        // saved copy synchronously (a small WebP) so the
+        // photo is there immediately, never flashing the
+        // built-in avatar while an async load runs.
+        val file = photoDiskFile(key)
+        if (!file.exists()) return null
+        val bitmap = runCatching {
+            android.graphics.BitmapFactory.decodeFile(file.absolutePath)
+        }.getOrNull() ?: return null
+        cachePhoto(key, bitmap)
+        return bitmap
     }
 
     // Photos also live on disk (app-private filesDir) so they
