@@ -470,10 +470,6 @@ fun ChatScreen(
         }
     }
 
-    fun sendUri(uri: Uri) {
-        scope.launch { sendUriNow(uri) }
-    }
-
     suspend fun sendUriNow(uri: Uri) {
             sending = true
             error = null
@@ -495,6 +491,11 @@ fun ChatScreen(
             }.onFailure { error = it.message }
             uploadProgress = -1
             sending = false
+    }
+
+
+    fun sendUri(uri: Uri) {
+        scope.launch { sendUriNow(uri) }
     }
 
     /**
