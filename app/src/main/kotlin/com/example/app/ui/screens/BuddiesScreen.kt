@@ -78,8 +78,12 @@ private enum class BuddiesFilter(val label: String) {
 /**
  * The Buddies tab. The filter pills run left to right as
  * Request, Active, Buddies: incoming friend requests
- * (Request), requests I sent that are still waiting
- * (Active), and my accepted buddies (Buddies). The tab
+ * (Request), people I am actively connecting with —
+ * requests I sent that are still waiting AND accepted
+ * buddies I chat with (Active, v3.14.5: an accepted buddy
+ * used to vanish from this filter the moment they
+ * accepted, which read as "not active"), and all my
+ * accepted buddies (Buddies). The tab
  * opens on the Request list. Swipe left or right on the
  * list to move between the three, the same as the Chats
  * filters.
@@ -118,7 +122,10 @@ fun BuddiesScreen(
     val base = remember(contacts, filter, session.username) {
         when (filter) {
             BuddiesFilter.REQUEST -> contacts.filter { it.kind == "request" && !it.hidden }
-            BuddiesFilter.ACTIVE -> contacts.filter { it.kind == "outgoing" && !it.hidden }
+            BuddiesFilter.ACTIVE -> contacts.filter {
+                (it.kind == "outgoing" || it.kind == "chat") && !it.hidden &&
+                    it.username.isNotBlank() && !it.username.equals(session.username, true)
+            }
             BuddiesFilter.BUDDIES -> contacts.filter {
                 it.kind == "chat" && !it.hidden && it.username.isNotBlank() &&
                     !it.username.equals(session.username, true)
@@ -353,9 +360,15 @@ private fun ActiveRow(contact: Contact, onOpen: () -> Unit) {
                 Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(Icons.Outlined.Schedule, null, Modifier.size(15.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                Spacer(Modifier.width(5.dp))
-                Text("Waiting", fontSize = 13.sp, fontWeight = FontWeight.W600, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (contact.kind == "chat") {
+                    Icon(Icons.Outlined.Check, null, Modifier.size(15.dp), tint = TabutColors.Blue)
+                    Spacer(Modifier.width(5.dp))
+                    Text("Buddy", fontSize = 13.sp, fontWeight = FontWeight.W600, color = TabutColors.Blue)
+                } else {
+                    Icon(Icons.Outlined.Schedule, null, Modifier.size(15.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.width(5.dp))
+                    Text("Waiting", fontSize = 13.sp, fontWeight = FontWeight.W600, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
         }
     }

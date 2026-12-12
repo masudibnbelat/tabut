@@ -471,7 +471,10 @@ fun ChatScreen(
     }
 
     fun sendUri(uri: Uri) {
-        scope.launch {
+        scope.launch { sendUriNow(uri) }
+    }
+
+    suspend fun sendUriNow(uri: Uri) {
             sending = true
             error = null
             runCatching {
@@ -492,7 +495,6 @@ fun ChatScreen(
             }.onFailure { error = it.message }
             uploadProgress = -1
             sending = false
-        }
     }
 
     /**
@@ -673,15 +675,21 @@ fun ChatScreen(
         }
     }
 
+    // Text sends queue in order but never block the composer
+    // (v3.14.6): the bubble appears instantly (repository
+    // stores it before encrypting) and the send button never
+    // turns into a spinner — encryption/network finish in
+    // the background, like WhatsApp.
+    var sendQueue by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     fun send(text: String) {
-        if (text.isBlank() || sending) return
+        if (text.isBlank()) return
         val quoted = reply
         reply = null
-        scope.launch {
-            sending = true
+        val previous = sendQueue
+        sendQueue = scope.launch {
+            previous?.join()
             runCatching { repository.sendText(contact.username, text, contact.chatId, quoted) }
                 .onFailure { error = it.message; restoreDraft = text }
-            sending = false
         }
     }
 
@@ -1430,6 +1438,12 @@ fun ChatScreen(
         PhotoManagerScreen(
             onBack = { photoManagerOpen = false },
             onPick = { uri -> photoManagerOpen = false; handlePhotoPick(uri) },
+            onSendSelected = { uris ->
+                photoManagerOpen = false
+                // Selected photos send in selection order,
+                // one after another (v3.14.6 multi-select).
+                scope.launch { uris.forEach { uri -> sendUriNow(uri) } }
+            },
         )
     }
     if (videoManagerOpen) {

@@ -466,6 +466,50 @@ class ChatRepository(
         // and a contact card's text is its JSON — the
         // preview is the readable label for all of them.
         val logicalId = UUID.randomUUID().toString()
+        // Optimistic bubble (v3.14.6): store the message and
+        // update the chat list BEFORE encrypting, so it
+        // appears the instant Send is tapped. Encryption and
+        // the network finish behind it; if encryption turns
+        // out impossible the same bubble is marked local-only
+        // below instead of vanishing.
+        val autoAcceptEarly = existing?.kind == "request"
+        if (!localOnly) {
+            putMessage(
+                ChatMessage(
+                    id = logicalId,
+                    chatId = chatId,
+                    text = clean,
+                    mine = true,
+                    kind = localKind,
+                    status = DeliveryStatus.PENDING,
+                    replyTo = reply?.preview,
+                    replySender = if (reply == null) null else if (reply.mine) _owner.value else to,
+                    replyMine = reply?.mine ?: false,
+                    replyKind = reply?.kind?.wire,
+                    replyId = reply?.id,
+                    encrypted = true,
+                ),
+            )
+            putContact(
+                existing?.copy(
+                    kind = when {
+                        isRequest -> "outgoing"
+                        autoAcceptEarly -> "chat"
+                        else -> existing.kind
+                    },
+                    lastMessage = listPreview,
+                    lastTime = System.currentTimeMillis(),
+                ) ?: Contact(
+                    owner = _owner.value,
+                    chatId = chatId,
+                    username = to,
+                    name = to,
+                    kind = "outgoing",
+                    lastMessage = listPreview,
+                    lastTime = System.currentTimeMillis(),
+                ),
+            )
+        }
         val frames = if (!localOnly) buildTextFrames(
             to = to,
             logicalId = logicalId,
@@ -558,7 +602,9 @@ class ChatRepository(
             lastTime = local.timestamp,
         )
         putContact(contact)
-        flushOutbox()
+        // The socket write + stranded recovery must not hold
+        // up the send path (v3.14.6 smoothness).
+        scope.launch { flushOutbox() }
         if (autoAccept) {
             sendControl(
                 to,

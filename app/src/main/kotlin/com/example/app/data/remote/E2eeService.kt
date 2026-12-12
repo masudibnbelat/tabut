@@ -9,7 +9,10 @@ import com.example.app.data.model.PrekeyBundle
 import com.example.app.data.model.ServerDevice
 import com.example.app.data.local.LinkedDevicesStore
 import com.example.app.data.local.LegacySecureStorage
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -162,6 +165,7 @@ class E2eeService(
     @Volatile private var deviceReady = false
     @Volatile private var ownDeviceIdCache: String? = null
     @Volatile private var ownDevicesCache: Pair<Long, List<ServerDevice>>? = null
+    private val bgScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val deviceMutex = Mutex()
 
     private fun openSecurePreferences(): SharedPreferences {
@@ -251,6 +255,14 @@ class E2eeService(
         val cached = readPeerDevicesCache(peer)
         val now = System.currentTimeMillis()
         if (!force && cached != null && now - cached.first < 5 * 60 * 1000L) return cached.second
+        if (!force && cached != null) {
+            // Stale-while-revalidate (v3.14.6): a send must
+            // never wait on this network call — seal for the
+            // known devices now, refresh the list behind it
+            // so the next message sees any new device.
+            bgScope.launch { runCatching { peerDevices(peer, force = true) } }
+            return cached.second
+        }
         val fresh = runCatching { api.listUserDevices(peer) }.getOrNull()
             ?: return cached?.second.orEmpty()
         // A device whose identity key changed (browser storage
@@ -318,6 +330,13 @@ class E2eeService(
         val now = System.currentTimeMillis()
         val cached = ownDevicesCache
         if (!force && cached != null && now - cached.first < 60 * 1000L) return cached.second
+        if (!force && cached != null) {
+            // Stale-while-revalidate (v3.14.6), same as
+            // peerDevices: sync copies seal for the known
+            // devices now; the refresh lands for next time.
+            bgScope.launch { runCatching { ownDevices(force = true) } }
+            return cached.second
+        }
         val token = tokenProvider() ?: return cached?.second.orEmpty()
         val fresh = runCatching { api.listDevices(token) }.getOrNull()
             ?: return cached?.second.orEmpty()

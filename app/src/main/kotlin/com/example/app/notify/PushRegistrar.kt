@@ -13,9 +13,8 @@ import kotlinx.coroutines.launch
  * fully closed app can still be woken for messages and calls.
  *
  * FCM only becomes active once `google-services.json` (for
- * package `com.example.app`, Tabut's Firebase project — id
- * `buraq-69`, project ids cannot be renamed) is in the app
- * folder and the app is rebuilt. Until then every call
+ * package `com.example.app`, Firebase project `buraq-69`) is in
+ * the app folder and the app is rebuilt. Until then every call
  * here fails soft — the background connection service covers
  * the app-in-recents case, and nothing crashes.
  */

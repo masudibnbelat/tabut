@@ -1,115 +1,71 @@
-<div align="center">
+# tabut native Kotlin / Jetpack Compose
 
-# Tabut
+Native Android port of tabut, package `com.example.app`, version `2.8.0-kotlin` (code 178), min SDK 26, target/compile SDK 35.
 
-**End-to-end encrypted messaging for Android — chats, calls, stories, and screen sharing, with your keys on your phone.**
+## Included
 
-Kotlin + Jetpack Compose · multi-device E2EE · LiveKit calls · blind-auth share links
+- Native account/session handling and one-time import of the Flutter session and secure-storage E2EE keys.
+- Native E2EE implementation retaining Flutter wire compatibility (`e2ee1.`, `e2ee2.`, `e2ee3.`, `e2eeg1.`), prekey APIs, ratchet/group messaging, and encrypted media keys.
+- Chats, contacts, requests, note-to-self, voice recording, camera capture, media, replies, reactions, editing/deletion, disappearing messages, view-once metadata, and voice waveform transport.
+- Photo / Video / Drawing / Document / Sticker attachment sheet, native drawing canvas with undo/redo/eraser/colors, and four bundled offline sticker packs.
+- User Profile with QR sharing, Message/Mute actions, Add/Remove Buddy confirmation, nickname editing, disappearing-message timer, pinned-message list/jump, and Photos/Videos/Documents/Links tabs.
+- Documents browser with search, All/PDF/Word/Sheets/Slides filters, file size/date, file opening, and Browse files.
+- App lock, user QR display/scanning, group QR invites, and user/group deep links.
+- Sectioned Settings with profile photo upload/removal, display-name and username editing, recovery words, linked-device records, account deletion, and logout.
+- Story/Buddies tabs with text/photo/video posts, Friends/Specific contacts audiences, story settings, viewer counts, story viewers, deletion, expiry, and offline feed caching.
+- Black Hole hidden-chat vault with a separate salted 4-digit PIN, lockout, PIN change, recovery-word reset, and unhide controls.
+- Screen Share and Camera Share host/join flows with MediaProjection/Camera2/microphone capture, AES-256-GCM media frames over tabut's relay, optional two-way viewer camera/mic, and foreground capture notification.
+- Group create/join/list/info screens, member management, rename, leave, encrypted group text and attachments.
+- Supplied transparent `tabut` logo used for in-app branding, launcher icons, splash screen, and notification icon.
 
-![Kotlin](https://img.shields.io/badge/Kotlin-Jetpack_Compose-purple?logo=kotlin)
-![Android](https://img.shields.io/badge/Android-min_SDK_26-green?logo=android)
-![E2EE](https://img.shields.io/badge/E2EE-X3DH_%2B_Double_Ratchet-green)
-![Version](https://img.shields.io/badge/version-3.14.4-blue)
-
-</div>
-
----
-
-## What Tabut does
-
-| Area | Details |
-|---|---|
-| **Chats** | 1-1 and group chat with replies (swipe), double-tap reactions, edit/delete, forwarding, pins with a tap-to-walk pinned bar, disappearing-message timers, and per-chat **screen protect** (no screenshots, saves, or forwards while it's on — enforced on every phone in the chat). |
-| **Composer** | Markdown lists as you type (`1.` numbers, `*` bullets, `[]` checklists), a text repeater, stickers, GIFs, and copied-image paste. |
-| **Media** | Voice notes with a draggable waveform, photos/videos that auto-download and open full-screen with Save, plus built-in managers for photos, videos, documents, and contacts. Every photo flow goes through the in-app editor (crop, markup, rotate). |
-| **Stories & Buddies** | Story feed with view counts and viewers; Buddies with Request / Active / Buddies filters you can swipe between. |
-| **Calls** | 1-1 audio/video over LiveKit with TURN relay — calls keep running in the background and with the screen off, adapt quality to the network, and show a link-health dot (green HD · yellow slow · red very bad). |
-| **Screen & camera share** | Share your screen or camera through a link anyone can open in a browser. The password never reaches the server (blind-auth: only its hash does), shares auto-reconnect on weak networks, and there is no time limit. |
-| **Black Hole** | A hidden vault behind the eye button (triple-tap + PIN): private chats that stay out of the main list. |
-| **Idea** | Your note-to-self space, pinned at the top of Chats. |
-| **Devices** | Link Tabut Web by scanning its QR — the browser becomes a full second device with its own keys, and your messages sync to it as sent-by-you. |
-| **Updates** | The app checks for a new release every minute while open and downloads it automatically; install when you're ready. |
-
-## Encryption — the honest summary
-
-- Messages, group messages, stories, sync copies, calls, and shares
-  are **end-to-end encrypted** (X3DH + Double Ratchet per device).
-  Encryption **fails closed**: if a peer's keys can't be fetched,
-  the message is not sent — never silently downgraded to plaintext.
-  A small lock marks encrypted chats and voice notes.
-- The server is blind: it relays sealed envelopes, stores media
-  encrypted, and for share links only ever sees a password hash.
-- Not E2EE by design: profile/group photos, message metadata
-  (who/when), and the copies stored on your own devices.
-- Server accounts with **30 days of inactivity are auto-deleted**
-  (any real use resets the clock) — the username then becomes free.
-
-## Which APK?
-
-| Download | For |
-|---|---|
-| **New phone** (`arm64-v8a`, ~19.7 MB) | Most phones from the last several years |
-| **Old phone** (`armeabi-v7a`, ~15.1 MB) | Older and low-RAM phones (including new budget/Go phones) |
-| **All phones** (`universal`, ~49.9 MB) | Installs everywhere — pick this if unsure |
-
-The [Tabut Web](https://tabut-web.vercel.app) download page picks
-the right one for your phone automatically and tags it
-**Recommended**.
+After building, the signed debug APK is available at `app/build/outputs/apk/debug/app-debug.apk`.
 
 ## Build
 
-Requirements: **JDK 17**, Android SDK 35 (min SDK 26).
+Use JDK 17 and Android SDK 35. Copy `local.properties.example` to `local.properties` and set your SDK path, then run:
 
 ```bash
-cp local.properties.example local.properties   # set your SDK path
-./gradlew :app:assembleRelease
+bash gradlew :app:assembleDebug
 ```
 
-Release builds produce ABI splits (`arm64-v8a`, `armeabi-v7a`) plus
-a universal APK under `app/build/outputs/apk/release/`, signed with
-the debug key, minified with R8 (keep rules cover Tink, BouncyCastle,
-LiveKit/WebRTC).
+The project uses a 2 GB Gradle heap, a 512 MB Metaspace cap, one worker, and in-process Kotlin compilation. On a memory-constrained Linux sandbox, enable swap before the first clean build; the delivered APK was built with JDK 17, Android SDK 35, and a 2 GB swap file. Close other heavy applications before building.
 
-**Publishing:** `apprelease vX.Y.Z` tags the release; the GitHub
-workflow builds and attaches the APKs. Versioning: patch rolls over
-at 9 (3.14.9 → 3.15.0), and every fix rebuild bumps the version.
-In-app updates read these releases, so the tag is the update.
+## Verification status
 
-## Design system
+The debug APK assembled successfully, its APK v2 signature was verified, and the JVM QR parsing tests passed. Runtime testing on an Android device/emulator was not available in the build sandbox, so device testing is still required for Flutter migration/interoperability, prekeys, app lock, QR camera handling, groups, stories, Black Hole, profile uploads, and screen/camera sharing.
 
-One place controls the look:
+Known remaining gaps: voice/video calls, push/FCM, group-photo editing, and some Flutter-only control-message variants are not fully ported. Automatic update download/install was added in 3.0.8 (see AUTO_UPDATE.md). Group reactions/editing/deleting remain disabled in the UI; direct-chat controls are implemented.
 
-- `ui/theme/Tokens.kt` — **AppColors** (every colour) and
-  **AppDimens** (spacing, radii, sizes). Components read tokens,
-  never hardcoded values; sizes scale from a 400dp baseline.
-- Outlined icons everywhere (filled only for the selected
-  bottom-nav tab), top toasts instead of snackbars, bottom sheets
-  that read clearly as modals, and plain words for anything a
-  person must understand.
+## Native LiveKit calls (2.8.0-kotlin, code 179)
 
-## Project layout
+1-to-1 Audio/Video buttons in Chat and Profile use LiveKit Android SDK 2.5.0.
+Existing Tabut WebSocket `signal` frames carry only `livekit-invite`,
+`livekit-accept`, `livekit-decline`, `livekit-ended`, and `livekit-busy` setup
+events. Each side requests its own token from the authenticated Tabut API.
+Screen Share and Camera Share still use the existing Tabut relay only.
 
-```
-app/src/main/kotlin/com/example/app/
-├── MainActivity.kt        # entry point
-├── TabutRoot.kt           # navigation shell (Chats · Buddies · Story · Settings)
-├── ui/
-│   ├── theme/             # Tokens.kt (AppColors/AppDimens), Theme.kt
-│   ├── components/        # shared cards, rows, sheets, bubbles
-│   └── screens/           # chat, profile, settings, share, Black Hole…
-├── data/                  # E2EE service, API client, local stores
-├── call/                  # LiveKit calls + background call service
-├── share/                 # screen/camera share host + relay client
-├── notify/                # FCM push + notifications
-└── update/                # GitHub-release auto-update
-```
+Server contract used by this build:
 
-## Versions
+- `POST /calls/token`, Authorization: Bearer <Tabut token>
+- JSON request: `room`, `room_name`, `participant`, `identity`, `display_name`,
+  `username`, `is_video`, `video`, `kind` (audio/video)
+- JSON response: `token` (or `access_token`) and `url` (or `livekit_url`/`ws_url`).
+- If the server returns only a token, set `BuildConfig.LIVEKIT_URL` in
+  `app/build.gradle.kts` to the LiveKit websocket URL.
+- To use another route, change `LIVEKIT_TOKEN_PATH`; 404 responses additionally
+  try `/livekit/token`, `/calls/livekit/token`, and `/rtc/token`.
 
-| Piece | Version |
-|---|---|
-| Tabut app | **v3.14.4** (versionCode 352) · GitHub release **v3.8.3** |
-| Tabut server | 1.5.7 |
-| Tabut Web | v1.4.30 |
+The supplied Flutter 2.8.0 call service uses flutter_webrtc rather than
+LiveKit, so LiveKit calls require both clients on this protocol. The build
+successfully compiles, but actual calls still require a two-device test against
+the configured LiveKit server. Background/FCM call ringing is not implemented.
 
-Package: `com.example.app` · min SDK 26 · target/compile SDK 35.
+## Automatic updates (3.0.8)
+
+Tabut checks this repository's GitHub Releases when the app opens,
+downloads a newer version in the background (Settings → App update
+shows the percentage), verifies it, and offers the install in a
+sheet when it is ready. Publishing is one tag push: the Release
+workflow builds the APKs and attaches them to the release. Full
+setup, publishing and troubleshooting notes live in
+[AUTO_UPDATE.md](AUTO_UPDATE.md).

@@ -227,7 +227,17 @@ private fun MediaFolderRow(name: String, count: Int, countLabel: String, cover: 
 }
 
 @Composable
-fun PhotoManagerScreen(onBack: () -> Unit, onPick: (Uri) -> Unit) {
+fun PhotoManagerScreen(
+    onBack: () -> Unit,
+    onPick: (Uri) -> Unit,
+    // Chat send flow (v3.14.6): when set, tapping a photo
+    // SELECTS it instead of jumping straight to the editor,
+    // and a Preview | Send bar appears — several photos can
+    // be selected and sent together. Preview opens the
+    // editor for the one selected photo. Other flows
+    // (story/profile/group photo) keep tap = preview.
+    onSendSelected: ((List<Uri>) -> Unit)? = null,
+) {
     val context = LocalContext.current
     val (granted, request) = rememberMediaPermission(video = false)
     // Pre-scanned cache: photos appear instantly on entry; a
@@ -243,7 +253,9 @@ fun PhotoManagerScreen(onBack: () -> Unit, onPick: (Uri) -> Unit) {
     var tab by remember { mutableStateOf(0) }
     var folderOpen by remember { mutableStateOf(false) }
     var selectedFolder by remember { mutableStateOf<String?>(null) }
+    var selectedPhotos by remember { mutableStateOf<List<Uri>>(emptyList()) }
     BackHandler(enabled = folderOpen) { folderOpen = false }
+    BackHandler(enabled = selectedPhotos.isNotEmpty()) { selectedPhotos = emptyList() }
     val folders = remember(photos) {
         photos.groupBy { it.bucket.ifBlank { "Other" } }
             .map { (name, items) -> MediaFolder(name, items.size, items.first().uri) }
@@ -301,10 +313,28 @@ fun PhotoManagerScreen(onBack: () -> Unit, onPick: (Uri) -> Unit) {
                     modifier = Modifier.fillMaxSize(),
                 ) {
                     items(visiblePhotos, key = { it.uri.toString() }) { photo ->
+                        val selectionIndex = selectedPhotos.indexOf(photo.uri)
                         Box(
                             Modifier.aspectRatio(1f).clip(RoundedCornerShape(AppDimens.RadiusMd.scaled()))
                                 .background(MaterialTheme.colorScheme.surfaceVariant)
-                                .clickableScale(0.96f) { onPick(photo.uri) },
+                                .then(
+                                    if (selectionIndex >= 0) {
+                                        Modifier.border(3.dp, AppColors.Primary, RoundedCornerShape(AppDimens.RadiusMd.scaled()))
+                                    } else {
+                                        Modifier
+                                    },
+                                )
+                                .clickableScale(0.96f) {
+                                    if (onSendSelected == null) {
+                                        onPick(photo.uri)
+                                    } else {
+                                        selectedPhotos = if (selectionIndex >= 0) {
+                                            selectedPhotos - photo.uri
+                                        } else {
+                                            selectedPhotos + photo.uri
+                                        }
+                                    }
+                                },
                         ) {
                             AsyncImage(
                                 model = photo.uri,
@@ -312,6 +342,20 @@ fun PhotoManagerScreen(onBack: () -> Unit, onPick: (Uri) -> Unit) {
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize(),
                             )
+                            if (selectionIndex >= 0) {
+                                Box(
+                                    Modifier.align(Alignment.TopEnd).padding(5.dp).size(24.dp)
+                                        .clip(CircleShape).background(AppColors.Primary),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        "${selectionIndex + 1}",
+                                        color = Color.White,
+                                        fontSize = AppDimens.TextCaption.scaled(),
+                                        fontWeight = FontWeight.W700,
+                                    )
+                                }
+                            }
                             if (photo.name.lowercase().endsWith(".gif")) {
                                 Box(
                                     Modifier.align(Alignment.BottomStart).padding(5.dp)
@@ -321,6 +365,53 @@ fun PhotoManagerScreen(onBack: () -> Unit, onPick: (Uri) -> Unit) {
                                     Text("GIF", color = Color.White, fontSize = AppDimens.TextCaption.scaled(), fontWeight = FontWeight.W700)
                                 }
                             }
+                        }
+                    }
+                }
+            }
+            if (onSendSelected != null && selectedPhotos.isNotEmpty()) {
+                Row(
+                    Modifier.fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                        .navigationBarsPadding()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val previewEnabled = selectedPhotos.size == 1
+                    Box(
+                        Modifier.weight(1f).height(50.dp)
+                            .clip(RoundedCornerShape(AppDimens.RadiusPill))
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                            .clickableScale(0.97f) { if (previewEnabled) onPick(selectedPhotos.first()) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            "Preview",
+                            fontSize = AppDimens.TextBody.scaled(),
+                            fontWeight = FontWeight.W700,
+                            color = if (previewEnabled) {
+                                MaterialTheme.colorScheme.onSurface
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                            },
+                        )
+                    }
+                    Box(
+                        Modifier.weight(1f).height(50.dp)
+                            .clip(RoundedCornerShape(AppDimens.RadiusPill))
+                            .background(AppColors.Primary)
+                            .clickableScale(0.97f) { onSendSelected(selectedPhotos) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                            Icon(Icons.AutoMirrored.Outlined.Send, null, tint = Color.White, modifier = Modifier.size(19.dp))
+                            Text(
+                                if (selectedPhotos.size > 1) "Send (${selectedPhotos.size})" else "Send",
+                                color = Color.White,
+                                fontSize = AppDimens.TextBody.scaled(),
+                                fontWeight = FontWeight.W700,
+                            )
                         }
                     }
                 }
@@ -348,7 +439,10 @@ fun PhotoEditorScreen(uri: Uri, onBack: () -> Unit, onSend: (ByteArray, String) 
     var bitmap by remember(uri) { mutableStateOf<Bitmap?>(null) }
     var loadFailed by remember(uri) { mutableStateOf(false) }
     var rotation by remember { mutableIntStateOf(0) }
-    var mode by remember { mutableStateOf(EditorMode.CROP) }
+    // Draw is the default tool (v3.14.6) — most previews are
+    // for marking up, not cropping. Square profile/group
+    // photos still open on Crop.
+    var mode by remember { mutableStateOf(if (squareCrop) EditorMode.CROP else EditorMode.DRAW) }
     // Crop rectangle in fractions of the displayed (rotated) image.
     var cropL by remember { mutableFloatStateOf(0.08f) }
     var cropT by remember { mutableFloatStateOf(0.08f) }
