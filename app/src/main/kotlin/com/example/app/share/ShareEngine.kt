@@ -379,11 +379,14 @@ class ShareEngine(private val context: Context, private val token: String, priva
                         val frame = pendingRemoteVideo ?: break
                         pendingRemoteVideo = null
                         runCatching {
+                            // Plaintext is the raw JPEG — the kind
+                            // byte lives in the frame header
+                            // (data[1]), not inside the ciphertext.
+                            // Checking clear[0] == 1 here meant no
+                            // frame ever displayed (v3.15.7).
                             val clear = decrypt(frame.copyOfRange(1, frame.size)) ?: return@runCatching
-                            if (clear[0].toInt() == 1) {
-                                val bmp = BitmapFactory.decodeByteArray(clear, 1, clear.size - 1) ?: return@runCatching
-                                if (host) { _viewerFrame.value = bmp; _viewerVideoOn.value = true } else _remoteFrame.value = bmp
-                            }
+                            val bmp = BitmapFactory.decodeByteArray(clear, 0, clear.size) ?: return@runCatching
+                            if (host) { _viewerFrame.value = bmp; _viewerVideoOn.value = true } else _remoteFrame.value = bmp
                         }
                     }
                     remoteDecodeScheduled = false
@@ -393,8 +396,12 @@ class ShareEngine(private val context: Context, private val token: String, priva
         }
         sendExecutor.execute {
             runCatching {
-                val clear = decrypt(data.copyOfRange(1, data.size)) ?: return@execute
-                if (clear[0].toInt() == 2) RelayAudioPlayer.play(clear.copyOfRange(1, clear.size))
+                // Raw PCM16LE, same as video: no kind byte
+                // inside the plaintext (v3.15.7).
+                if (data.size > 1 && data[1].toInt() == 2) {
+                    val clear = decrypt(data.copyOfRange(1, data.size)) ?: return@execute
+                    RelayAudioPlayer.play(clear)
+                }
             }
         }
     }

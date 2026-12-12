@@ -77,12 +77,12 @@ private enum class BuddiesFilter(val label: String) {
 
 /**
  * The Buddies tab. The filter pills run left to right as
- * Request, Active, Buddies: incoming friend requests
- * (Request), requests I sent that are still waiting for
- * an answer (Active — accepted buddies do NOT belong
- * here, they live under Buddies; v3.14.9 reverts the
- * v3.14.5 change that also listed them here), and all my
- * accepted buddies (Buddies). The tab
+ * Request, Active, Buddies: friend requests (Request —
+ * incoming ones to accept/decline, plus mine still
+ * waiting), buddies who are online right now (Active —
+ * v3.15.6: "active" means active, a buddy who is not
+ * online does not belong here), and all my accepted
+ * buddies (Buddies). The tab
  * opens on the Request list. Swipe left or right on the
  * list to move between the three, the same as the Chats
  * filters.
@@ -114,17 +114,33 @@ fun BuddiesScreen(
     // whichever list (Request / Active / Buddies) is showing.
     var search by remember { mutableStateOf("") }
     val contacts by repository.contacts().collectAsState(initial = emptyList())
+    val presence by repository.presence.collectAsState()
+    // Keep presence fresh while this tab is open so Active
+    // fills and empties as buddies come and go (v3.15.6).
+    val buddyUsernames = contacts
+        .filter { it.kind == "chat" && it.username.isNotBlank() }
+        .map { it.username }
+    LaunchedEffect(buddyUsernames) {
+        while (true) {
+            repository.refreshPresenceFor(buddyUsernames)
+            kotlinx.coroutines.delay(20_000)
+        }
+    }
 
     val incomingCount = remember(contacts) {
         contacts.count { it.kind == "request" && !it.hidden }
     }
-    val base = remember(contacts, filter, session.username) {
+    val base = remember(contacts, filter, session.username, presence) {
         when (filter) {
-            BuddiesFilter.REQUEST -> contacts.filter { it.kind == "request" && !it.hidden }
-            BuddiesFilter.ACTIVE -> contacts.filter {
-                it.kind == "outgoing" && !it.hidden &&
+            BuddiesFilter.REQUEST -> contacts.filter {
+                (it.kind == "request" || it.kind == "outgoing") && !it.hidden &&
                     it.username.isNotBlank() && !it.username.equals(session.username, true)
             }
+            BuddiesFilter.ACTIVE -> contacts.filter {
+                it.kind == "chat" && !it.hidden &&
+                    it.username.isNotBlank() && !it.username.equals(session.username, true) &&
+                    presence[it.username] == true
+            }.sortedBy { it.name.lowercase() }
             BuddiesFilter.BUDDIES -> contacts.filter {
                 it.kind == "chat" && !it.hidden && it.username.isNotBlank() &&
                     !it.username.equals(session.username, true)
@@ -195,7 +211,7 @@ fun BuddiesScreen(
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
             placeholder = when (filter) {
                 BuddiesFilter.REQUEST -> "Search requests"
-                BuddiesFilter.ACTIVE -> "Search waiting requests"
+                BuddiesFilter.ACTIVE -> "Search active buddies"
                 BuddiesFilter.BUDDIES -> "Search buddies"
             },
         )
@@ -245,8 +261,8 @@ fun BuddiesScreen(
                     )
                     BuddiesFilter.ACTIVE -> EmptyIllustration(
                         icon = Icons.Outlined.Schedule,
-                        title = "Nothing waiting",
-                        subtitle = "Requests you sent that are still waiting appear here.",
+                        title = "No one active",
+                        subtitle = "Buddies who are online right now appear here.",
                     )
                     BuddiesFilter.BUDDIES -> EmptyIllustration(
                         icon = Icons.Outlined.People,
@@ -270,14 +286,18 @@ fun BuddiesScreen(
                 items(shown, key = { it.chatId }) { contact ->
                     Box(Modifier.animateItem()) {
                         when (filter) {
-                            BuddiesFilter.REQUEST -> RequestRow(
-                                contact = contact,
-                                onOpen = { onOpenProfile(contact) },
-                                onAccept = { scope.launch { repository.acceptRequest(contact.username) } },
-                                onDecline = { scope.launch { repository.declineRequest(contact.username) } },
-                            )
-                            BuddiesFilter.ACTIVE -> ActiveRow(contact) { onOpenProfile(contact) }
-                            BuddiesFilter.BUDDIES -> BuddyRow(contact) { onOpenChat(contact) }
+                            BuddiesFilter.REQUEST -> if (contact.kind == "outgoing") {
+                                WaitingRow(contact) { onOpenProfile(contact) }
+                            } else {
+                                RequestRow(
+                                    contact = contact,
+                                    onOpen = { onOpenProfile(contact) },
+                                    onAccept = { scope.launch { repository.acceptRequest(contact.username) } },
+                                    onDecline = { scope.launch { repository.declineRequest(contact.username) } },
+                                )
+                            }
+                            BuddiesFilter.ACTIVE -> ActiveRow(contact) { onOpenChat(contact) }
+                            BuddiesFilter.BUDDIES -> BuddyRow(contact, presence[contact.username]) { onOpenChat(contact) }
                         }
                     }
                 }
@@ -349,6 +369,20 @@ private fun ActiveRow(contact: Contact, onOpen: () -> Unit) {
         Modifier.fillMaxWidth().clickable(onClick = onOpen).padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        AvatarImage(contact.username, contact.name, size = AppDimens.AvatarLg, online = true)
+        Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
+            Text(contact.name, fontSize = AppDimens.TextRowTitle, fontWeight = FontWeight.W600, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text("Active now", color = TabutColors.Success, fontSize = 15.sp, fontWeight = FontWeight.W600, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+@Composable
+private fun WaitingRow(contact: Contact, onOpen: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onOpen).padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         AvatarImage(contact.username, contact.name, size = AppDimens.AvatarLg)
         Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
             Text(contact.name, fontSize = AppDimens.TextRowTitle, fontWeight = FontWeight.W600, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -368,12 +402,12 @@ private fun ActiveRow(contact: Contact, onOpen: () -> Unit) {
 }
 
 @Composable
-private fun BuddyRow(contact: Contact, onOpen: () -> Unit) {
+private fun BuddyRow(contact: Contact, online: Boolean?, onOpen: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().clickable(onClick = onOpen).padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        AvatarImage(contact.username, contact.name, size = AppDimens.AvatarLg)
+        AvatarImage(contact.username, contact.name, size = AppDimens.AvatarLg, online = online ?: false)
         Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
             Text(contact.name, fontSize = AppDimens.TextRowTitle, fontWeight = FontWeight.W600, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text("@${contact.username}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
