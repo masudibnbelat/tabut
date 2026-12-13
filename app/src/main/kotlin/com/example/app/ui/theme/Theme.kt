@@ -57,6 +57,10 @@ object TabutColors {
     // would be hard to read on a dark background.
     val DeleteRedDark = Color(0xFF8B1E1E)
     val DeleteRedLight = Color(0xFFE53935)
+    // Plain normal red, same in light and dark — the share
+    // Leave/Stop circle (user asked for normal red, not the
+    // theme-following destructive red above).
+    val NormalRed = Color(0xFFE5484D)
     val DeleteTileLight = AppColors.DangerContainerLight
     val StoryTeal = Color(0xFF00897B)
     val CallRed = AppColors.Danger

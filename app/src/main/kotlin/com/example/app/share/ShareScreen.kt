@@ -116,7 +116,6 @@ import com.example.app.ui.components.SheetTitle
 import com.example.app.ui.components.TabutBottomSheet
 import com.example.app.ui.components.clickableScale
 import com.example.app.ui.theme.TabutColors
-import com.example.app.ui.theme.destructiveRed
 import androidx.compose.material.icons.outlined.Lock
 import com.example.app.ui.components.pressScale
 import com.example.app.ui.components.PillButton
@@ -591,10 +590,12 @@ fun ShareScreen(
                             // with all six present the circles
                             // shrink a little so every label
                             // stays whole at 360 dp (content
-                            // 328 dp / 6.3 units ≈ 52 dp a
+                            // 328 dp / 6 units ≈ 54 dp a
                             // slot, 42 dp circles, 10 sp
-                            // labels; Leave gets a wider slot
-                            // for its pill + word).
+                            // labels). Leave/Stop is a plain
+                            // normal-red circle with just the
+                            // stop square — no word (the text
+                            // kept breaking in its slot).
                             val controlCount = 3 +
                                 (if (sessionKind == "camera" || !isHost) 1 else 0) +
                                 (if (sessionKind == "camera" && videoOn) 1 else 0) + 1
@@ -637,32 +638,24 @@ fun ShareScreen(
                                 }
                                 Column(
                                     horizontalAlignment = Alignment.CenterHorizontally,
-                                    modifier = Modifier.weight(1.3f),
+                                    modifier = Modifier.weight(1f),
                                 ) {
                                     Surface(
-                                        shape = RoundedCornerShape(AppDimens.RadiusPill),
-                                        color = destructiveRed(),
-                                        modifier = Modifier.height(if (compactControls) 42.dp else 50.dp).clickable { engine.stop() },
+                                        shape = CircleShape,
+                                        color = TabutColors.NormalRed,
+                                        modifier = Modifier.clickableScale(0.9f) { engine.stop() },
                                     ) {
-                                        Row(
-                                            Modifier.padding(horizontal = 12.dp).fillMaxSize(),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.Center,
-                                        ) {
-                                            Icon(Icons.Rounded.Stop, null, Modifier.size(18.dp), tint = Color.White)
-                                            Text(
-                                                if (isHost) " Stop" else " Leave",
-                                                color = Color.White,
-                                                fontSize = 15.sp,
-                                                fontWeight = FontWeight.W700,
-                                                maxLines = 1,
-                                                softWrap = false,
-                                            )
-                                        }
+                                        Icon(
+                                            Icons.Rounded.Stop,
+                                            if (isHost) "Stop" else "Leave",
+                                            Modifier.padding(if (compactControls) 10.dp else 13.dp)
+                                                .size(if (compactControls) 22.dp else 24.dp),
+                                            tint = Color.White,
+                                        )
                                     }
-                                    // Blank label line so the pill
-                                    // aligns with the circles and
-                                    // their labels underneath.
+                                    // Blank label line so the circle
+                                    // aligns with the other circles
+                                    // and their labels underneath.
                                     Text(" ", fontSize = if (compactControls) 10.sp else 11.sp, modifier = Modifier.padding(top = 5.dp))
                                 }
                                 if (sessionKind == "camera" && videoOn) {
