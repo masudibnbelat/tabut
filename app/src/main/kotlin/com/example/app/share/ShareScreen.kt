@@ -37,11 +37,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.rounded.Bluetooth
@@ -56,6 +57,7 @@ import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.Monitor
+import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.PhoneInTalk
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Share
@@ -63,7 +65,6 @@ import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.VideocamOff
 import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.VolumeUp
-import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -104,10 +105,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.app.data.model.Contact
 import com.example.app.data.model.Session
 import com.example.app.data.remote.ApiClient
 import com.example.app.data.repository.ChatRepository
 import com.example.app.call.AudioRoute
+import com.example.app.ui.components.AvatarImage
 import com.example.app.ui.components.KeepScreenOn
 import com.example.app.ui.components.SheetTitle
 import com.example.app.ui.components.TabutBottomSheet
@@ -149,10 +152,18 @@ fun ShareScreen(
     val speakerOn by engine.speakerOn.collectAsState()
     val audioRoute by engine.audioRoute.collectAsState()
     var audioSheetOpen by remember { mutableStateOf(false) }
+    var shareSheetOpen by remember { mutableStateOf(false) }
+    var sendingToBuddy by remember { mutableStateOf<String?>(null) }
+    // Accepted buddies for the share sheet's first row —
+    // same filter as the Buddies tab's Buddies list.
+    val allContacts by repository.contacts().collectAsState(initial = emptyList())
+    val buddies = remember(allContacts, session.username) {
+        allContacts.filter {
+            it.kind == "chat" && !it.hidden && it.username.isNotBlank() &&
+                !it.username.equals(session.username, true)
+        }.sortedBy { it.name.lowercase() }
+    }
     val remoteVideoOn by engine.remoteVideoOn.collectAsState()
-    val viewerName by engine.viewerName.collectAsState()
-    val viewerCount by engine.viewerCount.collectAsState()
-    val webViewerCount by engine.webViewerCount.collectAsState()
     val error by engine.error.collectAsState()
     val networkQuality by engine.networkQuality.collectAsState()
     val reconnecting by engine.reconnecting.collectAsState()
@@ -259,8 +270,66 @@ fun ShareScreen(
 
     Scaffold(topBar = {
         TopAppBar(
-            title = { Text(title, fontSize = AppDimens.TextTitle.scaled(), fontWeight = FontWeight.W700) },
+            title = {
+                Text(
+                    title,
+                    fontSize = AppDimens.TextTitle.scaled(),
+                    fontWeight = FontWeight.W700,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            },
             navigationIcon = { IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
+            // Status pill in the header row, top right
+            // beside the title: just dot + Watching
+            // (host: Sharing) + lock — no viewer
+            // name/count, no eye pill. The dot is the
+            // network health dot. Off the preview, so
+            // the picture keeps that height.
+            actions = {
+                if (live || state == ShareEngine.State.ENDED) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier.padding(end = 12.dp),
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (state == ShareEngine.State.ENDED) {
+                                Icon(Icons.Rounded.Check, null, Modifier.size(14.dp), tint = AppColors.Success)
+                                Text(
+                                    " Ended",
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.W700,
+                                    maxLines = 1,
+                                )
+                            } else {
+                                com.example.app.ui.components.NetworkQualityDot(networkQuality, reconnecting)
+                                Text(
+                                    when {
+                                        reconnecting -> " Reconnecting…"
+                                        isHost -> " Sharing"
+                                        else -> " Watching"
+                                    },
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.W700,
+                                    maxLines = 1,
+                                )
+                                Icon(
+                                    Icons.Outlined.Lock,
+                                    "End-to-end encrypted",
+                                    Modifier.padding(start = 5.dp).size(12.dp),
+                                    tint = AppColors.Success,
+                                )
+                            }
+                        }
+                    }
+                }
+            },
             colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
         )
     }) { padding ->
@@ -466,27 +535,6 @@ fun ShareScreen(
                                             )
                                         }
                                     }
-                                    // Network dot: green HD-clear,
-                                    // yellow slow, red very bad /
-                                    // reconnecting. Just the dot
-                                    // normally; the word appears
-                                    // only while reconnecting.
-                                    Surface(shape = RoundedCornerShape(14.dp), color = Color.Black.copy(alpha = 0.5f)) {
-                                        Row(
-                                            Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            com.example.app.ui.components.NetworkQualityDot(networkQuality, reconnecting)
-                                            if (reconnecting) {
-                                                Text(
-                                                    " Reconnecting…",
-                                                    color = Color.White,
-                                                    fontSize = 12.sp,
-                                                    fontWeight = FontWeight.W700,
-                                                )
-                                            }
-                                        }
-                                    }
                                 }
                                 if (reconnecting) {
                                     Surface(
@@ -508,34 +556,22 @@ fun ShareScreen(
                                         }
                                     }
                                 }
-                                Row(
-                                    Modifier.align(Alignment.TopEnd).padding(12.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
+                                // Fullscreen alone at the
+                                // preview's top right — the
+                                // status pill moved up into
+                                // the header row.
+                                Surface(
+                                    shape = CircleShape,
+                                    color = Color.Black.copy(alpha = 0.5f),
+                                    modifier = Modifier.align(Alignment.TopEnd).padding(12.dp)
+                                        .clickable { expanded = !expanded },
                                 ) {
-                                    if (isHost) {
-                                        Surface(shape = RoundedCornerShape(14.dp), color = Color.Black.copy(alpha = 0.5f)) {
-                                            Row(
-                                                Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                            ) {
-                                                Icon(Icons.Rounded.Visibility, null, Modifier.size(15.dp), tint = Color.White)
-                                                Text(" $viewerCount", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.W700)
-                                            }
-                                        }
-                                    }
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = Color.Black.copy(alpha = 0.5f),
-                                        modifier = Modifier.clickable { expanded = !expanded },
-                                    ) {
-                                        Icon(
-                                            if (expanded) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
-                                            if (expanded) "Shrink preview" else "Expand preview",
-                                            Modifier.padding(7.dp).size(19.dp),
-                                            tint = Color.White,
-                                        )
-                                    }
+                                    Icon(
+                                        if (expanded) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
+                                        if (expanded) "Shrink preview" else "Expand preview",
+                                        Modifier.padding(7.dp).size(19.dp),
+                                        tint = Color.White,
+                                    )
                                 }
                             }
                         }
@@ -545,14 +581,24 @@ fun ShareScreen(
                         // screen (including its own Copy/Share buttons)
                         // and read as part of the preview.
                         if (live) {
-                            Spacer(Modifier.height(16.dp))
+                            Spacer(Modifier.height(14.dp))
                             // Leave/Stop sits in the MIDDLE of
                             // the row, like End in a call:
                             // Mic | Camera | Leave | Switch |
-                            // Speaker. Equal weight slots keep
-                            // it centred and every label whole
-                            // at 360 dp (Leave gets a wider
-                            // slot for its pill + word).
+                            // Speaker | Route (audio output
+                            // icon, tap = route sheet). Equal
+                            // weight slots keep it centred;
+                            // with all six present the circles
+                            // shrink a little so every label
+                            // stays whole at 360 dp (content
+                            // 328 dp / 6.3 units ≈ 52 dp a
+                            // slot, 42 dp circles, 10 sp
+                            // labels; Leave gets a wider slot
+                            // for its pill + word).
+                            val controlCount = 3 +
+                                (if (sessionKind == "camera" || !isHost) 1 else 0) +
+                                (if (sessionKind == "camera" && videoOn) 1 else 0) + 1
+                            val compactControls = controlCount >= 6
                             Row(
                                 Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.Top,
@@ -563,6 +609,7 @@ fun ShareScreen(
                                     shortLabel = "Mic",
                                     active = micOn,
                                     modifier = Modifier.weight(1f),
+                                    compact = compactControls,
                                 ) {
                                     if (!micOn && context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
                                         pendingMicOn = true
@@ -578,6 +625,7 @@ fun ShareScreen(
                                         shortLabel = "Camera",
                                         active = videoOn,
                                         modifier = Modifier.weight(1f),
+                                        compact = compactControls,
                                     ) {
                                         if (!videoOn && context.checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
                                             pendingCameraOn = true
@@ -594,7 +642,7 @@ fun ShareScreen(
                                     Surface(
                                         shape = RoundedCornerShape(AppDimens.RadiusPill),
                                         color = destructiveRed(),
-                                        modifier = Modifier.height(50.dp).clickable { engine.stop() },
+                                        modifier = Modifier.height(if (compactControls) 42.dp else 50.dp).clickable { engine.stop() },
                                     ) {
                                         Row(
                                             Modifier.padding(horizontal = 12.dp).fillMaxSize(),
@@ -615,7 +663,7 @@ fun ShareScreen(
                                     // Blank label line so the pill
                                     // aligns with the circles and
                                     // their labels underneath.
-                                    Text(" ", fontSize = 11.sp, modifier = Modifier.padding(top = 5.dp))
+                                    Text(" ", fontSize = if (compactControls) 10.sp else 11.sp, modifier = Modifier.padding(top = 5.dp))
                                 }
                                 if (sessionKind == "camera" && videoOn) {
                                     ControlCircle(
@@ -624,6 +672,7 @@ fun ShareScreen(
                                         shortLabel = "Switch",
                                         active = true,
                                         modifier = Modifier.weight(1f),
+                                        compact = compactControls,
                                     ) { engine.switchCamera() }
                                 }
                                 ControlCircle(
@@ -632,111 +681,26 @@ fun ShareScreen(
                                     shortLabel = "Speaker",
                                     active = speakerOn,
                                     modifier = Modifier.weight(1f),
+                                    compact = compactControls,
                                 ) { engine.setSpeaker(!speakerOn) }
+                                // Audio output as a row button
+                                // (was a pill below): icon =
+                                // current route, blue while
+                                // Bluetooth is the route, tap
+                                // opens the route sheet where
+                                // the device name shows.
+                                ControlCircle(
+                                    icon = shareRouteIcon(audioRoute.route),
+                                    label = "Audio output",
+                                    shortLabel = shareRouteShortLabel(audioRoute.route),
+                                    active = audioRoute.route == AudioRoute.BLUETOOTH,
+                                    modifier = Modifier.weight(1f),
+                                    compact = compactControls,
+                                ) { audioSheetOpen = true }
                             }
                         }
-                        // The status pill only appears while a
-                        // share is live (network dot + who is
-                        // watching) or after it ends. In the
-                        // ready state the tick and lock live
-                        // inside the Start button instead, and
-                        // while starting the button itself says
-                        // so — no separate pill floating here.
-                        // Expanded preview hides status + link
-                        // so the picture gets that height too;
-                        // controls always stay.
-                        if ((live || state == ShareEngine.State.ENDED) && !(expanded && live)) {
-                            Spacer(Modifier.height(12.dp))
-                            Row(
-                                Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Surface(
-                                    shape = RoundedCornerShape(AppDimens.RadiusPill),
-                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                    modifier = Modifier.weight(1f, fill = false),
-                                ) {
-                                    Row(
-                                        Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        if (live) {
-                                            com.example.app.ui.components.NetworkQualityDot(networkQuality, reconnecting)
-                                        } else {
-                                            Icon(
-                                                Icons.Rounded.Check,
-                                                null,
-                                                Modifier.size(15.dp),
-                                                tint = AppColors.Success,
-                                            )
-                                        }
-                                        Text(
-                                            when {
-                                                live && reconnecting && isHost -> "Reconnecting…"
-                                                live && reconnecting -> "Host reconnecting…"
-                                                live && isHost -> hostViewerLine(viewerName, webViewerCount, viewerCount)
-                                                live -> "Watching ${share?.kind ?: kind} share"
-                                                else -> "Share ended"
-                                            },
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.W600,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.padding(horizontal = 6.dp),
-                                        )
-                                        Icon(Icons.Outlined.Lock, "End-to-end encrypted", Modifier.size(13.dp), tint = AppColors.Success)
-                                    }
-                                }
-                                if (live) {
-                                    Spacer(Modifier.width(8.dp))
-                                    // Audio output, call-style:
-                                    // the pill always shows where
-                                    // sound plays (Bluetooth name
-                                    // included), tap opens the
-                                    // earpiece / speaker /
-                                    // Bluetooth / wired sheet.
-                                    // Beside the status pill, so
-                                    // the controls row keeps its
-                                    // five buttons and the speaker
-                                    // mute toggle stays separate.
-                                    Surface(
-                                        shape = RoundedCornerShape(AppDimens.RadiusPill),
-                                        color = if (audioRoute.route == AudioRoute.BLUETOOTH) {
-                                            TabutColors.Blue.copy(alpha = 0.16f)
-                                        } else {
-                                            MaterialTheme.colorScheme.surfaceContainerLow
-                                        },
-                                        modifier = Modifier.clickable { audioSheetOpen = true },
-                                    ) {
-                                        Row(
-                                            Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            Icon(
-                                                shareRouteIcon(audioRoute.route),
-                                                "Audio output",
-                                                Modifier.size(16.dp),
-                                                tint = if (audioRoute.route == AudioRoute.BLUETOOTH) {
-                                                    TabutColors.Blue
-                                                } else {
-                                                    MaterialTheme.colorScheme.onSurface
-                                                },
-                                            )
-                                            Text(
-                                                shareRouteLabel(audioRoute),
-                                                fontSize = 13.sp,
-                                                fontWeight = FontWeight.W600,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.padding(start = 6.dp).widthIn(max = 130.dp),
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        if (!(expanded && live)) Spacer(Modifier.height(14.dp))
-                        if (!(expanded && live)) AnimatedContent(
+                        if (!(expanded && live) && (isHost || !live)) Spacer(Modifier.height(14.dp))
+                        if (!(expanded && live) && (isHost || !live)) AnimatedContent(
                             targetState = when {
                                 live -> "live"
                                 starting || state == ShareEngine.State.STARTING -> "starting"
@@ -801,12 +765,7 @@ fun ShareScreen(
                                                                 elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp, pressedElevation = 0.dp),
                                                             ) { Icon(Icons.Rounded.ContentCopy, null, Modifier.size(16.dp)); Text(" Copy link", fontWeight = FontWeight.W700) }
                                                             Button(
-                                                                onClick = {
-                                                                    context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
-                                                                        type = "text/plain"
-                                                                        putExtra(Intent.EXTRA_TEXT, "Watch my ${sessionInfo.kind} share on Tabut: ${sessionInfo.link}")
-                                                                    }, "Share link"))
-                                                                },
+                                                                onClick = { shareSheetOpen = true },
                                                                 modifier = Modifier.weight(1f).height(48.dp),
                                                                 shape = RoundedCornerShape(16.dp),
                                                                 colors = ButtonDefaults.buttonColors(containerColor = TabutColors.Blue, contentColor = Color.White),
@@ -830,7 +789,44 @@ fun ShareScreen(
                 }
             }
             error?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 13.sp, modifier = Modifier.padding(top = 12.dp)) }
-            Spacer(Modifier.height(20.dp))
+            if (!inSession) Spacer(Modifier.height(20.dp))
+        }
+    }
+    if (shareSheetOpen && live && isHost) {
+        share?.let { sessionInfo ->
+            ShareLinkSheet(
+                link = sessionInfo.link,
+                kind = sessionInfo.kind,
+                buddies = buddies,
+                sendingTo = sendingToBuddy,
+                onDismiss = { shareSheetOpen = false },
+                onSendToBuddy = { buddy ->
+                    if (sendingToBuddy == null) {
+                        sendingToBuddy = buddy.username
+                        scope.launch {
+                            // Normal E2EE chat message carrying
+                            // the link, same path the chat
+                            // composer uses; the buddy's chat
+                            // shows the Join share button.
+                            val sent = runCatching {
+                                repository.sendText(
+                                    buddy.username,
+                                    "Watch my ${sessionInfo.kind} share on Tabut: ${sessionInfo.link}",
+                                    buddy.chatId,
+                                )
+                            }.isSuccess
+                            sendingToBuddy = null
+                            if (sent) {
+                                shareSheetOpen = false
+                                message = "Link sent to @${buddy.username}"
+                            } else {
+                                message = "Could not send the link to @${buddy.username}. Try again."
+                            }
+                        }
+                    }
+                },
+                onError = { message = it },
+            )
         }
     }
     if (audioSheetOpen && live) {
@@ -874,10 +870,12 @@ private fun shareRouteIcon(route: AudioRoute): ImageVector = when (route) {
     AudioRoute.EARPIECE -> Icons.Rounded.PhoneInTalk
 }
 
-private fun shareRouteLabel(state: ShareAudioRouter.RouteState): String = when (state.route) {
+/** Short label under the route button; the device name
+ * itself shows in the route sheet. */
+private fun shareRouteShortLabel(route: AudioRoute): String = when (route) {
     AudioRoute.SPEAKER -> "Speaker"
-    AudioRoute.BLUETOOTH -> state.bluetoothName.ifBlank { "Bluetooth" }
-    AudioRoute.WIRED -> "Headset"
+    AudioRoute.BLUETOOTH -> "Bluetooth"
+    AudioRoute.WIRED -> "Wired"
     AudioRoute.EARPIECE -> "Earpiece"
 }
 
@@ -1061,7 +1059,7 @@ private fun PreviewPlaceholder(icon: ImageVector, title: String, subtitle: Strin
  * each button reads at a glance.
  */
 @Composable
-private fun ControlCircle(icon: ImageVector, label: String, shortLabel: String, active: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+private fun ControlCircle(icon: ImageVector, label: String, shortLabel: String, active: Boolean, modifier: Modifier = Modifier, compact: Boolean = false, onClick: () -> Unit) {
     Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = modifier) {
         Surface(
             shape = CircleShape,
@@ -1075,14 +1073,16 @@ private fun ControlCircle(icon: ImageVector, label: String, shortLabel: String, 
         ) {
             Icon(
                 icon, label,
-                Modifier.padding(13.dp).size(24.dp),
+                Modifier.padding(if (compact) 10.dp else 13.dp).size(if (compact) 22.dp else 24.dp),
                 tint = if (active) Color.White else MaterialTheme.colorScheme.onSurface,
             )
         }
         Text(
             shortLabel,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            fontSize = 11.sp,
+            fontSize = if (compact) 10.sp else 11.sp,
+            maxLines = 1,
+            softWrap = false,
             fontWeight = FontWeight.W600,
             modifier = Modifier.padding(top = 5.dp),
         )
@@ -1127,13 +1127,189 @@ private fun SegmentedShareJoin(joining: Boolean, onSelect: (Boolean) -> Unit) {
     }
 }
 
-/** One quiet line for the host: who is watching right now. */
-private fun hostViewerLine(viewerName: String, webViewerCount: Int, viewerCount: Int): String {
-    if (viewerCount <= 0) return "Live · no one is watching yet"
-    val who = when {
-        viewerName.isNotBlank() && viewerCount == 1 -> "$viewerName is watching"
-        viewerCount == 1 -> "1 person is watching"
-        else -> "$viewerCount people are watching"
+/** One external chat app in the share sheet's second row. */
+private data class ShareAppTarget(val name: String, val pkg: String)
+
+/** The apps the user asked for first, then a few common
+ * ones. Only installed apps show; the "…" button opens the
+ * system chooser with everything else. */
+private val shareAppTargets = listOf(
+    ShareAppTarget("WhatsApp", "com.whatsapp"),
+    ShareAppTarget("Messenger", "com.facebook.orca"),
+    ShareAppTarget("Signal", "org.thoughtcrime.securesms"),
+    ShareAppTarget("imo", "com.imo.android.imoim"),
+    ShareAppTarget("Telegram", "org.telegram.messenger"),
+    ShareAppTarget("Discord", "com.discord"),
+    ShareAppTarget("Facebook", "com.facebook.katana"),
+    ShareAppTarget("Instagram", "com.instagram.android"),
+    ShareAppTarget("Viber", "com.viber.voip"),
+    ShareAppTarget("Skype", "com.skype.raider"),
+)
+
+/**
+ * Share sheet for the live link: row 1 sends the link as a
+ * Tabut message to an accepted buddy, row 2 hands it to an
+ * installed chat app (that app opens its own inbox/share
+ * picker), and "…" is the old system chooser.
+ */
+@Composable
+private fun ShareLinkSheet(
+    link: String,
+    kind: String,
+    buddies: List<Contact>,
+    sendingTo: String?,
+    onDismiss: () -> Unit,
+    onSendToBuddy: (Contact) -> Unit,
+    onError: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    val shareText = "Watch my $kind share on Tabut: $link"
+    // Installed check + real app icons, once per sheet open.
+    // Package visibility for these comes from the manifest
+    // <queries> block.
+    val installedApps = remember {
+        val pm = context.packageManager
+        shareAppTargets.mapNotNull { target ->
+            val icon = runCatching { pm.getApplicationIcon(target.pkg) }.getOrNull()
+                ?: return@mapNotNull null
+            val bitmap = runCatching {
+                val bmp = android.graphics.Bitmap.createBitmap(
+                    144, 144, android.graphics.Bitmap.Config.ARGB_8888,
+                )
+                val canvas = android.graphics.Canvas(bmp)
+                icon.setBounds(0, 0, canvas.width, canvas.height)
+                icon.draw(canvas)
+                bmp
+            }.getOrNull() ?: return@mapNotNull null
+            target to bitmap
+        }
     }
-    return if (webViewerCount > 0) "$who · $webViewerCount in a browser" else who
+    TabutBottomSheet(onDismiss = onDismiss) {
+        SheetTitle("Share link")
+        Text(
+            "Send to buddy",
+            fontSize = 13.sp,
+            fontWeight = FontWeight.W700,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 8.dp, bottom = 10.dp),
+        )
+        if (buddies.isEmpty()) {
+            Text(
+                "No buddies yet",
+                fontSize = 14.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(bottom = 6.dp),
+            )
+        } else {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                items(buddies, key = { it.chatId }) { buddy ->
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .width(64.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .clickable(enabled = sendingTo == null) { onSendToBuddy(buddy) }
+                            .padding(vertical = 6.dp),
+                    ) {
+                        if (sendingTo == buddy.username) {
+                            Box(Modifier.size(52.dp), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.5.dp)
+                            }
+                        } else {
+                            AvatarImage(buddy.username, buddy.name, size = 52.dp)
+                        }
+                        Text(
+                            buddy.name.ifBlank { buddy.username },
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(top = 6.dp),
+                        )
+                    }
+                }
+            }
+        }
+        Text(
+            "Share via app",
+            fontSize = 13.sp,
+            fontWeight = FontWeight.W700,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 18.dp, bottom = 10.dp),
+        )
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            items(installedApps, key = { it.first.pkg }) { (target, icon) ->
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier
+                        .width(64.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable {
+                            val intent = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_TEXT, shareText)
+                                setPackage(target.pkg)
+                            }
+                            runCatching { context.startActivity(intent) }
+                                .onSuccess { onDismiss() }
+                                .onFailure { onError("Could not open ${target.name}.") }
+                        }
+                        .padding(vertical = 6.dp),
+                ) {
+                    Image(
+                        icon.asImageBitmap(),
+                        contentDescription = target.name,
+                        modifier = Modifier.size(52.dp).clip(RoundedCornerShape(14.dp)),
+                    )
+                    Text(
+                        target.name,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(top = 6.dp),
+                    )
+                }
+            }
+            item(key = "more") {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier
+                        .width(64.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable {
+                            val chooser = Intent.createChooser(
+                                Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_TEXT, shareText)
+                                },
+                                "Share link",
+                            )
+                            runCatching { context.startActivity(chooser) }
+                                .onSuccess { onDismiss() }
+                                .onFailure { onError("No app found to share with.") }
+                        }
+                        .padding(vertical = 6.dp),
+                ) {
+                    Box(
+                        Modifier
+                            .size(52.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Rounded.MoreHoriz, "More apps", Modifier.size(26.dp))
+                    }
+                    Text(
+                        "More",
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(top = 6.dp),
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+    }
 }
