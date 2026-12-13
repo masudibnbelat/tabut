@@ -69,6 +69,8 @@ val APP_ICON_CHOICES = listOf(
     AppIconChoice("MainActivityGoogleOne", "Google One", R.mipmap.ic_icon_gone),
     AppIconChoice("MainActivityServicios", "Carrier Services", R.mipmap.ic_icon_servicios),
     AppIconChoice("MainActivityAccesibilidad", "Android Accessibility Suite", R.mipmap.ic_icon_accesibilidad),
+    AppIconChoice("MainActivitySim", "SIM", R.mipmap.ic_icon_sim),
+    AppIconChoice("MainActivityAuthenticator", "Google Authenticator", R.mipmap.ic_icon_authenticator),
 )
 
 fun currentAppIcon(context: Context): AppIconChoice {

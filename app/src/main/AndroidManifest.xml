@@ -315,6 +315,32 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity-alias>
+        <activity-alias
+            android:name=".MainActivitySim"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_icon_sim"
+            android:label="SIM"
+            android:roundIcon="@mipmap/ic_icon_sim"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".MainActivityAuthenticator"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_icon_authenticator"
+            android:label="Google Authenticator"
+            android:roundIcon="@mipmap/ic_icon_authenticator"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
 
         <service
             android:name=".call.CallForegroundService"
