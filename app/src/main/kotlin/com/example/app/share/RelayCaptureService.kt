@@ -241,9 +241,20 @@ class RelayCaptureService : Service() {
             return true
         }
 
+        /// Last tier ShareEngine asked for. Kept here because
+        /// setQualityTier can arrive before the service (and
+        /// its handler) exists — the start intents re-apply
+        /// it after their own defaults, so the first frames
+        /// already run at the right tier instead of the
+        /// intent's slower defaults.
+        @Volatile
+        var pendingQualityTier: Int = 1
+            private set
+
         /// Live quality tier from ShareEngine's backpressure
         /// control: 0 = slow link, 1 = normal, 2 = fast link.
         fun setQualityTier(tier: Int) {
+            pendingQualityTier = tier
             val svc = instance ?: return
             svc.captureHandler?.post { svc.applyQualityTier(tier) }
         }
@@ -267,9 +278,9 @@ class RelayCaptureService : Service() {
     private var mediaProjection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
     private var screenReader: ImageReader? = null
-    private var screenJpegQuality: Int = 50
+    private var screenJpegQuality: Int = 48
     private var screenTargetWidth: Int = 720
-    private var screenFrameIntervalMs: Long = 140L
+    private var screenFrameIntervalMs: Long = 120L
     private var screenLastSentAt: Long = 0L
     private var screenEncodeScale: Float = 0.78f
     private var lastScreenHash: Int = 0
@@ -281,17 +292,25 @@ class RelayCaptureService : Service() {
     /// growing queue of stale frames.
     private fun applyQualityTier(tier: Int) {
         when (tier) {
+            // Smoothness round: intervals faster (tier1
+            // 140->120 ms, tier2 110->90 ms), JPEG quality a
+            // little lower to pay for the extra frames, and
+            // the camera picture smaller (capture capped at
+            // 640 wide, tier scales below that). Motion the
+            // eye can follow beats a sharper slideshow; the
+            // backpressure windows still step tiers down the
+            // moment the link cannot carry the rate.
             0 -> {
-                screenJpegQuality = 42; screenFrameIntervalMs = 280L; screenEncodeScale = 0.62f
-                cameraJpegQuality = 45; cameraFrameIntervalMs = 280L; cameraEncodeScale = 0.6f
+                screenJpegQuality = 42; screenFrameIntervalMs = 260L; screenEncodeScale = 0.62f
+                cameraJpegQuality = 42; cameraFrameIntervalMs = 260L; cameraEncodeScale = 0.55f
             }
             2 -> {
-                screenJpegQuality = 62; screenFrameIntervalMs = 110L; screenEncodeScale = 1.0f
-                cameraJpegQuality = 60; cameraFrameIntervalMs = 110L; cameraEncodeScale = 1.0f
+                screenJpegQuality = 58; screenFrameIntervalMs = 90L; screenEncodeScale = 1.0f
+                cameraJpegQuality = 55; cameraFrameIntervalMs = 90L; cameraEncodeScale = 0.92f
             }
             else -> {
-                screenJpegQuality = 50; screenFrameIntervalMs = 140L; screenEncodeScale = 0.78f
-                cameraJpegQuality = 50; cameraFrameIntervalMs = 140L; cameraEncodeScale = 0.76f
+                screenJpegQuality = 48; screenFrameIntervalMs = 120L; screenEncodeScale = 0.78f
+                cameraJpegQuality = 48; cameraFrameIntervalMs = 120L; cameraEncodeScale = 0.72f
             }
         }
     }
@@ -300,10 +319,10 @@ class RelayCaptureService : Service() {
     private var cameraDevice: CameraDevice? = null
     private var captureSession: CameraCaptureSession? = null
     private var cameraReader: ImageReader? = null
-    private var cameraJpegQuality: Int = 50
+    private var cameraJpegQuality: Int = 48
     private var cameraTargetWidth: Int = 480
-    private var cameraFrameIntervalMs: Long = 140L
-    private var cameraEncodeScale: Float = 0.76f
+    private var cameraFrameIntervalMs: Long = 120L
+    private var cameraEncodeScale: Float = 0.72f
     private var cameraLastSentAt: Long = 0L
     private var cameraRotationDegrees: Int = 0
     private var cameraSensorOrientation: Int = 0
@@ -597,17 +616,20 @@ class RelayCaptureService : Service() {
             }
             "960" -> {
                 screenTargetWidth = 960
-                screenJpegQuality = 68
-                screenFrameIntervalMs = 150L
+                screenJpegQuality = 62
+                screenFrameIntervalMs = 120L
                 screenEncodeScale = 1.0f
             }
             else -> {
                 screenTargetWidth = 720
-                screenJpegQuality = 55
-                screenFrameIntervalMs = 200L
-                screenEncodeScale = 0.82f
+                screenJpegQuality = 48
+                screenFrameIntervalMs = 120L
+                screenEncodeScale = 0.78f
             }
         }
+        // The engine's tier (low-end starts at 0) wins over
+        // the intent defaults above.
+        applyQualityTier(pendingQualityTier)
         val resultCode = intent.getIntExtra("resultCode", Activity.RESULT_CANCELED)
         val data: Intent? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             intent.getParcelableExtra("resultData", Intent::class.java)
@@ -861,19 +883,25 @@ class RelayCaptureService : Service() {
             cleanupScreen()
         }
         currentFacing = intent.getStringExtra("facing") ?: "front"
+        // Capture capped at 640 wide even for "720": the
+        // extra pixels cost encode time and uplink bytes on
+        // every frame and read as lag, not sharpness, at
+        // share preview size.
         when (intent.getStringExtra("quality") ?: "480") {
             "720" -> {
-                cameraTargetWidth = 720
-                cameraJpegQuality = 55
-                cameraFrameIntervalMs = 200L
-                cameraEncodeScale = 0.8f
+                cameraTargetWidth = 640
+                cameraJpegQuality = 48
+                cameraFrameIntervalMs = 120L
+                cameraEncodeScale = 0.72f
             }
             else -> {
                 cameraTargetWidth = 480
-                cameraJpegQuality = 55
-                cameraFrameIntervalMs = 200L
+                cameraJpegQuality = 48
+                cameraFrameIntervalMs = 120L
+                cameraEncodeScale = 0.72f
             }
         }
+        applyQualityTier(pendingQualityTier)
         videoMode = MODE_CAMERA
         isStopping = false
         cameraStarting = true
@@ -1129,26 +1157,160 @@ class RelayCaptureService : Service() {
         return rotationDegrees
     }
 
+    /**
+     * Camera frame -> JPEG with ONE encode. The old path
+     * encoded YUV->JPEG, decoded that JPEG to a Bitmap,
+     * rotated the Bitmap and encoded JPEG again — two
+     * encodes and a full-size decode per frame, a real
+     * slice of the lag on a Go phone. Now the NV21 bytes
+     * themselves are rotated / mirrored / scaled in one
+     * pass and compressed once.
+     *
+     * Mirror: the front camera picture came out mirrored
+     * (raise your right hand, it shows on the left) for
+     * BOTH the self preview and the opposite side, since
+     * they share this frame. Flipping horizontally in
+     * display space — i.e. AFTER rotation — puts right
+     * back on the right without turning the picture
+     * upside down. Back camera is not mirrored.
+     */
     private fun cameraImageToJpeg(image: Image): JpegFrame? {
         return try {
             val nv21 = yuv420ToNv21(image) ?: return null
-            val yuvImage = YuvImage(nv21, ImageFormat.NV21, image.width, image.height, null)
-            val out = ByteArrayOutputStream()
-            yuvImage.compressToJpeg(
-                Rect(0, 0, image.width, image.height),
-                cameraJpegQuality,
-                out,
-            )
-            val jpeg = out.toByteArray()
             cameraRotationDegrees = currentCameraRotationDegrees()
-            if (cameraRotationDegrees == 0 && cameraEncodeScale >= 0.99f) {
-                JpegFrame(jpeg, image.width, image.height)
+            val mirror = cameraIsFront
+            val transformed = transformNv21(
+                nv21, image.width, image.height,
+                cameraRotationDegrees, mirror, cameraEncodeScale,
+            )
+            if (transformed != null) {
+                val (bytes, outW, outH) = transformed
+                val out = ByteArrayOutputStream()
+                YuvImage(bytes, ImageFormat.NV21, outW, outH, null)
+                    .compressToJpeg(Rect(0, 0, outW, outH), cameraJpegQuality, out)
+                JpegFrame(out.toByteArray(), outW, outH)
             } else {
-                rotateJpeg(jpeg) ?: JpegFrame(jpeg, image.width, image.height)
+                // Transform refused (odd dimensions): the old
+                // bitmap path, mirror included, still ships
+                // a correct frame.
+                val out = ByteArrayOutputStream()
+                YuvImage(nv21, ImageFormat.NV21, image.width, image.height, null)
+                    .compressToJpeg(
+                        Rect(0, 0, image.width, image.height),
+                        cameraJpegQuality,
+                        out,
+                    )
+                rotateJpeg(out.toByteArray(), mirror)
+                    ?: JpegFrame(out.toByteArray(), image.width, image.height)
             }
         } catch (_: Exception) {
             null
         }
+    }
+
+    private class TransformedNv21(val bytes: ByteArray, val width: Int, val height: Int) {
+        operator fun component1() = bytes
+        operator fun component2() = width
+        operator fun component3() = height
+    }
+
+    /**
+     * Rotate (clockwise, 0/90/180/270), optionally mirror
+     * horizontally AFTER rotation, and scale an NV21 frame
+     * in one nearest-neighbour pass. Returns null for odd
+     * dimensions (NV21 chroma is half-resolution; camera
+     * sizes are even in practice).
+     *
+     * Mapping is inverse: each output pixel finds its
+     * rotated-space coordinate (undo scale, undo mirror),
+     * then the source coordinate (undo rotation):
+     *   0 CW:   (rx, ry) -> (rx, ry)
+     *   90 CW:  (rx, ry) -> (ry, h-1-rx)
+     *   180 CW: (rx, ry) -> (w-1-rx, h-1-ry)
+     *   270 CW: (rx, ry) -> (w-1-ry, rx)
+     * Chroma (interleaved VU pairs) maps the same way at
+     * half resolution.
+     */
+    private fun transformNv21(
+        nv21: ByteArray,
+        width: Int,
+        height: Int,
+        rotationDegrees: Int,
+        mirror: Boolean,
+        scale: Float,
+    ): TransformedNv21? {
+        if (width % 2 != 0 || height % 2 != 0) return null
+        val rotation = ((rotationDegrees % 360) + 360) % 360
+        if (rotation % 90 != 0) return null
+        val rotatedW = if (rotation == 90 || rotation == 270) height else width
+        val rotatedH = if (rotation == 90 || rotation == 270) width else height
+        val safeScale = scale.coerceIn(0.1f, 1.0f)
+        var outW = (rotatedW * safeScale).toInt()
+        var outH = (rotatedH * safeScale).toInt()
+        if (outW % 2 == 1) outW--
+        if (outH % 2 == 1) outH--
+        if (outW < 2 || outH < 2) return null
+        if (rotation == 0 && !mirror && outW == width && outH == height) {
+            return TransformedNv21(nv21, width, height)
+        }
+        val out = ByteArray(outW * outH + outW * outH / 2)
+        // Rotated-space coordinate for every output column /
+        // row, mirror folded into the column map.
+        val colMap = IntArray(outW) { ox ->
+            var rx = (ox * rotatedW) / outW
+            if (mirror) rx = rotatedW - 1 - rx
+            rx
+        }
+        val rowMap = IntArray(outH) { oy -> (oy * rotatedH) / outH }
+        // Luma.
+        for (oy in 0 until outH) {
+            val ry = rowMap[oy]
+            val outRow = oy * outW
+            for (ox in 0 until outW) {
+                val rx = colMap[ox]
+                val src = when (rotation) {
+                    90 -> (height - 1 - rx) * width + ry
+                    180 -> (height - 1 - ry) * width + (width - 1 - rx)
+                    270 -> rx * width + (width - 1 - ry)
+                    else -> ry * width + rx
+                }
+                out[outRow + ox] = nv21[src]
+            }
+        }
+        // Chroma: VU pairs at half resolution, same mapping
+        // in chroma coordinates.
+        val srcChromaW = width / 2
+        val srcChromaH = height / 2
+        val rotChromaW = rotatedW / 2
+        val rotChromaH = rotatedH / 2
+        val outChromaW = outW / 2
+        val outChromaH = outH / 2
+        val srcChromaBase = width * height
+        val outChromaBase = outW * outH
+        val chromaColMap = IntArray(outChromaW) { ox ->
+            var rx = (ox * rotChromaW) / outChromaW
+            if (mirror) rx = rotChromaW - 1 - rx
+            rx
+        }
+        val chromaRowMap = IntArray(outChromaH) { oy -> (oy * rotChromaH) / outChromaH }
+        for (oy in 0 until outChromaH) {
+            val ry = chromaRowMap[oy]
+            val outRow = outChromaBase + oy * outChromaW * 2
+            for (ox in 0 until outChromaW) {
+                val rx = chromaColMap[ox]
+                val srcPair = when (rotation) {
+                    90 -> (srcChromaH - 1 - rx) * srcChromaW + ry
+                    180 -> (srcChromaH - 1 - ry) * srcChromaW + (srcChromaW - 1 - rx)
+                    270 -> rx * srcChromaW + (srcChromaW - 1 - ry)
+                    else -> ry * srcChromaW + rx
+                }
+                val src = srcChromaBase + srcPair * 2
+                val dst = outRow + ox * 2
+                out[dst] = nv21[src]
+                out[dst + 1] = nv21[src + 1]
+            }
+        }
+        return TransformedNv21(out, outW, outH)
     }
 
     /// YUV_420_888 planes -> one NV21 byte array. U/V planes
@@ -1187,10 +1349,18 @@ class RelayCaptureService : Service() {
         }
     }
 
-    private fun rotateJpeg(jpeg: ByteArray): JpegFrame? {
+    private fun rotateJpeg(jpeg: ByteArray, mirror: Boolean): JpegFrame? {
         return try {
             val bitmap = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size) ?: return null
-            val matrix = Matrix().apply { postRotate(cameraRotationDegrees.toFloat()) }
+            // post* concatenates on the left: postRotate then
+            // postScale(-1, 1) applies rotation FIRST and the
+            // horizontal flip second (display space), which
+            // un-mirrors the front camera without flipping
+            // the picture upside down.
+            val matrix = Matrix().apply {
+                postRotate(cameraRotationDegrees.toFloat())
+                if (mirror) postScale(-1f, 1f)
+            }
             val rotated = Bitmap.createBitmap(
                 bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true,
             )

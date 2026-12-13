@@ -1,6 +1,7 @@
 package com.example.app.share
 
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioTrack
 import android.util.Log
@@ -39,6 +40,18 @@ object RelayAudioPlayer {
 
     private var track: AudioTrack? = null
     private var writerThread: Thread? = null
+
+    /** Output chosen in the share audio sheet (earpiece /
+     * speaker / Bluetooth / wired). Applied to the live
+     * track and to every track created afterwards; null
+     * hands routing back to the system. */
+    @Volatile
+    private var preferredDevice: AudioDeviceInfo? = null
+
+    fun setPreferredDevice(device: AudioDeviceInfo?) {
+        preferredDevice = device
+        runCatching { track?.setPreferredDevice(device) }
+    }
 
     /// Queues one PCM chunk for playback, starting the track
     /// lazily on the first chunk. False when the track cannot
@@ -128,6 +141,7 @@ object RelayAudioPlayer {
             }
             track = newTrack
             runCatching { newTrack.setVolume(1.0f) }
+            runCatching { newTrack.setPreferredDevice(preferredDevice) }
             newTrack.play()
             running = true
             writerThread = Thread({ writerLoop(newTrack) }, "RelayAudioWriter").apply {

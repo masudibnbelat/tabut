@@ -59,6 +59,14 @@ class ShareEngine(private val context: Context, private val token: String, priva
      * muting one share never silences the next. */
     private val _speakerOn = MutableStateFlow(true)
     val speakerOn = _speakerOn.asStateFlow()
+    /** Call-style audio output (earpiece / speaker /
+     * Bluetooth / wired) with live headset detection.
+     * Separate from the speaker mute toggle above: that
+     * one silences the other side, this one chooses where
+     * their voice plays. */
+    val audioRoute = ShareAudioRouter.state
+    fun selectAudioRoute(route: com.example.app.call.AudioRoute) =
+        ShareAudioRouter.select(route)
     private val _viewerVideoOn = MutableStateFlow(false)
     val viewerVideoOn = _viewerVideoOn.asStateFlow()
     private val _viewerMicOn = MutableStateFlow(false)
@@ -110,6 +118,12 @@ class ShareEngine(private val context: Context, private val token: String, priva
     @Volatile private var windowStartedAt = 0L
     @Volatile private var pendingRemoteVideo: ByteArray? = null
     @Volatile private var remoteDecodeScheduled = false
+    // Outgoing video is latest-wins too: if encrypt/send
+    // falls behind capture, stale frames waiting on the
+    // send executor are replaced, never queued — the
+    // viewer must not watch a growing backlog of past.
+    @Volatile private var pendingOutgoingVideo: ByteArray? = null
+    private val outgoingVideoScheduled = java.util.concurrent.atomic.AtomicBoolean(false)
     // Reconnect loop: a lost relay socket is rebuilt with
     // backoff for as long as the share is LIVE. The
     // generation counter retires stale loops (stop() and
@@ -189,6 +203,7 @@ class ShareEngine(private val context: Context, private val token: String, priva
         sentVideoWindow = 0; droppedVideoWindow = 0; goodWindows = 0; windowStartedAt = 0L
         stopping = false; _error.value = null; _state.value = State.STARTING
         _speakerOn.value = true
+        ShareAudioRouter.start(context)
         _videoOn.value = kindName == "camera"
         _micOn.value = false
         _remoteVideoOn.value = false; lastRemoteVideoAt = 0L
@@ -233,6 +248,7 @@ class ShareEngine(private val context: Context, private val token: String, priva
         stop()
         stopping = false; _error.value = null; _state.value = State.STARTING; host = false
         _speakerOn.value = true
+        ShareAudioRouter.start(context)
         // Viewer camera starts OFF (truthful button): the
         // old default said on while nothing was publishing,
         // so the host never saw the viewer until an
@@ -259,6 +275,7 @@ class ShareEngine(private val context: Context, private val token: String, priva
             _error.value = e.message ?: "Could not join the share."
             _state.value = State.ERROR
             socket?.close(1000, null); socket = null
+            ShareAudioRouter.stop()
         }
     }
 
@@ -447,6 +464,7 @@ class ShareEngine(private val context: Context, private val token: String, priva
                     while (true) {
                         val frame = pendingRemoteVideo ?: break
                         pendingRemoteVideo = null
+        pendingOutgoingVideo = null
                         runCatching {
                             // Plaintext is the raw JPEG — the kind
                             // byte lives in the frame header
@@ -454,7 +472,21 @@ class ShareEngine(private val context: Context, private val token: String, priva
                             // Checking clear[0] == 1 here meant no
                             // frame ever displayed (v3.15.7).
                             val clear = decrypt(frame.copyOfRange(1, frame.size)) ?: return@runCatching
-                            val bmp = BitmapFactory.decodeByteArray(clear, 0, clear.size) ?: return@runCatching
+                            // Decode at display size, not
+                            // source size: a 1280-wide web
+                            // frame decoded full-size every
+                            // ~100 ms is pure lag on a Go
+                            // phone. Bounds first, then a
+                            // power-of-two sample that keeps
+                            // the long side <= ~960 px.
+                            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                            BitmapFactory.decodeByteArray(clear, 0, clear.size, bounds)
+                            var sample = 1
+                            while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 960) sample *= 2
+                            val bmp = BitmapFactory.decodeByteArray(
+                                clear, 0, clear.size,
+                                BitmapFactory.Options().apply { inSampleSize = sample },
+                            ) ?: return@runCatching
                             if (host) { _viewerFrame.value = bmp; _viewerVideoOn.value = true } else _remoteFrame.value = bmp
                         }
                     }
@@ -476,11 +508,11 @@ class ShareEngine(private val context: Context, private val token: String, priva
     }
 
     override fun onVideo(jpeg: ByteArray, width: Int, height: Int) {
-        // Local preview only: every second frame, decoded
+        // Local preview only: every third frame, decoded
         // at half size on the decode executor. The full
         // frame still goes out untouched — this just stops
         // the preview stealing CPU from capture/encode.
-        if (++previewFrameCount % 2 == 0 && !previewDecodeBusy) {
+        if (++previewFrameCount % 3 == 0 && !previewDecodeBusy) {
             previewDecodeBusy = true
             decodeExecutor.execute {
                 runCatching {
@@ -523,33 +555,71 @@ class ShareEngine(private val context: Context, private val token: String, priva
         // stale on arrival — drop it here instead of queueing
         // a burst the viewer would have to skip through.
         if (_reconnecting.value) return
-        // Voice never queues behind video encrypt again.
-        val executor = if (kind == 2) audioExecutor else sendExecutor
-        executor.execute {
-            val secret = key ?: return@execute
-            // Backpressure: if the socket still holds unsent
-            // bytes, this video frame is already stale — drop
-            // it so the next one goes out near-live.
-            if (kind == 1 && (socket?.queueSize() ?: 0L) > MAX_QUEUED_VIDEO_BYTES) {
-                droppedVideoWindow++
-                adjustQualityIfNeeded()
-                return@execute
-            }
-            try {
-                val seq = if (kind == 1) videoSeq++ else audioSeq++
-                val nonce = ByteArray(12).also { SecureRandom().nextBytes(it) }
-                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-                cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(secret, "AES"), GCMParameterSpec(128, nonce))
-                cipher.updateAAD(aad(kind, seq))
-                val encrypted = cipher.doFinal(payload)
-                val out = ByteBuffer.allocate(5 + 12 + encrypted.size).order(ByteOrder.BIG_ENDIAN).put(kind.toByte()).putInt(seq).put(nonce).put(encrypted).array()
-                socket?.send(ByteString.of(*out))
-                if (kind == 1) {
-                    sentVideoWindow++
-                    adjustQualityIfNeeded()
+        if (kind == 1) {
+            // Latest frame only (see pendingOutgoingVideo).
+            pendingOutgoingVideo = payload
+            if (outgoingVideoScheduled.compareAndSet(false, true)) {
+                sendExecutor.execute {
+                    try {
+                        while (true) {
+                            val frame = pendingOutgoingVideo ?: break
+                            pendingOutgoingVideo = null
+                            encryptAndSend(1, frame)
+                        }
+                    } finally {
+                        outgoingVideoScheduled.set(false)
+                        // A frame that landed between the last
+                        // check and clearing the flag still
+                        // needs its send scheduled.
+                        val leftover = pendingOutgoingVideo
+                        if (leftover != null &&
+                            outgoingVideoScheduled.compareAndSet(false, true)
+                        ) {
+                            pendingOutgoingVideo = null
+                            sendExecutor.execute {
+                                try {
+                                    encryptAndSend(1, leftover)
+                                } finally {
+                                    outgoingVideoScheduled.set(false)
+                                }
+                            }
+                        }
+                    }
                 }
-            } catch (_: Exception) { }
+            }
+            return
         }
+        // Voice never queues behind video encrypt again.
+        audioExecutor.execute { encryptAndSend(kind, payload) }
+    }
+
+    /** Encrypt one frame and put it on the socket. Video
+     * runs on sendExecutor (latest-wins, see sendFrame),
+     * voice on audioExecutor; seq counters stay per kind. */
+    private fun encryptAndSend(kind: Int, payload: ByteArray) {
+        val secret = key ?: return
+        // Backpressure: if the socket still holds unsent
+        // bytes, this video frame is already stale — drop
+        // it so the next one goes out near-live.
+        if (kind == 1 && (socket?.queueSize() ?: 0L) > MAX_QUEUED_VIDEO_BYTES) {
+            droppedVideoWindow++
+            adjustQualityIfNeeded()
+            return
+        }
+        try {
+            val seq = if (kind == 1) videoSeq++ else audioSeq++
+            val nonce = ByteArray(12).also { SecureRandom().nextBytes(it) }
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(secret, "AES"), GCMParameterSpec(128, nonce))
+            cipher.updateAAD(aad(kind, seq))
+            val encrypted = cipher.doFinal(payload)
+            val out = ByteBuffer.allocate(5 + 12 + encrypted.size).order(ByteOrder.BIG_ENDIAN).put(kind.toByte()).putInt(seq).put(nonce).put(encrypted).array()
+            socket?.send(ByteString.of(*out))
+            if (kind == 1) {
+                sentVideoWindow++
+                adjustQualityIfNeeded()
+            }
+        } catch (_: Exception) { }
     }
 
     /// Every ~15 video frames (or 3 s) compare sent vs dropped:
@@ -674,6 +744,7 @@ class ShareEngine(private val context: Context, private val token: String, priva
         _remoteVideoOn.value = false; lastRemoteVideoAt = 0L
         qualityTier = 1; sentVideoWindow = 0; droppedVideoWindow = 0; goodWindows = 0; windowStartedAt = 0L
         pendingRemoteVideo = null
+        pendingOutgoingVideo = null
         reconnectGeneration++
         _reconnecting.value = false
         stopping = true
@@ -681,11 +752,22 @@ class ShareEngine(private val context: Context, private val token: String, priva
         releaseCapture()
         socket?.close(1000, null); socket = null
         RelayAudioPlayer.stop()
+        ShareAudioRouter.stop()
         _remoteFrame.value = null; _viewerFrame.value = null
         _viewerCount.value = 0; _webViewerCount.value = 0; _appViewerCount.value = 0; _viewerName.value = ""
         _localFrame.value = null
         _session.value?.takeIf { it.host }?.let { session -> Thread { kotlinx.coroutines.runBlocking { runCatching { api.revokeShare(token, session.roomId) } } }.start() }
     }
 
-    private fun releaseCapture() { RelayCaptureService.listener = null; RelayCaptureService.stopAll() }
+    private fun releaseCapture() {
+        RelayCaptureService.listener = null
+        RelayCaptureService.stopAll()
+        // Error / host-ended paths land here without stop():
+        // the borrowed audio route must still be given back.
+        // (stop() calls this too; the router stop is a no-op
+        // the second time.)
+        if (_state.value != State.LIVE && _state.value != State.STARTING) {
+            ShareAudioRouter.stop()
+        }
+    }
 }

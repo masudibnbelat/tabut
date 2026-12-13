@@ -37,22 +37,26 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.Cameraswitch
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
+import androidx.compose.material.icons.rounded.Headset
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.Monitor
+import androidx.compose.material.icons.rounded.PhoneInTalk
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Videocam
@@ -96,13 +100,17 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.app.data.model.Session
 import com.example.app.data.remote.ApiClient
 import com.example.app.data.repository.ChatRepository
+import com.example.app.call.AudioRoute
 import com.example.app.ui.components.KeepScreenOn
+import com.example.app.ui.components.SheetTitle
+import com.example.app.ui.components.TabutBottomSheet
 import com.example.app.ui.components.clickableScale
 import com.example.app.ui.theme.TabutColors
 import com.example.app.ui.theme.destructiveRed
@@ -139,6 +147,8 @@ fun ShareScreen(
     val videoOn by engine.videoOn.collectAsState()
     val micOn by engine.micOn.collectAsState()
     val speakerOn by engine.speakerOn.collectAsState()
+    val audioRoute by engine.audioRoute.collectAsState()
+    var audioSheetOpen by remember { mutableStateOf(false) }
     val remoteVideoOn by engine.remoteVideoOn.collectAsState()
     val viewerName by engine.viewerName.collectAsState()
     val viewerCount by engine.viewerCount.collectAsState()
@@ -255,13 +265,20 @@ fun ShareScreen(
         )
     }) { padding ->
         Column(
-            Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 10.dp),
+            Modifier.fillMaxSize().padding(padding)
+                // In a live session the preview weights into
+                // all leftover height — a scrolling column
+                // cannot weight, and the old half-screen cap
+                // left the bottom half of the phone empty.
+                .then(if (inSession) Modifier else Modifier.verticalScroll(rememberScrollState()))
+                .padding(horizontal = 16.dp, vertical = 10.dp),
         ) {
             if (!inSession) {
                 SegmentedShareJoin(joining) { joining = it }
                 Spacer(Modifier.height(18.dp))
             }
             AnimatedContent(
+                modifier = if (inSession) Modifier.weight(1f) else Modifier,
                 targetState = joining && !inSession,
                 transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(160)) },
                 label = "shareJoin",
@@ -302,7 +319,7 @@ fun ShareScreen(
                         )
                     }
                 } else {
-                    Column {
+                    Column(if (inSession) Modifier.fillMaxSize() else Modifier) {
                         if (!inSession) {
                             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                 KindCard(
@@ -341,24 +358,30 @@ fun ShareScreen(
                             isHost -> local ?: viewer
                             else -> remote
                         }
-                        // The preview takes at most half the
-                        // screen height — a full-height mirror
-                        // swallows the controls and the link.
-                        // The picture keeps its own shape
-                        // inside that half (Fit, centred).
+                        // In a session the preview takes ALL
+                        // the height the controls/status/link
+                        // leave over (the old half-screen cap
+                        // wasted the bottom half of the
+                        // phone). The picture keeps its own
+                        // shape inside (Fit, centred, no crop
+                        // distortion). Before a session it is
+                        // a fixed-shape placeholder card.
                         val previewMaxHeight = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.5f).dp
+                        val previewModifier = if (inSession) {
+                            Modifier.fillMaxWidth().weight(1f)
+                        } else {
+                            Modifier.fillMaxWidth().animateContentSize(tween(300)).then(
+                                if (expanded) {
+                                    Modifier.aspectRatio(0.58f)
+                                } else if (frame != null) {
+                                    Modifier.height(previewMaxHeight)
+                                } else {
+                                    Modifier.aspectRatio(if (isHost && sessionKind == "screen") 1.35f else 1.02f)
+                                },
+                            )
+                        }
                         Box(
-                            Modifier.fillMaxWidth()
-                                .animateContentSize(tween(300))
-                                .then(
-                                    if (expanded) {
-                                        Modifier.aspectRatio(0.58f)
-                                    } else if (frame != null) {
-                                        Modifier.height(previewMaxHeight)
-                                    } else {
-                                        Modifier.aspectRatio(if (isHost && sessionKind == "screen") 1.35f else 1.02f)
-                                    },
-                                )
+                            previewModifier
                                 .clip(RoundedCornerShape(AppDimens.RadiusMd.scaled()))
                                 .background(Color.Black),
                             contentAlignment = Alignment.Center,
@@ -523,16 +546,23 @@ fun ShareScreen(
                         // and read as part of the preview.
                         if (live) {
                             Spacer(Modifier.height(16.dp))
+                            // Leave/Stop sits in the MIDDLE of
+                            // the row, like End in a call:
+                            // Mic | Camera | Leave | Switch |
+                            // Speaker. Equal weight slots keep
+                            // it centred and every label whole
+                            // at 360 dp (Leave gets a wider
+                            // slot for its pill + word).
                             Row(
                                 Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                                verticalAlignment = Alignment.CenterVertically,
+                                verticalAlignment = Alignment.Top,
                             ) {
                                 ControlCircle(
                                     icon = if (micOn) Icons.Rounded.Mic else Icons.Rounded.MicOff,
                                     label = if (micOn) "Mute mic" else "Unmute mic",
                                     shortLabel = "Mic",
                                     active = micOn,
+                                    modifier = Modifier.weight(1f),
                                 ) {
                                     if (!micOn && context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
                                         pendingMicOn = true
@@ -547,6 +577,7 @@ fun ShareScreen(
                                         label = if (videoOn) "Camera off" else "Camera on",
                                         shortLabel = "Camera",
                                         active = videoOn,
+                                        modifier = Modifier.weight(1f),
                                     ) {
                                         if (!videoOn && context.checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
                                             pendingCameraOn = true
@@ -556,12 +587,43 @@ fun ShareScreen(
                                         }
                                     }
                                 }
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    modifier = Modifier.weight(1.3f),
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(AppDimens.RadiusPill),
+                                        color = destructiveRed(),
+                                        modifier = Modifier.height(50.dp).clickable { engine.stop() },
+                                    ) {
+                                        Row(
+                                            Modifier.padding(horizontal = 12.dp).fillMaxSize(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.Center,
+                                        ) {
+                                            Icon(Icons.Rounded.Stop, null, Modifier.size(18.dp), tint = Color.White)
+                                            Text(
+                                                if (isHost) " Stop" else " Leave",
+                                                color = Color.White,
+                                                fontSize = 15.sp,
+                                                fontWeight = FontWeight.W700,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                            )
+                                        }
+                                    }
+                                    // Blank label line so the pill
+                                    // aligns with the circles and
+                                    // their labels underneath.
+                                    Text(" ", fontSize = 11.sp, modifier = Modifier.padding(top = 5.dp))
+                                }
                                 if (sessionKind == "camera" && videoOn) {
                                     ControlCircle(
                                         icon = Icons.Rounded.Cameraswitch,
                                         label = "Switch camera",
                                         shortLabel = "Switch",
                                         active = true,
+                                        modifier = Modifier.weight(1f),
                                     ) { engine.switchCamera() }
                                 }
                                 ControlCircle(
@@ -569,25 +631,8 @@ fun ShareScreen(
                                     label = if (speakerOn) "Speaker off" else "Speaker on",
                                     shortLabel = "Speaker",
                                     active = speakerOn,
+                                    modifier = Modifier.weight(1f),
                                 ) { engine.setSpeaker(!speakerOn) }
-                                Surface(
-                                    shape = RoundedCornerShape(AppDimens.RadiusPill),
-                                    color = destructiveRed(),
-                                    modifier = Modifier.clickable { engine.stop() },
-                                ) {
-                                    Row(
-                                        Modifier.padding(horizontal = 14.dp, vertical = 15.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Icon(Icons.Rounded.Stop, null, Modifier.size(18.dp), tint = Color.White)
-                                        Text(
-                                            if (isHost) " Stop" else " Leave",
-                                            color = Color.White,
-                                            fontSize = 16.sp,
-                                            fontWeight = FontWeight.W700,
-                                        )
-                                    }
-                                }
                             }
                         }
                         // The status pill only appears while a
@@ -597,12 +642,19 @@ fun ShareScreen(
                         // inside the Start button instead, and
                         // while starting the button itself says
                         // so — no separate pill floating here.
-                        if (live || state == ShareEngine.State.ENDED) {
+                        // Expanded preview hides status + link
+                        // so the picture gets that height too;
+                        // controls always stay.
+                        if ((live || state == ShareEngine.State.ENDED) && !(expanded && live)) {
                             Spacer(Modifier.height(12.dp))
-                            Row(Modifier.fillMaxWidth()) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
                                 Surface(
                                     shape = RoundedCornerShape(AppDimens.RadiusPill),
                                     color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                    modifier = Modifier.weight(1f, fill = false),
                                 ) {
                                     Row(
                                         Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
@@ -629,15 +681,62 @@ fun ShareScreen(
                                             fontSize = 13.sp,
                                             fontWeight = FontWeight.W600,
                                             maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.padding(horizontal = 6.dp),
                                         )
                                         Icon(Icons.Outlined.Lock, "End-to-end encrypted", Modifier.size(13.dp), tint = AppColors.Success)
                                     }
                                 }
+                                if (live) {
+                                    Spacer(Modifier.width(8.dp))
+                                    // Audio output, call-style:
+                                    // the pill always shows where
+                                    // sound plays (Bluetooth name
+                                    // included), tap opens the
+                                    // earpiece / speaker /
+                                    // Bluetooth / wired sheet.
+                                    // Beside the status pill, so
+                                    // the controls row keeps its
+                                    // five buttons and the speaker
+                                    // mute toggle stays separate.
+                                    Surface(
+                                        shape = RoundedCornerShape(AppDimens.RadiusPill),
+                                        color = if (audioRoute.route == AudioRoute.BLUETOOTH) {
+                                            TabutColors.Blue.copy(alpha = 0.16f)
+                                        } else {
+                                            MaterialTheme.colorScheme.surfaceContainerLow
+                                        },
+                                        modifier = Modifier.clickable { audioSheetOpen = true },
+                                    ) {
+                                        Row(
+                                            Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Icon(
+                                                shareRouteIcon(audioRoute.route),
+                                                "Audio output",
+                                                Modifier.size(16.dp),
+                                                tint = if (audioRoute.route == AudioRoute.BLUETOOTH) {
+                                                    TabutColors.Blue
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurface
+                                                },
+                                            )
+                                            Text(
+                                                shareRouteLabel(audioRoute),
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.W600,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.padding(start = 6.dp).widthIn(max = 130.dp),
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
-                        Spacer(Modifier.height(14.dp))
-                        AnimatedContent(
+                        if (!(expanded && live)) Spacer(Modifier.height(14.dp))
+                        if (!(expanded && live)) AnimatedContent(
                             targetState = when {
                                 live -> "live"
                                 starting || state == ShareEngine.State.STARTING -> "starting"
@@ -734,8 +833,101 @@ fun ShareScreen(
             Spacer(Modifier.height(20.dp))
         }
     }
+    if (audioSheetOpen && live) {
+        TabutBottomSheet(onDismiss = { audioSheetOpen = false }) {
+            SheetTitle("Audio output")
+            ShareAudioRouteRow(
+                Icons.Rounded.PhoneInTalk, "Earpiece", "Phone earpiece",
+                audioRoute.route == AudioRoute.EARPIECE,
+            ) { engine.selectAudioRoute(AudioRoute.EARPIECE); audioSheetOpen = false }
+            ShareAudioRouteRow(
+                Icons.Rounded.VolumeUp, "Speaker", "Loudspeaker",
+                audioRoute.route == AudioRoute.SPEAKER,
+            ) { engine.selectAudioRoute(AudioRoute.SPEAKER); audioSheetOpen = false }
+            ShareAudioRouteRow(
+                Icons.Rounded.Bluetooth, "Bluetooth",
+                if (audioRoute.bluetoothAvailable) {
+                    audioRoute.bluetoothName.ifBlank { "Bluetooth headset connected" }
+                } else {
+                    "No Bluetooth headset connected"
+                },
+                audioRoute.route == AudioRoute.BLUETOOTH,
+                enabled = audioRoute.bluetoothAvailable,
+            ) { engine.selectAudioRoute(AudioRoute.BLUETOOTH); audioSheetOpen = false }
+            if (audioRoute.wiredAvailable) {
+                ShareAudioRouteRow(
+                    Icons.Rounded.Headset, "Headset", "Wired headset",
+                    audioRoute.route == AudioRoute.WIRED,
+                ) { engine.selectAudioRoute(AudioRoute.WIRED); audioSheetOpen = false }
+            }
+        }
+    }
     LaunchedEffect(message) {
         message?.let { com.example.app.ui.components.TabutToast.show(it); message = null }
+    }
+}
+
+private fun shareRouteIcon(route: AudioRoute): ImageVector = when (route) {
+    AudioRoute.SPEAKER -> Icons.Rounded.VolumeUp
+    AudioRoute.BLUETOOTH -> Icons.Rounded.Bluetooth
+    AudioRoute.WIRED -> Icons.Rounded.Headset
+    AudioRoute.EARPIECE -> Icons.Rounded.PhoneInTalk
+}
+
+private fun shareRouteLabel(state: ShareAudioRouter.RouteState): String = when (state.route) {
+    AudioRoute.SPEAKER -> "Speaker"
+    AudioRoute.BLUETOOTH -> state.bluetoothName.ifBlank { "Bluetooth" }
+    AudioRoute.WIRED -> "Headset"
+    AudioRoute.EARPIECE -> "Earpiece"
+}
+
+/** One audio-output choice in the share sheet, same shape
+ * as the call screen's rows but in share theme colours. */
+@Composable
+private fun ShareAudioRouteRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    selected: Boolean,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth()
+            .clickableScale(0.98f) { if (enabled) onClick() }
+            .padding(vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier.size(44.dp).clip(CircleShape)
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                icon, null, Modifier.size(21.dp),
+                tint = when {
+                    selected -> TabutColors.Blue
+                    enabled -> MaterialTheme.colorScheme.onSurface
+                    else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f)
+                },
+            )
+        }
+        Column(Modifier.weight(1f).padding(start = 14.dp)) {
+            Text(
+                title,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (enabled) 1f else 0.4f),
+                fontSize = 16.sp,
+                fontWeight = FontWeight.W600,
+            )
+            Text(
+                subtitle,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 13.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (selected) Icon(Icons.Rounded.Check, null, Modifier.size(22.dp), tint = TabutColors.Blue)
     }
 }
 
@@ -869,8 +1061,8 @@ private fun PreviewPlaceholder(icon: ImageVector, title: String, subtitle: Strin
  * each button reads at a glance.
  */
 @Composable
-private fun ControlCircle(icon: ImageVector, label: String, shortLabel: String, active: Boolean, onClick: () -> Unit) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+private fun ControlCircle(icon: ImageVector, label: String, shortLabel: String, active: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = modifier) {
         Surface(
             shape = CircleShape,
             color = if (active) TabutColors.Blue else MaterialTheme.colorScheme.surfaceContainerHigh,
