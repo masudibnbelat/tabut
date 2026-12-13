@@ -26,6 +26,18 @@ class AuthRepository(
     private val _initialized = MutableStateFlow(false)
     val initialized: StateFlow<Boolean> = _initialized.asStateFlow()
 
+    /**
+     * True while the signed-in account has no recovery words.
+     * TabutRoot holds the user on the Set-recovery-words step
+     * while this is set — without it, save() publishing the
+     * session swapped the route to Home before AuthScreen
+     * could ever show that step, so new accounts were never
+     * asked. Set BEFORE the session is published.
+     */
+    private val _pendingRecovery = MutableStateFlow(false)
+    val pendingRecovery: StateFlow<Boolean> = _pendingRecovery.asStateFlow()
+    private var recoveryCheckedToken: String? = null
+
     init {
         scope.launch {
             sessionStore.migrateLegacySession()
@@ -37,6 +49,22 @@ class AuthRepository(
                 _session.value = valid
                 if (valid != null) socket.connect(valid.token, valid.username) else socket.stop()
                 _initialized.value = true
+                // Relaunch with a saved session (e.g. app killed
+                // right after account creation): if recovery
+                // words were never set, ask now. A failed check
+                // (offline) never locks the user out — it is
+                // retried on the next launch/login.
+                if (valid != null && recoveryCheckedToken != valid.token) {
+                    recoveryCheckedToken = valid.token
+                    scope.launch {
+                        val wordsSet = runCatching {
+                            api.recoveryWordsStatus(valid.token)
+                        }.getOrNull()
+                        if (wordsSet == false && _session.value?.token == valid.token) {
+                            _pendingRecovery.value = true
+                        }
+                    }
+                }
             }
         }
     }
@@ -44,7 +72,18 @@ class AuthRepository(
     suspend fun authenticate(username: String, password: String): AuthResult {
         _busy.value = true
         return try {
-            api.userForm(username, password).also { save(it) }
+            val result = api.userForm(username, password)
+            // New account: words are certainly unset. Existing
+            // login: ask the server; if that check fails, let
+            // the user in and retry on the next login instead
+            // of trapping them on a network error.
+            val needsWords = result.created || runCatching {
+                !api.recoveryWordsStatus(result.token)
+            }.getOrDefault(false)
+            recoveryCheckedToken = result.token
+            _pendingRecovery.value = needsWords
+            save(result)
+            result
         } finally {
             _busy.value = false
         }
@@ -63,12 +102,15 @@ class AuthRepository(
     suspend fun setRecoveryWords(words: String, password: String) {
         val current = _session.value ?: error("Log in first.")
         api.setRecoveryWords(current.token, words, password)
+        _pendingRecovery.value = false
     }
 
     suspend fun logout() {
         val username = _session.value?.username
         socket.stop()
         sessionStore.logout(username)
+        _pendingRecovery.value = false
+        recoveryCheckedToken = null
         _session.value = null
     }
 
@@ -76,6 +118,8 @@ class AuthRepository(
         val current = _session.value ?: return
         socket.stop()
         sessionStore.clearDeadSession(current.username)
+        _pendingRecovery.value = false
+        recoveryCheckedToken = null
         _session.value = null
     }
 

@@ -55,7 +55,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -102,6 +101,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import com.example.app.ui.components.ChatRoundIconFilled
 import com.example.app.ui.components.ProfilePhotoViewer
+import com.example.app.ui.components.tabutInputColors
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -151,7 +151,7 @@ fun GroupCreateContent(
                     modifier = Modifier.fillMaxWidth().padding(top = 14.dp),
                     label = { Text("Invite") },
                     singleLine = true,
-                colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant, unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant),
+                colors = tabutInputColors(),
 )
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 10.dp)) }
                 Button(
@@ -179,10 +179,10 @@ fun GroupCreateContent(
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text("Group name") },
                     singleLine = true,
-                colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant, unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant),
+                colors = tabutInputColors(),
 )
                 Text("Members", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 18.dp, bottom = 6.dp))
-                OutlinedTextField(value = search, onValueChange = { search = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Search contacts") }, singleLine = true, colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant, unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant))
+                OutlinedTextField(value = search, onValueChange = { search = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Search contacts") }, singleLine = true, colors = tabutInputColors())
                 if (friends.isEmpty()) {
                     Text("Add contacts from New chat first, then create your group.", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 18.dp))
                 } else {
@@ -490,7 +490,7 @@ fun GroupInfoScreen(
         var draft by remember { mutableStateOf(value) }
         com.example.app.ui.components.TabutBottomSheet(onDismiss = { rename = null }) {
             com.example.app.ui.components.SheetTitle("Rename group")
-            OutlinedTextField(draft, { draft = it }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant, unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant))
+            OutlinedTextField(draft, { draft = it }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), colors = tabutInputColors())
             Spacer(Modifier.height(16.dp))
             com.example.app.ui.components.PillButton("Save", {
                 val text = draft.trim(); rename = null; if (text.isNotEmpty()) action { repository.renameGroup(groupId, text) }
@@ -502,7 +502,7 @@ fun GroupInfoScreen(
         var draft by remember { mutableStateOf("") }
         com.example.app.ui.components.TabutBottomSheet(onDismiss = { addMember = null }) {
             com.example.app.ui.components.SheetTitle("Add member")
-            OutlinedTextField(draft, { draft = it }, label = { Text("Search buddies or type a username") }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant, unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant))
+            OutlinedTextField(draft, { draft = it }, label = { Text("Search buddies or type a username") }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), colors = tabutInputColors())
             // Friend list: buddies can be added with one tap;
             // the field above also searches this list, and Add
             // still works for a username that is not a buddy.
@@ -577,7 +577,7 @@ fun GroupInfoScreen(
         var draft by remember(member) { mutableStateOf(details.nicknames[member.lowercase()] ?: "") }
         com.example.app.ui.components.TabutBottomSheet(onDismiss = { nicknameFor = null }) {
             com.example.app.ui.components.SheetTitle("Nickname for @$member")
-            OutlinedTextField(draft, { draft = it }, label = { Text("Nickname") }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant, unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant))
+            OutlinedTextField(draft, { draft = it }, label = { Text("Nickname") }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), colors = tabutInputColors())
             Text(
                 "Leave empty to remove the nickname. Everyone in the group sees it.",
                 color = MaterialTheme.colorScheme.onSurfaceVariant,

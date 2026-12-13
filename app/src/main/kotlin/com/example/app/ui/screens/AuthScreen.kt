@@ -27,8 +27,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.TextFieldDefaults
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -37,6 +35,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -62,6 +61,7 @@ import com.example.app.ui.components.TabutLogo
 import com.example.app.ui.theme.TabutColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import com.example.app.ui.components.tabutInputColors
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -82,9 +82,14 @@ fun AuthScreen(
     var checking by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
+    val pendingRecovery by auth.pendingRecovery.collectAsState()
 
-    LaunchedEffect(Unit) {
-        auth.session.collect { /* kept alive while auth screen is visible */ }
+    // Account created / logged in without recovery words:
+    // jump straight to the mandatory set-words step. This
+    // also covers relaunching into a saved session that
+    // never set words.
+    LaunchedEffect(pendingRecovery) {
+        if (pendingRecovery) step = 1
     }
 
     LaunchedEffect(username) {
@@ -111,7 +116,13 @@ fun AuthScreen(
             error = null
             runCatching { auth.authenticate(username, password) }
                 .onSuccess { result ->
-                    if (result.created) step = 1 else onSignedIn()
+                    // New account, or existing account with no
+                    // recovery words yet: set them first.
+                    if (result.created || auth.pendingRecovery.value) {
+                        step = 1
+                    } else {
+                        onSignedIn()
+                    }
                 }
                 .onFailure { error = it.message ?: "Could not reach the server. Try again." }
             busy = false
@@ -120,7 +131,10 @@ fun AuthScreen(
 
     fun saveWords() {
         val words = normalizeRecoveryWords(recoveryWords)
-        val validation = recoveryWordsError(words)
+        // Password confirms the change server-side. It is
+        // prefilled when just typed at login; after a
+        // relaunch into a saved session the user re-enters it.
+        val validation = passwordError(password) ?: recoveryWordsError(words)
         if (validation == null && words != normalizeRecoveryWords(confirmWords)) {
             error = "Recovery words do not match."
         } else if (validation != null) {
@@ -185,7 +199,7 @@ fun AuthScreen(
                         shape = MaterialTheme.shapes.medium,
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-                    colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant, unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant),
+                    colors = tabutInputColors(),
 )
                     Spacer(Modifier.height(12.dp))
                     OutlinedTextField(
@@ -204,7 +218,7 @@ fun AuthScreen(
                         keyboardActions = KeyboardActions(onDone = { submit() }),
                         shape = MaterialTheme.shapes.medium,
                         singleLine = true,
-                    colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant, unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant),
+                    colors = tabutInputColors(),
 )
                     error?.let {
                         Text(
@@ -233,7 +247,7 @@ fun AuthScreen(
                         modifier = Modifier.fillMaxWidth(),
                         shape = MaterialTheme.shapes.medium,
                         singleLine = true,
-                    colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant, unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant),
+                    colors = tabutInputColors(),
 )
                     Spacer(Modifier.height(12.dp))
                     OutlinedTextField(
@@ -243,7 +257,21 @@ fun AuthScreen(
                         modifier = Modifier.fillMaxWidth(),
                         shape = MaterialTheme.shapes.medium,
                         singleLine = true,
-                    colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant, unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant),
+                    colors = tabutInputColors(),
+)
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = { password = it.filter(Char::isDigit) },
+                        label = { Text("Your password") },
+                        leadingIcon = { Icon(Icons.Outlined.Lock, null) },
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { saveWords() }),
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = MaterialTheme.shapes.medium,
+                        singleLine = true,
+                    colors = tabutInputColors(),
 )
                     error?.let {
                         Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 12.dp))
@@ -278,15 +306,15 @@ fun RecoveryScreen(api: ApiClient, onBack: () -> Unit) {
                 "Enter your username, recovery words and a new password. Password recovery takes effect after 24 hours.",
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            OutlinedTextField(username, { username = it.lowercase() }, label = { Text("Username") }, singleLine = true, modifier = Modifier.fillMaxWidth(), colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant, unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant))
-            OutlinedTextField(words, { words = it }, label = { Text("Recovery words") }, singleLine = true, modifier = Modifier.fillMaxWidth(), colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant, unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant))
+            OutlinedTextField(username, { username = it.lowercase() }, label = { Text("Username") }, singleLine = true, modifier = Modifier.fillMaxWidth(), colors = tabutInputColors())
+            OutlinedTextField(words, { words = it }, label = { Text("Recovery words") }, singleLine = true, modifier = Modifier.fillMaxWidth(), colors = tabutInputColors())
             OutlinedTextField(
                 newPassword, { newPassword = it.filter(Char::isDigit) },
                 label = { Text("New password") }, singleLine = true,
                 visualTransformation = PasswordVisualTransformation(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                 modifier = Modifier.fillMaxWidth(),
-            colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant, unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant),
+            colors = tabutInputColors(),
 )
             message?.let {
                 Text(it, color = if (success) TabutColors.Success else MaterialTheme.colorScheme.error)

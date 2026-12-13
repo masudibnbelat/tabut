@@ -84,6 +84,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 fun TabutRoot(app: TabutApplication, inPip: Boolean = false) {
     val session by app.authRepository.session.collectAsState()
     val initialized by app.authRepository.initialized.collectAsState()
+    val pendingRecovery by app.authRepository.pendingRecovery.collectAsState()
     val mode by app.themeStore.mode.collectAsState(initial = com.example.app.data.local.AppThemeMode.LIGHT)
     val deepLink by app.deepLink.collectAsState()
     val repoOwner by app.chatRepository.owner.collectAsState()
@@ -419,9 +420,16 @@ fun TabutRoot(app: TabutApplication, inPip: Boolean = false) {
     BackHandler(enabled = session == null && (recoveryOpen || authOpen)) {
         if (recoveryOpen) recoveryOpen = false else authOpen = false
     }
+    // Recovery words are mandatory: Back cannot bypass the
+    // set-words step while it is pending.
+    BackHandler(enabled = pendingRecovery) { }
 
     val routeKey = when {
         !initialized -> "splash"
+        // Session exists but recovery words are not set yet
+        // (new account, or old account that never set them):
+        // hold on the auth screen's set-words step.
+        pendingRecovery -> "auth"
         session == null -> when {
             recoveryOpen -> "recovery"
             authOpen -> "auth"

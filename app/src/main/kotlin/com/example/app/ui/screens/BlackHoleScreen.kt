@@ -33,6 +33,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.app.ui.components.formatChatTime
 import kotlinx.coroutines.launch
+import com.example.app.ui.components.tabutInputColors
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -189,8 +190,8 @@ fun BlackHoleScreen(repository: ChatRepository, api: ApiClient, username: String
             com.example.app.ui.components.SheetTitle("Forgot Black Hole PIN")
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Enter your recovery words, then choose a new PIN.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                OutlinedTextField(words, { words = it }, label = { Text("Recovery words") }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant, unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant))
-                OutlinedTextField(newPin, { newPin = it.filter(Char::isDigit).take(4) }, singleLine = true, label = { Text("New 4-digit PIN") }, visualTransformation = PasswordVisualTransformation(), keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = KeyboardType.NumberPassword), modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant, unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant))
+                OutlinedTextField(words, { words = it }, label = { Text("Recovery words") }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), colors = tabutInputColors())
+                OutlinedTextField(newPin, { newPin = it.filter(Char::isDigit).take(4) }, singleLine = true, label = { Text("New 4-digit PIN") }, visualTransformation = PasswordVisualTransformation(), keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = KeyboardType.NumberPassword), modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), colors = tabutInputColors())
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }
             Spacer(Modifier.height(16.dp))

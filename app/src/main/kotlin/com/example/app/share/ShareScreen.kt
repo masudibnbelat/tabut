@@ -72,7 +72,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -123,6 +122,7 @@ import com.example.app.ui.theme.scaled
 import com.example.app.ui.theme.AppDimens
 import com.example.app.ui.theme.AppColors
 import kotlinx.coroutines.launch
+import com.example.app.ui.components.tabutInputColors
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -373,7 +373,7 @@ fun ShareScreen(
                                     minLines = 3,
                                     modifier = Modifier.fillMaxWidth().padding(top = 14.dp),
                                     shape = RoundedCornerShape(16.dp),
-                                colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant, unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant),
+                                colors = tabutInputColors(),
 )
                             }
                         }

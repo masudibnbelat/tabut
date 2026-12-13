@@ -62,8 +62,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.TextFieldDefaults
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -129,6 +127,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
+import com.example.app.ui.components.tabutInputColors
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -760,10 +759,7 @@ fun SettingsScreen(
             label = { Text("Name") },
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(16.dp),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-            ),
+            colors = tabutInputColors(),
         )
         Spacer(Modifier.height(12.dp))
         OutlinedTextField(
@@ -775,10 +771,7 @@ fun SettingsScreen(
                 ?: { Text("4-32 lowercase letters, digits, dots or underscores.") },
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(16.dp),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-            ),
+            colors = tabutInputColors(),
         )
         Spacer(Modifier.height(16.dp))
         PillButton("Save", {
@@ -808,7 +801,7 @@ fun SettingsScreen(
             supportingText = error?.let { { Text(it) } },
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(16.dp),
-        colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant, unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant),
+        colors = tabutInputColors(),
 )
         if (title == "Change username") {
             Text("4-32 lowercase letters, digits, dots or underscores.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

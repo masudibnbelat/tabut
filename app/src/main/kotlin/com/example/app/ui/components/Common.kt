@@ -317,6 +317,69 @@ fun SheetTitle(text: String) {
     )
 }
 
+/**
+ * Colours for every text input that sits in a sheet, dialog
+ * or card. The container is a recessed well
+ * (surfaceContainerLowest: page tone in dark, white in
+ * light) with a visible outline border, so the field always
+ * reads as a box of its own against the raised sheet tone
+ * (surfaceContainerHigh) behind it. The old surfaceVariant
+ * container was the exact same colour as the sheet in dark
+ * and AMOLED, so inputs blended in and only the text showed.
+ * Use this instead of hand-rolled field colours everywhere.
+ */
+@Composable
+fun tabutInputColors(): androidx.compose.material3.TextFieldColors {
+    val scheme = MaterialTheme.colorScheme
+    return androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+        focusedContainerColor = scheme.surfaceContainerLowest,
+        unfocusedContainerColor = scheme.surfaceContainerLowest,
+        disabledContainerColor = scheme.surfaceContainerLowest,
+        focusedBorderColor = scheme.primary,
+        unfocusedBorderColor = scheme.outline,
+        cursorColor = scheme.primary,
+        focusedTextColor = scheme.onSurface,
+        unfocusedTextColor = scheme.onSurface,
+        focusedLabelColor = scheme.primary,
+        unfocusedLabelColor = scheme.onSurfaceVariant,
+        focusedPlaceholderColor = scheme.onSurfaceVariant,
+        unfocusedPlaceholderColor = scheme.onSurfaceVariant,
+        focusedSupportingTextColor = scheme.onSurfaceVariant,
+        unfocusedSupportingTextColor = scheme.onSurfaceVariant,
+        focusedPrefixColor = scheme.onSurfaceVariant,
+        unfocusedPrefixColor = scheme.onSurfaceVariant,
+        focusedSuffixColor = scheme.onSurfaceVariant,
+        unfocusedSuffixColor = scheme.onSurfaceVariant,
+    )
+}
+
+/** Same recessed well for filled [androidx.compose.material3.TextField]s. */
+@Composable
+fun tabutFilledInputColors(): androidx.compose.material3.TextFieldColors {
+    val scheme = MaterialTheme.colorScheme
+    return androidx.compose.material3.TextFieldDefaults.colors(
+        focusedContainerColor = scheme.surfaceContainerLowest,
+        unfocusedContainerColor = scheme.surfaceContainerLowest,
+        disabledContainerColor = scheme.surfaceContainerLowest,
+        focusedIndicatorColor = Color.Transparent,
+        unfocusedIndicatorColor = Color.Transparent,
+        disabledIndicatorColor = Color.Transparent,
+        cursorColor = scheme.primary,
+        focusedTextColor = scheme.onSurface,
+        unfocusedTextColor = scheme.onSurface,
+        focusedLabelColor = scheme.primary,
+        unfocusedLabelColor = scheme.onSurfaceVariant,
+        focusedPlaceholderColor = scheme.onSurfaceVariant,
+        unfocusedPlaceholderColor = scheme.onSurfaceVariant,
+        focusedSupportingTextColor = scheme.onSurfaceVariant,
+        unfocusedSupportingTextColor = scheme.onSurfaceVariant,
+        focusedPrefixColor = scheme.onSurfaceVariant,
+        unfocusedPrefixColor = scheme.onSurfaceVariant,
+        focusedSuffixColor = scheme.onSurfaceVariant,
+        unfocusedSuffixColor = scheme.onSurfaceVariant,
+    )
+}
+
 /** "Off", "5 seconds", "1 minute", "2 hours", "90 days", "6 months", "1 year". */
 fun disappearingLabel(seconds: Int): String = when {
     seconds <= 0 -> "Off"
@@ -467,10 +530,7 @@ fun DisappearingTimerSheet(currentSeconds: Int, onDismiss: () -> Unit, onPick: (
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(16.dp),
-                            colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
-                                focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-                                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-                            ),
+                            colors = tabutInputColors(),
                         )
                         Spacer(Modifier.height(10.dp))
                         // Equal quarters so every unit fits on
@@ -1111,6 +1171,10 @@ fun SearchPill(
         modifier = modifier.fillMaxWidth().height(AppDimens.SearchHeight.scaled()),
         shape = RoundedCornerShape(AppDimens.RadiusPill),
         color = MaterialTheme.colorScheme.surfaceContainer,
+        // Hairline edge so the pill still reads as an input
+        // when it sits inside a sheet (forward picker), where
+        // its fill is close to the sheet tone.
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
     ) {
         Row(
             Modifier.fillMaxSize().padding(horizontal = 16.dp),

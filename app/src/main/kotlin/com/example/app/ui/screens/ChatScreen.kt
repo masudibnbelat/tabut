@@ -120,7 +120,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -183,6 +182,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import com.example.app.ui.components.clickableScale
+import com.example.app.ui.components.tabutFilledInputColors
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -712,7 +712,7 @@ fun ChatScreen(
         val target = selectedMessage
         com.example.app.ui.components.TabutBottomSheet(onDismiss = { showEditDialog = false }) {
             com.example.app.ui.components.SheetTitle("Edit message")
-            TextField(value = editText, onValueChange = { editText = it }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), colors = TextFieldDefaults.colors(focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant, unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant, focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent))
+            TextField(value = editText, onValueChange = { editText = it }, modifier = Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp)), shape = RoundedCornerShape(16.dp), colors = tabutFilledInputColors())
             Spacer(Modifier.height(16.dp))
             com.example.app.ui.components.PillButton("Save", {
                 val id = target?.id
@@ -2198,12 +2198,7 @@ private fun TextRepeaterSheet(onDismiss: () -> Unit, onInsert: (String) -> Unit)
         // sheet reads at a glance: what to type, how many
         // times, and what will land in the message box.
         val fieldShape = RoundedCornerShape(16.dp)
-        val fieldColors = TextFieldDefaults.colors(
-            focusedContainerColor = MaterialTheme.colorScheme.surface,
-            unfocusedContainerColor = MaterialTheme.colorScheme.surface,
-            focusedIndicatorColor = Color.Transparent,
-            unfocusedIndicatorColor = Color.Transparent,
-        )
+        val fieldColors = tabutFilledInputColors()
         Spacer(Modifier.height(16.dp))
         Text(
             "Text to repeat",
@@ -2215,7 +2210,7 @@ private fun TextRepeaterSheet(onDismiss: () -> Unit, onInsert: (String) -> Unit)
         TextField(
             value = repeatText,
             onValueChange = { repeatText = it },
-            modifier = Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.outlineVariant, fieldShape),
+            modifier = Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.outline, fieldShape),
             placeholder = { Text("Type the text…") },
             shape = fieldShape,
             minLines = 2,
@@ -2241,7 +2236,7 @@ private fun TextRepeaterSheet(onDismiss: () -> Unit, onInsert: (String) -> Unit)
             TextField(
                 value = repeatCount,
                 onValueChange = { repeatCount = it.filter { ch -> ch.isDigit() }.take(4) },
-                modifier = Modifier.weight(1f).border(1.dp, MaterialTheme.colorScheme.outlineVariant, fieldShape),
+                modifier = Modifier.weight(1f).border(1.dp, MaterialTheme.colorScheme.outline, fieldShape),
                 placeholder = { Text("10") },
                 shape = fieldShape,
                 singleLine = true,
@@ -2284,7 +2279,7 @@ private fun TextRepeaterSheet(onDismiss: () -> Unit, onInsert: (String) -> Unit)
         Box(
             Modifier.fillMaxWidth().clip(fieldShape)
                 .background(MaterialTheme.colorScheme.surface)
-                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, fieldShape)
+                .border(1.dp, MaterialTheme.colorScheme.outline, fieldShape)
                 .padding(horizontal = 14.dp, vertical = 12.dp),
         ) {
             if (repeatText.isBlank()) {
