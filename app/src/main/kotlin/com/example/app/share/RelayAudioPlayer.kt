@@ -53,6 +53,14 @@ object RelayAudioPlayer {
         return true
     }
 
+    /// Drops queued-but-unplayed chunks (speaker toggled
+    /// off): the track keeps running, so turning the
+    /// speaker back on resumes with fresh audio instead of
+    /// a stale backlog.
+    fun clearQueue() {
+        queue.clear()
+    }
+
     /// Flushes and releases the track. Idempotent.
     @Synchronized
     fun stop(): Boolean {

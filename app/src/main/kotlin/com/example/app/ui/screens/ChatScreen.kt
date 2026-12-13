@@ -1452,6 +1452,7 @@ fun ChatScreen(
     }
     if (photoManagerOpen) {
         PhotoManagerScreen(
+            topInset = true,
             onBack = { photoManagerOpen = false },
             onPick = { uri -> photoManagerOpen = false; handlePhotoPick(uri) },
             onSendSelected = { uris ->
@@ -1464,6 +1465,7 @@ fun ChatScreen(
     }
     if (videoManagerOpen) {
         VideoManagerScreen(
+            topInset = true,
             onBack = { videoManagerOpen = false },
             onSend = { uri -> videoManagerOpen = false; sendUri(uri) },
         )
@@ -1496,6 +1498,7 @@ fun ChatScreen(
             uri = uri,
             onBack = { editorUri = null },
             onSend = { bytes, name -> editorUri = null; sendBytes(bytes, "image/jpeg", name, MessageKind.IMAGE) },
+            topInset = true,
         )
     }
     if (drawingOpen) DrawingScreen(onBack = { drawingOpen = false }, onSend = { bytes ->

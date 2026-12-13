@@ -56,6 +56,8 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.VideocamOff
+import androidx.compose.material.icons.rounded.VolumeOff
+import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -134,6 +136,7 @@ fun ShareScreen(
     val elapsed by engine.elapsed.collectAsState()
     val videoOn by engine.videoOn.collectAsState()
     val micOn by engine.micOn.collectAsState()
+    val speakerOn by engine.speakerOn.collectAsState()
     val viewerName by engine.viewerName.collectAsState()
     val viewerCount by engine.viewerCount.collectAsState()
     val webViewerCount by engine.webViewerCount.collectAsState()
@@ -483,7 +486,7 @@ fun ShareScreen(
                             Spacer(Modifier.height(16.dp))
                             Row(
                                 Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterHorizontally),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 ControlCircle(
@@ -508,13 +511,19 @@ fun ShareScreen(
                                         active = true,
                                     ) { engine.switchCamera() }
                                 }
+                                ControlCircle(
+                                    icon = if (speakerOn) Icons.Rounded.VolumeUp else Icons.Rounded.VolumeOff,
+                                    label = if (speakerOn) "Speaker off" else "Speaker on",
+                                    shortLabel = "Speaker",
+                                    active = speakerOn,
+                                ) { engine.setSpeaker(!speakerOn) }
                                 Surface(
                                     shape = RoundedCornerShape(AppDimens.RadiusPill),
                                     color = destructiveRed(),
                                     modifier = Modifier.clickable { engine.stop() },
                                 ) {
                                     Row(
-                                        Modifier.padding(horizontal = 24.dp, vertical = 15.dp),
+                                        Modifier.padding(horizontal = 14.dp, vertical = 15.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         Icon(Icons.Rounded.Stop, null, Modifier.size(18.dp), tint = Color.White)
@@ -821,7 +830,7 @@ private fun ControlCircle(icon: ImageVector, label: String, shortLabel: String, 
         ) {
             Icon(
                 icon, label,
-                Modifier.padding(15.dp).size(24.dp),
+                Modifier.padding(13.dp).size(24.dp),
                 tint = if (active) Color.White else MaterialTheme.colorScheme.onSurface,
             )
         }

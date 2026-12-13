@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -129,9 +130,16 @@ private fun rememberMediaPermission(video: Boolean): Pair<Boolean, () -> Unit> {
 }
 
 @Composable
-private fun ManagerHeader(title: String, onBack: () -> Unit) {
+private fun ManagerHeader(title: String, onBack: () -> Unit, topInset: Boolean = false) {
+    // topInset: the inbox/group flows draw this manager as a
+    // full-screen overlay with no scaffold above it, so the
+    // header must clear the status bar itself — without it
+    // "Photos" slides up under the clock. Story/Settings
+    // already sit inside the home scaffold's top padding,
+    // so they pass false and no blank strip comes back.
     Row(
-        Modifier.fillMaxWidth().height(56.dp).padding(start = 4.dp, end = 18.dp),
+        (if (topInset) Modifier.statusBarsPadding() else Modifier)
+            .fillMaxWidth().height(56.dp).padding(start = 4.dp, end = 18.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         IconButton(
@@ -236,6 +244,7 @@ fun PhotoManagerScreen(
     // editor for the one selected photo. Other flows
     // (story/profile/group photo) keep tap = preview.
     onSendSelected: ((List<Uri>) -> Unit)? = null,
+    topInset: Boolean = false,
 ) {
     val context = LocalContext.current
     val (granted, request) = rememberMediaPermission(video = false)
@@ -273,6 +282,7 @@ fun PhotoManagerScreen(
             ManagerHeader(
                 title = if (folderOpen) selectedFolder ?: "Photos" else "Photos",
                 onBack = { if (folderOpen) folderOpen = false else onBack() },
+                topInset = topInset,
             )
             if (granted && !folderOpen) {
                 ManagerTabs(tab = tab, onTab = { tab = it })
@@ -437,7 +447,7 @@ private val MarkupColors = listOf(
 )
 
 @Composable
-fun PhotoEditorScreen(uri: Uri, onBack: () -> Unit, onSend: (ByteArray, String) -> Unit, confirmLabel: String? = null, squareCrop: Boolean = false) {
+fun PhotoEditorScreen(uri: Uri, onBack: () -> Unit, onSend: (ByteArray, String) -> Unit, confirmLabel: String? = null, squareCrop: Boolean = false, topInset: Boolean = false) {
     val context = LocalContext.current
     var bitmap by remember(uri) { mutableStateOf<Bitmap?>(null) }
     var loadFailed by remember(uri) { mutableStateOf(false) }
@@ -497,7 +507,8 @@ fun PhotoEditorScreen(uri: Uri, onBack: () -> Unit, onSend: (ByteArray, String) 
     Surface(Modifier.fillMaxSize(), color = Color.Black) {
         Column(Modifier.fillMaxSize()) {
             Row(
-                Modifier.fillMaxWidth().height(56.dp).padding(start = 4.dp, end = 10.dp),
+                (if (topInset) Modifier.statusBarsPadding() else Modifier)
+                    .fillMaxWidth().height(56.dp).padding(start = 4.dp, end = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IconButton(
@@ -852,7 +863,7 @@ private fun renderEditedPhoto(
 
 
 @Composable
-fun VideoManagerScreen(onBack: () -> Unit, onSend: (Uri) -> Unit) {
+fun VideoManagerScreen(onBack: () -> Unit, onSend: (Uri) -> Unit, topInset: Boolean = false) {
     val context = LocalContext.current
     val (granted, request) = rememberMediaPermission(video = true)
     val videos by com.example.app.data.local.DeviceMediaCache.videos.collectAsState()
@@ -880,7 +891,7 @@ fun VideoManagerScreen(onBack: () -> Unit, onSend: (Uri) -> Unit) {
     }
 
     preview?.let { video ->
-        VideoPreviewScreen(video, onBack = { preview = null }, onSend = { onSend(video.uri) })
+        VideoPreviewScreen(video, onBack = { preview = null }, onSend = { onSend(video.uri) }, topInset = topInset)
         return
     }
 
@@ -889,6 +900,7 @@ fun VideoManagerScreen(onBack: () -> Unit, onSend: (Uri) -> Unit) {
             ManagerHeader(
                 title = if (folderOpen) selectedFolder ?: "Videos" else "Videos",
                 onBack = { if (folderOpen) folderOpen = false else onBack() },
+                topInset = topInset,
             )
             if (granted && !folderOpen) {
                 ManagerTabs(tab = tab, onTab = { tab = it })
@@ -974,13 +986,14 @@ private fun VideoThumbnail(uri: Uri, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun VideoPreviewScreen(video: GalleryVideo, onBack: () -> Unit, onSend: () -> Unit) {
+private fun VideoPreviewScreen(video: GalleryVideo, onBack: () -> Unit, onSend: () -> Unit, topInset: Boolean = false) {
     var playing by remember { mutableStateOf(true) }
     var videoView by remember { mutableStateOf<VideoView?>(null) }
     Surface(Modifier.fillMaxSize(), color = Color.Black) {
         Column(Modifier.fillMaxSize()) {
             Row(
-                Modifier.fillMaxWidth().height(56.dp).padding(start = 4.dp, end = 18.dp),
+                (if (topInset) Modifier.statusBarsPadding() else Modifier)
+                    .fillMaxWidth().height(56.dp).padding(start = 4.dp, end = 18.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IconButton(

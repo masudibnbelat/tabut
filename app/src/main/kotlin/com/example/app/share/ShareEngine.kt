@@ -54,6 +54,11 @@ class ShareEngine(private val context: Context, private val token: String, priva
     val videoOn = _videoOn.asStateFlow()
     private val _micOn = MutableStateFlow(false)
     val micOn = _micOn.asStateFlow()
+    /** Whether the other side's voice is heard on this
+     * phone. On by default and reset for every share, so
+     * muting one share never silences the next. */
+    private val _speakerOn = MutableStateFlow(true)
+    val speakerOn = _speakerOn.asStateFlow()
     private val _viewerVideoOn = MutableStateFlow(false)
     val viewerVideoOn = _viewerVideoOn.asStateFlow()
     private val _viewerMicOn = MutableStateFlow(false)
@@ -106,6 +111,15 @@ class ShareEngine(private val context: Context, private val token: String, priva
     @Volatile private var lastFrameAt = 0L
     private var ready = java.util.concurrent.CompletableFuture<Unit>()
     private val sendExecutor = Executors.newSingleThreadExecutor()
+    // Frame decoding (remote picture + local preview) runs
+    // here, off the send executor: a slow JPEG decode used
+    // to stall encrypt/send and audio behind it, which
+    // read as a laggy share. Send order/seq stay on
+    // sendExecutor; decoding is stateless (newest remote
+    // frame only, preview drops while busy).
+    private val decodeExecutor = Executors.newSingleThreadExecutor()
+    @Volatile private var previewFrameCount = 0
+    @Volatile private var previewDecodeBusy = false
     private val client = OkHttpClient.Builder().pingInterval(20, TimeUnit.SECONDS).readTimeout(0, TimeUnit.SECONDS).build()
     private var startedAt = 0L
     private val ticker = Thread {
@@ -151,6 +165,7 @@ class ShareEngine(private val context: Context, private val token: String, priva
         qualityTier = if (com.example.app.util.DeviceProfile.isLowEnd(context)) 0 else 1
         sentVideoWindow = 0; droppedVideoWindow = 0; goodWindows = 0; windowStartedAt = 0L
         stopping = false; _error.value = null; _state.value = State.STARTING
+        _speakerOn.value = true
         _reconnecting.value = false; _networkQuality.value = com.example.app.data.model.NetworkQuality.SLOW
         lastFrameAt = 0L
         host = true
@@ -191,6 +206,7 @@ class ShareEngine(private val context: Context, private val token: String, priva
     suspend fun join(link: String) {
         stop()
         stopping = false; _error.value = null; _state.value = State.STARTING; host = false
+        _speakerOn.value = true
         _reconnecting.value = false; _networkQuality.value = com.example.app.data.model.NetworkQuality.SLOW
         lastFrameAt = 0L
         try {
@@ -368,13 +384,17 @@ class ShareEngine(private val context: Context, private val token: String, priva
         val expectedRole: Byte = if (host) 1 else 0
         if (data[0] != expectedRole) return
         lastFrameAt = System.currentTimeMillis()
+        // Speaker off: the other side's voice is dropped
+        // before decrypt, so it costs nothing and is never
+        // heard — host and viewer alike.
+        if (data.size > 1 && data[1].toInt() == 2 && !_speakerOn.value) return
         // Video: keep only the newest frame waiting to decode,
         // so a slow decode never builds a stale backlog.
         if (data.size > 1 && data[1].toInt() == 1) {
             pendingRemoteVideo = data
             if (!remoteDecodeScheduled) {
                 remoteDecodeScheduled = true
-                sendExecutor.execute {
+                decodeExecutor.execute {
                     while (true) {
                         val frame = pendingRemoteVideo ?: break
                         pendingRemoteVideo = null
@@ -407,8 +427,19 @@ class ShareEngine(private val context: Context, private val token: String, priva
     }
 
     override fun onVideo(jpeg: ByteArray, width: Int, height: Int) {
-        sendExecutor.execute {
-            runCatching { android.graphics.BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)?.let { _localFrame.value = it } }
+        // Local preview only: every second frame, decoded
+        // at half size on the decode executor. The full
+        // frame still goes out untouched — this just stops
+        // the preview stealing CPU from capture/encode.
+        if (++previewFrameCount % 2 == 0 && !previewDecodeBusy) {
+            previewDecodeBusy = true
+            decodeExecutor.execute {
+                runCatching {
+                    val options = BitmapFactory.Options().apply { inSampleSize = 2 }
+                    BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, options)?.let { _localFrame.value = it }
+                }
+                previewDecodeBusy = false
+            }
         }
         sendFrame(1, jpeg)
     }
@@ -472,7 +503,7 @@ class ShareEngine(private val context: Context, private val token: String, priva
                 }
                 droppedVideoWindow == 0 -> {
                     goodWindows++
-                    if (goodWindows >= 3 && qualityTier < 2) {
+                    if (goodWindows >= 2 && qualityTier < 2) {
                         qualityTier++
                         RelayCaptureService.setQualityTier(qualityTier)
                         goodWindows = 0
@@ -558,9 +589,16 @@ class ShareEngine(private val context: Context, private val token: String, priva
     }
     fun setMic(enabled: Boolean) { _micOn.value = enabled; RelayCaptureService.setMicEnabled(context, enabled); sendMediaState() }
     fun switchCamera() { RelayCaptureService.switchCamera() }
-    fun toggleSpeaker() { RelayAudioPlayer.useSpeaker = !RelayAudioPlayer.useSpeaker }
+    /** Speaker on/off for the other side's voice on this
+     * phone. Off also drops already-queued audio so the
+     * voice stops now, not after the backlog plays out. */
+    fun setSpeaker(on: Boolean) {
+        _speakerOn.value = on
+        if (!on) RelayAudioPlayer.clearQueue()
+    }
 
     fun stop() {
+        _speakerOn.value = true
         qualityTier = 1; sentVideoWindow = 0; droppedVideoWindow = 0; goodWindows = 0; windowStartedAt = 0L
         pendingRemoteVideo = null
         reconnectGeneration++

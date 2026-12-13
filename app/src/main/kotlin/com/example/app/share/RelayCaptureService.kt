@@ -267,11 +267,11 @@ class RelayCaptureService : Service() {
     private var mediaProjection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
     private var screenReader: ImageReader? = null
-    private var screenJpegQuality: Int = 55
+    private var screenJpegQuality: Int = 50
     private var screenTargetWidth: Int = 720
-    private var screenFrameIntervalMs: Long = 200L
+    private var screenFrameIntervalMs: Long = 140L
     private var screenLastSentAt: Long = 0L
-    private var screenEncodeScale: Float = 0.82f
+    private var screenEncodeScale: Float = 0.78f
     private var lastScreenHash: Int = 0
     private var hasScreenHash: Boolean = false
 
@@ -286,12 +286,12 @@ class RelayCaptureService : Service() {
                 cameraJpegQuality = 45; cameraFrameIntervalMs = 280L; cameraEncodeScale = 0.6f
             }
             2 -> {
-                screenJpegQuality = 68; screenFrameIntervalMs = 150L; screenEncodeScale = 1.0f
-                cameraJpegQuality = 65; cameraFrameIntervalMs = 166L; cameraEncodeScale = 1.0f
+                screenJpegQuality = 62; screenFrameIntervalMs = 110L; screenEncodeScale = 1.0f
+                cameraJpegQuality = 60; cameraFrameIntervalMs = 110L; cameraEncodeScale = 1.0f
             }
             else -> {
-                screenJpegQuality = 55; screenFrameIntervalMs = 200L; screenEncodeScale = 0.82f
-                cameraJpegQuality = 55; cameraFrameIntervalMs = 200L; cameraEncodeScale = 0.8f
+                screenJpegQuality = 50; screenFrameIntervalMs = 140L; screenEncodeScale = 0.78f
+                cameraJpegQuality = 50; cameraFrameIntervalMs = 140L; cameraEncodeScale = 0.76f
             }
         }
     }
@@ -300,10 +300,10 @@ class RelayCaptureService : Service() {
     private var cameraDevice: CameraDevice? = null
     private var captureSession: CameraCaptureSession? = null
     private var cameraReader: ImageReader? = null
-    private var cameraJpegQuality: Int = 55
+    private var cameraJpegQuality: Int = 50
     private var cameraTargetWidth: Int = 480
-    private var cameraFrameIntervalMs: Long = 200L
-    private var cameraEncodeScale: Float = 0.8f
+    private var cameraFrameIntervalMs: Long = 140L
+    private var cameraEncodeScale: Float = 0.76f
     private var cameraLastSentAt: Long = 0L
     private var cameraRotationDegrees: Int = 0
     private var cameraStarting: Boolean = false

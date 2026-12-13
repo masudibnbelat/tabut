@@ -662,6 +662,7 @@ fun GroupInfoScreen(
     }
     if (photoManagerOpen) {
         PhotoManagerScreen(
+            topInset = true,
             onBack = { photoManagerOpen = false },
             onPick = { uri -> photoManagerOpen = false; editorUri = uri },
         )
@@ -673,6 +674,7 @@ fun GroupInfoScreen(
             onSend = { bytes, _ -> editorUri = null; uploadEditedPhoto(bytes) },
             confirmLabel = "Set group photo",
             squareCrop = true,
+            topInset = true,
         )
     }
     if (showInvite) {
