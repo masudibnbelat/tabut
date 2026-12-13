@@ -306,6 +306,8 @@ class RelayCaptureService : Service() {
     private var cameraEncodeScale: Float = 0.76f
     private var cameraLastSentAt: Long = 0L
     private var cameraRotationDegrees: Int = 0
+    private var cameraSensorOrientation: Int = 0
+    private var cameraIsFront: Boolean = true
     private var cameraStarting: Boolean = false
     private var wakeLock: PowerManager.WakeLock? = null
 
@@ -944,26 +946,12 @@ class RelayCaptureService : Service() {
             }
             val chars = manager.getCameraCharacteristics(cameraId)
             val size = chooseCaptureSize(chars)
-            // Rotation for the JPEG frames (CalNyx formula):
-            // front = sensor + device, back = sensor - device.
-            val sensorOrientation = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0
-            @Suppress("DEPRECATION")
-            val rotation = (getSystemService(Context.WINDOW_SERVICE) as WindowManager)
-                .defaultDisplay.rotation
-            val deviceDegrees = when (rotation) {
-                Surface.ROTATION_0 -> 0
-                Surface.ROTATION_90 -> 90
-                Surface.ROTATION_180 -> 180
-                Surface.ROTATION_270 -> 270
-                else -> 0
-            }
-            cameraRotationDegrees = if (facingConstant(facing) ==
+            // Actual lens facing of the opened camera (the
+            // requested facing can fall back to another lens).
+            cameraSensorOrientation = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0
+            cameraIsFront = chars.get(CameraCharacteristics.LENS_FACING) ==
                 CameraCharacteristics.LENS_FACING_FRONT
-            ) {
-                (sensorOrientation + deviceDegrees) % 360
-            } else {
-                (sensorOrientation - deviceDegrees + 360) % 360
-            }
+            cameraRotationDegrees = currentCameraRotationDegrees()
             val reader = ImageReader.newInstance(
                 size.width, size.height, ImageFormat.YUV_420_888, 2,
             )
@@ -1095,6 +1083,39 @@ class RelayCaptureService : Service() {
         }
     }
 
+    /**
+     * Clockwise degrees Matrix.postRotate must turn the raw
+     * sensor buffer for an upright picture.
+     *
+     * The old code fed the JPEG-orientation value straight
+     * to postRotate: front portrait (sensor 270) rotated
+     * 270 clockwise, but the front buffer must turn 270
+     * COUNTERclockwise (= 90 clockwise) — exactly 180 out,
+     * so camera share showed upside down. Back portrait
+     * (sensor 90) was already right at 90 clockwise.
+     *
+     * Front: (360 - sensor - device) mod 360
+     * Back:  (sensor - device) mod 360
+     * Read per frame so turning the phone to landscape
+     * mid-share stays upright too.
+     */
+    private fun currentCameraRotationDegrees(): Int {
+        @Suppress("DEPRECATION")
+        val rotation = (getSystemService(Context.WINDOW_SERVICE) as WindowManager)
+            .defaultDisplay.rotation
+        val deviceDegrees = when (rotation) {
+            Surface.ROTATION_90 -> 90
+            Surface.ROTATION_180 -> 180
+            Surface.ROTATION_270 -> 270
+            else -> 0
+        }
+        return if (cameraIsFront) {
+            (360 - cameraSensorOrientation - deviceDegrees + 360) % 360
+        } else {
+            (cameraSensorOrientation - deviceDegrees + 360) % 360
+        }
+    }
+
     private fun cameraImageToJpeg(image: Image): JpegFrame? {
         return try {
             val nv21 = yuv420ToNv21(image) ?: return null
@@ -1106,6 +1127,7 @@ class RelayCaptureService : Service() {
                 out,
             )
             val jpeg = out.toByteArray()
+            cameraRotationDegrees = currentCameraRotationDegrees()
             if (cameraRotationDegrees == 0 && cameraEncodeScale >= 0.99f) {
                 JpegFrame(jpeg, image.width, image.height)
             } else {

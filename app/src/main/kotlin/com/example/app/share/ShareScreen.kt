@@ -1,6 +1,7 @@
 package com.example.app.share
 
 import android.Manifest
+import android.content.pm.PackageManager
 import android.content.Intent
 import android.media.projection.MediaProjectionManager
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -101,6 +102,7 @@ import androidx.compose.ui.unit.sp
 import com.example.app.data.model.Session
 import com.example.app.data.remote.ApiClient
 import com.example.app.data.repository.ChatRepository
+import com.example.app.ui.components.KeepScreenOn
 import com.example.app.ui.components.clickableScale
 import com.example.app.ui.theme.TabutColors
 import com.example.app.ui.theme.destructiveRed
@@ -137,6 +139,7 @@ fun ShareScreen(
     val videoOn by engine.videoOn.collectAsState()
     val micOn by engine.micOn.collectAsState()
     val speakerOn by engine.speakerOn.collectAsState()
+    val remoteVideoOn by engine.remoteVideoOn.collectAsState()
     val viewerName by engine.viewerName.collectAsState()
     val viewerCount by engine.viewerCount.collectAsState()
     val webViewerCount by engine.webViewerCount.collectAsState()
@@ -151,6 +154,8 @@ fun ShareScreen(
     var link by remember { mutableStateOf(initialLink) }
     var message by remember { mutableStateOf<String?>(null) }
     var pendingCameraStart by remember { mutableStateOf(false) }
+    var pendingCameraOn by remember { mutableStateOf(false) }
+    var pendingMicOn by remember { mutableStateOf(false) }
     var starting by remember { mutableStateOf(false) }
 
     val projection = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -163,6 +168,19 @@ fun ShareScreen(
     }
     val permissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { grants ->
         when {
+            pendingCameraOn -> {
+                // Viewer (or host) turning Camera on mid-share:
+                // publish only with the permission, otherwise
+                // the capture service errors and kills the share.
+                pendingCameraOn = false
+                if (grants[Manifest.permission.CAMERA] == true) engine.setVideo(true)
+                else message = "Camera permission is required to show your camera."
+            }
+            pendingMicOn -> {
+                pendingMicOn = false
+                if (grants[Manifest.permission.RECORD_AUDIO] == true) engine.setMic(true)
+                else message = "Microphone permission is required to talk."
+            }
             pendingScreenStart -> {
                 // Mic decided (granted or not) — now ask for the screen.
                 pendingScreenStart = false
@@ -210,9 +228,20 @@ fun ShareScreen(
     val isHost = share?.host == true
     val live = state == ShareEngine.State.LIVE
     val inSession = share != null && (live || state == ShareEngine.State.STARTING)
+    // Watching (or hosting) a camera/screen share: the screen
+    // must not time out and go dark mid-share. Held only
+    // while this screen is visible and the session is
+    // starting/live — Back, Stop, end or error releases it.
+    // Keyed on the engine state, not inSession: the session
+    // object lands a moment after STARTING begins.
+    KeepScreenOn(state == ShareEngine.State.STARTING || live)
+    // The live session's kind wins: joining a camera share
+    // by link must lay out as camera even though the local
+    // kind picker still says screen.
+    val sessionKind = share?.kind ?: kind
     val title = when {
         joining && !inSession -> "Join a share"
-        kind == "camera" -> "Camera Share"
+        sessionKind == "camera" -> "Camera Share"
         else -> "Screen Share"
     }
 
@@ -298,7 +327,17 @@ fun ShareScreen(
                         // (While this very screen is front, the
                         // preview mirrors it; in any other app
                         // it shows that app.)
+                        // Camera share: while the opposite
+                        // camera is on, they fill the preview
+                        // BIG and there is no self view at all.
+                        // Until then you see yourself (host),
+                        // or the host (viewer). Screen share
+                        // keeps its old layout exactly.
+                        val oppositeFrame = if (isHost) viewer else remote
                         val frame = when {
+                            sessionKind == "camera" && remoteVideoOn && oppositeFrame != null -> oppositeFrame
+                            sessionKind == "camera" && isHost -> local
+                            sessionKind == "camera" -> if (videoOn) local else remote
                             isHost -> local ?: viewer
                             else -> remote
                         }
@@ -317,7 +356,7 @@ fun ShareScreen(
                                     } else if (frame != null) {
                                         Modifier.height(previewMaxHeight)
                                     } else {
-                                        Modifier.aspectRatio(if (isHost && kind == "screen") 1.35f else 1.02f)
+                                        Modifier.aspectRatio(if (isHost && sessionKind == "screen") 1.35f else 1.02f)
                                     },
                                 )
                                 .clip(RoundedCornerShape(AppDimens.RadiusMd.scaled()))
@@ -331,20 +370,20 @@ fun ShareScreen(
                                     Image(frameBitmap, "Live share", Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
                                 }
                                 state == ShareEngine.State.ENDED -> PreviewPlaceholder(
-                                    icon = if (kind == "camera") Icons.Rounded.VideocamOff else Icons.Rounded.Monitor,
+                                    icon = if (sessionKind == "camera") Icons.Rounded.VideocamOff else Icons.Rounded.Monitor,
                                     title = "Share ended",
                                 )
                                 starting || state == ShareEngine.State.STARTING -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                     CircularProgressIndicator(color = Color.White, modifier = Modifier.size(32.dp))
                                     Text("Connecting…", color = Color(0xFFC7C7CC), fontSize = 14.sp, modifier = Modifier.padding(top = 14.dp))
                                 }
-                                live && isHost && kind == "screen" -> PreviewPlaceholder(
+                                live && isHost && sessionKind == "screen" -> PreviewPlaceholder(
                                     icon = Icons.Rounded.Monitor,
                                     title = "Sharing your screen",
                                     subtitle = "Viewers see your screen. Switch to any app — the share keeps running.",
                                 )
                                 inSession -> PreviewPlaceholder(
-                                    icon = if (kind == "camera") Icons.Rounded.Videocam else Icons.Rounded.Monitor,
+                                    icon = if (sessionKind == "camera") Icons.Rounded.Videocam else Icons.Rounded.Monitor,
                                     title = if (isHost) "Waiting for a viewer" else "Connecting",
                                     // Joined the room but no frame yet:
                                     // the host created a link without
@@ -357,12 +396,12 @@ fun ShareScreen(
                                     },
                                 )
                                 else -> PreviewPlaceholder(
-                                    icon = if (kind == "camera") Icons.Rounded.Videocam else Icons.Rounded.Monitor,
-                                    title = if (kind == "camera") "Camera preview" else "Screen preview",
+                                    icon = if (sessionKind == "camera") Icons.Rounded.Videocam else Icons.Rounded.Monitor,
+                                    title = if (sessionKind == "camera") "Camera preview" else "Screen preview",
                                 )
                             }
                             val viewerFrame = viewer
-                            if (isHost && viewerFrame != null) {
+                            if (sessionKind != "camera" && isHost && viewerFrame != null) {
                                 Box(
                                     Modifier.align(Alignment.BottomEnd).padding(12.dp).size(84.dp, 112.dp)
                                         .clip(RoundedCornerShape(14.dp)).border(0.5.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(14.dp)).background(Color.DarkGray),
@@ -494,16 +533,30 @@ fun ShareScreen(
                                     label = if (micOn) "Mute mic" else "Unmute mic",
                                     shortLabel = "Mic",
                                     active = micOn,
-                                ) { engine.setMic(!micOn) }
-                                if (kind == "camera" || !isHost) {
+                                ) {
+                                    if (!micOn && context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                                        pendingMicOn = true
+                                        permissions.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+                                    } else {
+                                        engine.setMic(!micOn)
+                                    }
+                                }
+                                if (sessionKind == "camera" || !isHost) {
                                     ControlCircle(
                                         icon = if (videoOn) Icons.Rounded.Videocam else Icons.Rounded.VideocamOff,
                                         label = if (videoOn) "Camera off" else "Camera on",
                                         shortLabel = "Camera",
                                         active = videoOn,
-                                    ) { engine.setVideo(!videoOn) }
+                                    ) {
+                                        if (!videoOn && context.checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                                            pendingCameraOn = true
+                                            permissions.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO))
+                                        } else {
+                                            engine.setVideo(!videoOn)
+                                        }
+                                    }
                                 }
-                                if (kind == "camera") {
+                                if (sessionKind == "camera" && videoOn) {
                                     ControlCircle(
                                         icon = Icons.Rounded.Cameraswitch,
                                         label = "Switch camera",

@@ -81,6 +81,7 @@ import com.example.app.call.CallPhase
 import com.example.app.call.CallState
 import com.example.app.call.LiveKitCallManager
 import com.example.app.ui.components.AvatarImage
+import com.example.app.ui.components.KeepScreenOn
 import com.example.app.ui.components.clickableScale
 import com.example.app.ui.theme.AppColors
 import com.example.app.ui.theme.scaled
@@ -104,6 +105,17 @@ private val CallControlBgVideo = AppColors.DarkSurface
 fun CallScreen(state: CallState, manager: LiveKitCallManager, onMinimize: () -> Unit = {}, pipMode: Boolean = false, showTimer: Boolean = true, autoAnswer: Boolean = false) {
     val context = LocalContext.current
     val incoming = state.phase == CallPhase.INCOMING
+    // Video call on screen (ringing, connecting or connected,
+    // PiP included): the display must not time out mid-call.
+    // Gated on the call being a video call, so an audio call
+    // at the ear is untouched — proximity still blanks it.
+    // A video call with both cameras off still holds it:
+    // the user is watching this screen either way.
+    KeepScreenOn(
+        state.video &&
+            state.phase != CallPhase.IDLE &&
+            state.phase != CallPhase.ENDED,
+    )
     var audioSheetOpen by remember { mutableStateOf(false) }
     val requestPermissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted ->
         if (granted.values.all { it }) {

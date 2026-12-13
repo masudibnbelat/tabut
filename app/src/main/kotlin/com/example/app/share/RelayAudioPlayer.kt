@@ -14,22 +14,23 @@ import java.util.concurrent.TimeUnit
 /// playAudio method. Chunks land in a bounded queue and a
 /// dedicated writer thread feeds an AudioTrack in MODE_STREAM.
 ///
-/// The queue is capped (~1 second): when the network bursts
+/// The queue is capped (~0.5 second): when the network bursts
 /// faster than real time, the OLDEST chunks are dropped
 /// instead of letting playback lag grow — for live voice a
 /// short skip beats drifting seconds behind.
 ///
-/// USAGE_VOICE_COMMUNICATION / CONTENT_TYPE_SPEECH so the
-/// existing "tabut/audio" route enforcement (earpiece /
-/// speaker / headset, MODE_IN_COMMUNICATION) governs this
-/// playback exactly like call audio.
+/// USAGE_MEDIA / CONTENT_TYPE_SPEECH at full track volume:
+/// share voice rides the media volume, so headphones and
+/// the loudspeaker are properly loud. It used to ride
+/// USAGE_VOICE_COMMUNICATION (call/earpiece volume), which
+/// was very quiet on headphones. This player is share-only
+/// (calls have their own audio path), so nothing else
+/// changes volume behaviour.
 object RelayAudioPlayer {
-
-    @Volatile var useSpeaker = false
 
     private const val TAG = "RelayAudioPlayer"
     private const val SAMPLE_RATE = 16000
-    private const val MAX_QUEUED_CHUNKS = 25 // ~1 s of 40 ms chunks
+    private const val MAX_QUEUED_CHUNKS = 12 // ~0.5 s of 40 ms chunks
 
     private val queue = LinkedBlockingQueue<ByteArray>()
 
@@ -99,11 +100,11 @@ object RelayAudioPlayer {
                 AudioFormat.CHANNEL_OUT_MONO,
                 AudioFormat.ENCODING_PCM_16BIT,
             )
-            val bufferSize = maxOf(minBuffer, 1280 * 5) // ~200 ms floor
+            val bufferSize = maxOf(minBuffer, 1280 * 3 + 640) // ~140 ms floor
             val newTrack = AudioTrack.Builder()
                 .setAudioAttributes(
                     AudioAttributes.Builder()
-                        .setUsage(if (useSpeaker) AudioAttributes.USAGE_MEDIA else AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                         .build(),
                 )
@@ -126,6 +127,7 @@ object RelayAudioPlayer {
                 return false
             }
             track = newTrack
+            runCatching { newTrack.setVolume(1.0f) }
             newTrack.play()
             running = true
             writerThread = Thread({ writerLoop(newTrack) }, "RelayAudioWriter").apply {

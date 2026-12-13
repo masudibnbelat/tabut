@@ -26,7 +26,7 @@ import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
 /** Drop a video frame when more than this many bytes are still queued on the socket. */
-private const val MAX_QUEUED_VIDEO_BYTES = 96L * 1024L
+private const val MAX_QUEUED_VIDEO_BYTES = 64L * 1024L
 
 /** Encrypted JPEG/PCM relay transport; the server never receives a media key. */
 class ShareEngine(private val context: Context, private val token: String, private val api: ApiClient, private val username: String, private val onInvite: (String, JSONObject) -> Unit) : RelayFrameListener {
@@ -63,6 +63,13 @@ class ShareEngine(private val context: Context, private val token: String, priva
     val viewerVideoOn = _viewerVideoOn.asStateFlow()
     private val _viewerMicOn = MutableStateFlow(false)
     val viewerMicOn = _viewerMicOn.asStateFlow()
+    /** The opposite side's camera is sending right now
+     * (peer media-state and/or frames arriving). Camera
+     * share shows the opposite person big while this is
+     * true, and your own picture while it is not. */
+    private val _remoteVideoOn = MutableStateFlow(false)
+    val remoteVideoOn = _remoteVideoOn.asStateFlow()
+    @Volatile private var lastRemoteVideoAt = 0L
     private val _viewerName = MutableStateFlow("")
     val viewerName = _viewerName.asStateFlow()
     private val _viewerCount = MutableStateFlow(0)
@@ -118,6 +125,11 @@ class ShareEngine(private val context: Context, private val token: String, priva
     // sendExecutor; decoding is stateless (newest remote
     // frame only, preview drops while busy).
     private val decodeExecutor = Executors.newSingleThreadExecutor()
+    // Voice crypto gets its own lane: audio encrypt/decrypt
+    // used to queue behind big video frames on sendExecutor,
+    // which made speech arrive late and stutter. One thread
+    // keeps audio order (and its seq counter) intact.
+    private val audioExecutor = Executors.newSingleThreadExecutor()
     @Volatile private var previewFrameCount = 0
     @Volatile private var previewDecodeBusy = false
     private val client = OkHttpClient.Builder().pingInterval(20, TimeUnit.SECONDS).readTimeout(0, TimeUnit.SECONDS).build()
@@ -127,6 +139,17 @@ class ShareEngine(private val context: Context, private val token: String, priva
             if (_state.value == State.LIVE) {
                 _elapsed.value = (System.currentTimeMillis() - startedAt) / 1000
                 updateViewerQuality()
+                // Camera share: opposite frames stopped for
+                // ~3 s (camera off, left, link died) — fall
+                // back to your own picture instead of a
+                // frozen opposite face. Screen share keeps
+                // its last frame, as before.
+                if (_remoteVideoOn.value && _session.value?.kind == "camera" &&
+                    lastRemoteVideoAt != 0L && System.currentTimeMillis() - lastRemoteVideoAt > 3_000L
+                ) {
+                    _remoteVideoOn.value = false
+                    if (host) { _viewerFrame.value = null; _viewerVideoOn.value = false } else _remoteFrame.value = null
+                }
             }
             Thread.sleep(500)
         }
@@ -166,6 +189,9 @@ class ShareEngine(private val context: Context, private val token: String, priva
         sentVideoWindow = 0; droppedVideoWindow = 0; goodWindows = 0; windowStartedAt = 0L
         stopping = false; _error.value = null; _state.value = State.STARTING
         _speakerOn.value = true
+        _videoOn.value = kindName == "camera"
+        _micOn.value = false
+        _remoteVideoOn.value = false; lastRemoteVideoAt = 0L
         _reconnecting.value = false; _networkQuality.value = com.example.app.data.model.NetworkQuality.SLOW
         lastFrameAt = 0L
         host = true
@@ -207,6 +233,13 @@ class ShareEngine(private val context: Context, private val token: String, priva
         stop()
         stopping = false; _error.value = null; _state.value = State.STARTING; host = false
         _speakerOn.value = true
+        // Viewer camera starts OFF (truthful button): the
+        // old default said on while nothing was publishing,
+        // so the host never saw the viewer until an
+        // off->on toggle. Tapping Camera on publishes.
+        _videoOn.value = false
+        _micOn.value = false
+        _remoteVideoOn.value = false; lastRemoteVideoAt = 0L
         _reconnecting.value = false; _networkQuality.value = com.example.app.data.model.NetworkQuality.SLOW
         lastFrameAt = 0L
         try {
@@ -364,12 +397,26 @@ class ShareEngine(private val context: Context, private val token: String, priva
                 _viewerCount.value = msg.optInt("count")
                 _webViewerCount.value = msg.optInt("web_count")
                 _appViewerCount.value = msg.optInt("app_count")
-                if (msg.optInt("count") == 0) { _viewerName.value = ""; _viewerFrame.value = null; _viewerVideoOn.value = false; _viewerMicOn.value = false }
-                if (msg.optInt("app_count") == 0) { _viewerFrame.value = null; _viewerVideoOn.value = false; _viewerMicOn.value = false }
+                // Clear only when NO viewer of any kind remains;
+                // a publishing link (web) viewer counts too.
+                if (msg.optInt("count") == 0) { _viewerName.value = ""; _viewerFrame.value = null; _viewerVideoOn.value = false; _viewerMicOn.value = false; if (host) _remoteVideoOn.value = false }
             }
             "peer-joined" -> if (host) _viewerName.value = msg.optString("username")
-            "peer-left" -> if (host) { _viewerName.value = ""; _viewerFrame.value = null; _viewerVideoOn.value = false; _viewerMicOn.value = false }
-            "peer-media" -> if (host) { _viewerVideoOn.value = msg.optBoolean("video"); _viewerMicOn.value = msg.optBoolean("mic"); if (!_viewerVideoOn.value) _viewerFrame.value = null }
+            "peer-left" -> if (host) { _viewerName.value = ""; _viewerFrame.value = null; _viewerVideoOn.value = false; _viewerMicOn.value = false; _remoteVideoOn.value = false }
+            "peer-media" -> {
+                // Media-state carries the opposite camera
+                // on/off both ways; frame arrival (onBinary)
+                // backs it up where the server only relays
+                // it to the host.
+                _remoteVideoOn.value = msg.optBoolean("video")
+                if (msg.optBoolean("video")) lastRemoteVideoAt = System.currentTimeMillis()
+                if (host) {
+                    _viewerVideoOn.value = msg.optBoolean("video"); _viewerMicOn.value = msg.optBoolean("mic")
+                    if (!_viewerVideoOn.value) _viewerFrame.value = null
+                } else if (!msg.optBoolean("video") && _session.value?.kind == "camera") {
+                    _remoteFrame.value = null
+                }
+            }
             "ended" -> if (!stopping) {
                 reconnectGeneration++
                 _reconnecting.value = false
@@ -391,6 +438,8 @@ class ShareEngine(private val context: Context, private val token: String, priva
         // Video: keep only the newest frame waiting to decode,
         // so a slow decode never builds a stale backlog.
         if (data.size > 1 && data[1].toInt() == 1) {
+            lastRemoteVideoAt = System.currentTimeMillis()
+            _remoteVideoOn.value = true
             pendingRemoteVideo = data
             if (!remoteDecodeScheduled) {
                 remoteDecodeScheduled = true
@@ -414,11 +463,11 @@ class ShareEngine(private val context: Context, private val token: String, priva
             }
             return
         }
-        sendExecutor.execute {
-            runCatching {
-                // Raw PCM16LE, same as video: no kind byte
-                // inside the plaintext (v3.15.7).
-                if (data.size > 1 && data[1].toInt() == 2) {
+        if (data.size > 1 && data[1].toInt() == 2) {
+            audioExecutor.execute {
+                runCatching {
+                    // Raw PCM16LE, same as video: no kind byte
+                    // inside the plaintext (v3.15.7).
                     val clear = decrypt(data.copyOfRange(1, data.size)) ?: return@execute
                     RelayAudioPlayer.play(clear)
                 }
@@ -443,7 +492,26 @@ class ShareEngine(private val context: Context, private val token: String, priva
         }
         sendFrame(1, jpeg)
     }
-    override fun onAudio(pcm: ByteArray) { if (_micOn.value) sendFrame(2, pcm) }
+    override fun onAudio(pcm: ByteArray) {
+        if (!_micOn.value) return
+        // Share mic was very quiet on the other side:
+        // ~x1.8 software gain with soft clipping, here on
+        // the share-only path (voice notes never pass
+        // through this engine). AEC/NS/AGC stay as they are.
+        var i = 0
+        while (i + 1 < pcm.size) {
+            var sample = ((pcm[i + 1].toInt() shl 8) or (pcm[i].toInt() and 0xFF))
+            if (sample >= 32768) sample -= 65536
+            var boosted = (sample * 1.8f).toInt()
+            if (boosted > 28000) boosted = 28000 + ((boosted - 28000) * 0.2f).toInt()
+            if (boosted < -28000) boosted = -28000 + ((boosted + 28000) * 0.2f).toInt()
+            boosted = boosted.coerceIn(-32768, 32767)
+            pcm[i] = (boosted and 0xFF).toByte()
+            pcm[i + 1] = ((boosted shr 8) and 0xFF).toByte()
+            i += 2
+        }
+        sendFrame(2, pcm)
+    }
     override fun onMicLevel(level: Double) = Unit
     override fun onError(message: String) { _error.value = message; _state.value = State.ERROR; releaseCapture() }
     override fun onVideoStarted(kind: String) { val pending = captureStart ?: return; if (pending.kind == kind && !pending.result.isDone) pending.result.complete(null) }
@@ -455,7 +523,9 @@ class ShareEngine(private val context: Context, private val token: String, priva
         // stale on arrival — drop it here instead of queueing
         // a burst the viewer would have to skip through.
         if (_reconnecting.value) return
-        sendExecutor.execute {
+        // Voice never queues behind video encrypt again.
+        val executor = if (kind == 2) audioExecutor else sendExecutor
+        executor.execute {
             val secret = key ?: return@execute
             // Backpressure: if the socket still holds unsent
             // bytes, this video frame is already stale — drop
@@ -599,6 +669,9 @@ class ShareEngine(private val context: Context, private val token: String, priva
 
     fun stop() {
         _speakerOn.value = true
+        _videoOn.value = false
+        _micOn.value = false
+        _remoteVideoOn.value = false; lastRemoteVideoAt = 0L
         qualityTier = 1; sentVideoWindow = 0; droppedVideoWindow = 0; goodWindows = 0; windowStartedAt = 0L
         pendingRemoteVideo = null
         reconnectGeneration++
