@@ -308,6 +308,7 @@ class RelayCaptureService : Service() {
     private var cameraRotationDegrees: Int = 0
     private var cameraSensorOrientation: Int = 0
     private var cameraIsFront: Boolean = true
+    private var cameraRotationLogged: Boolean = false
     private var cameraStarting: Boolean = false
     private var wakeLock: PowerManager.WakeLock? = null
 
@@ -951,6 +952,9 @@ class RelayCaptureService : Service() {
             cameraSensorOrientation = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0
             cameraIsFront = chars.get(CameraCharacteristics.LENS_FACING) ==
                 CameraCharacteristics.LENS_FACING_FRONT
+            // One rotation log per camera open (switchCamera
+            // reopens through here, so the guard resets too).
+            cameraRotationLogged = false
             cameraRotationDegrees = currentCameraRotationDegrees()
             val reader = ImageReader.newInstance(
                 size.width, size.height, ImageFormat.YUV_420_888, 2,
@@ -1087,15 +1091,13 @@ class RelayCaptureService : Service() {
      * Clockwise degrees Matrix.postRotate must turn the raw
      * sensor buffer for an upright picture.
      *
-     * The old code fed the JPEG-orientation value straight
-     * to postRotate: front portrait (sensor 270) rotated
-     * 270 clockwise, but the front buffer must turn 270
-     * COUNTERclockwise (= 90 clockwise) — exactly 180 out,
-     * so camera share showed upside down. Back portrait
-     * (sensor 90) was already right at 90 clockwise.
-     *
-     * Front: (360 - sensor - device) mod 360
-     * Back:  (sensor - device) mod 360
+     * Documented formula — front: (360 - sensor - device),
+     * back: (sensor - device) — was verified WRONG by
+     * exactly 180 on the user's Realme phones (v3.16.10,
+     * portrait, BOTH front and back upside down): their
+     * HAL/sensor reporting sits 180 from the documented
+     * assumption. Empirical fix: +180 on both facings,
+     * deviceDegrees kept so landscape still tracks.
      * Read per frame so turning the phone to landscape
      * mid-share stays upright too.
      */
@@ -1109,11 +1111,22 @@ class RelayCaptureService : Service() {
             Surface.ROTATION_270 -> 270
             else -> 0
         }
-        return if (cameraIsFront) {
+        val documented = if (cameraIsFront) {
             (360 - cameraSensorOrientation - deviceDegrees + 360) % 360
         } else {
             (cameraSensorOrientation - deviceDegrees + 360) % 360
         }
+        val rotationDegrees = (documented + 180) % 360
+        if (!cameraRotationLogged) {
+            cameraRotationLogged = true
+            Log.i(
+                TAG,
+                "camera rotation facing=${if (cameraIsFront) "front" else "back"} " +
+                    "sensor=$cameraSensorOrientation device=$deviceDegrees " +
+                    "final=$rotationDegrees",
+            )
+        }
+        return rotationDegrees
     }
 
     private fun cameraImageToJpeg(image: Image): JpegFrame? {
