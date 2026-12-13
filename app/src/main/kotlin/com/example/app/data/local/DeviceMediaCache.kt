@@ -81,7 +81,7 @@ object DeviceMediaCache {
 
     /** Loads the persisted cache, then refreshes whatever is
      * stale or empty in the background. Safe to call often. */
-    fun warmUp(context: Context, force: Boolean = false) {
+    fun warmUp(context: Context, force: Boolean = false, forcePhotos: Boolean = false, forceVideos: Boolean = false) {
         val app = context.applicationContext
         if (!loaded) {
             loaded = true
@@ -98,23 +98,27 @@ object DeviceMediaCache {
                 _scanningDocs.value = false
             }
         }
-        if (photosGranted(app) && !_scanningPhotos.value && (force || _photos.value.isEmpty() || now - photosScannedAt > STALE_MS)) {
+        if (photosGranted(app) && !_scanningPhotos.value && (force || forcePhotos || _photos.value.isEmpty() || now - photosScannedAt > STALE_MS)) {
             _scanningPhotos.value = true
             scope.launch {
                 val photos = loadGalleryPhotos(app)
-                _photos.value = photos
+                if (photos.isNotEmpty() || _photos.value.isEmpty()) {
+                    _photos.value = photos
+                    persistPhotos(app, photos)
+                }
                 photosScannedAt = System.currentTimeMillis()
-                persistPhotos(app, photos)
                 _scanningPhotos.value = false
             }
         }
-        if (videosGranted(app) && !_scanningVideos.value && (force || _videos.value.isEmpty() || now - videosScannedAt > STALE_MS)) {
+        if (videosGranted(app) && !_scanningVideos.value && (force || forceVideos || _videos.value.isEmpty() || now - videosScannedAt > STALE_MS)) {
             _scanningVideos.value = true
             scope.launch {
                 val videos = loadGalleryVideos(app)
-                _videos.value = videos
+                if (videos.isNotEmpty() || _videos.value.isEmpty()) {
+                    _videos.value = videos
+                    persistVideos(app, videos)
+                }
                 videosScannedAt = System.currentTimeMillis()
-                persistVideos(app, videos)
                 _scanningVideos.value = false
             }
         }
@@ -184,7 +188,7 @@ object DeviceMediaCache {
                 arrayOf(MediaStore.Images.Media._ID, MediaStore.Images.Media.DISPLAY_NAME, "bucket_display_name"),
                 null,
                 null,
-                "${MediaStore.Images.Media.DATE_ADDED} DESC",
+                "${MediaStore.Images.Media.DATE_ADDED} DESC, ${MediaStore.Images.Media._ID} DESC",
             )?.use { cursor ->
                 val idCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
                 val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DISPLAY_NAME)
@@ -210,7 +214,7 @@ object DeviceMediaCache {
                 arrayOf(MediaStore.Video.Media._ID, MediaStore.Video.Media.DISPLAY_NAME, MediaStore.Video.Media.DURATION, "bucket_display_name"),
                 null,
                 null,
-                "${MediaStore.Video.Media.DATE_ADDED} DESC",
+                "${MediaStore.Video.Media.DATE_ADDED} DESC, ${MediaStore.Video.Media._ID} DESC",
             )?.use { cursor ->
                 val idCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media._ID)
                 val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DISPLAY_NAME)

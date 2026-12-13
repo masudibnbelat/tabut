@@ -788,9 +788,19 @@ class E2eeService(
         var x3dhRoot: ByteArray? = null
         var x3dhDh3: ByteArray? = null
         if (isV3) {
-            val result = x3dhReceiverSecret(Base64.decode(peerKey, Base64.DEFAULT), senderDh, spkId, opkId)
-            x3dhRoot = hkdf(result.first, null, "tabut-ratchet-root-v2".toByteArray(), 32)
-            x3dhDh3 = result.second
+            // A redelivered init frame (ack lost when the
+            // phone was killed) names an already-consumed
+            // one-time prekey. That must not throw before
+            // the current/retired sessions get their trial:
+            // the session that first read it can still read
+            // its neighbours, and a readable stored copy
+            // makes the duplicate a no-op upstream.
+            runCatching {
+                x3dhReceiverSecret(Base64.decode(peerKey, Base64.DEFAULT), senderDh, spkId, opkId)
+            }.getOrNull()?.let { result ->
+                x3dhRoot = hkdf(result.first, null, "tabut-ratchet-root-v2".toByteArray(), 32)
+                x3dhDh3 = result.second
+            }
         }
         return withPeerLock(key) {
             // Transactional decrypt: work on a copy and commit
@@ -824,6 +834,7 @@ class E2eeService(
                         myDhPub = ownPub!!,
                     )
                     val adoptedClear = attemptRatchetDecrypt(adopted, senderDh, counter, nonce, ct, tag, isV3, x3dhRoot, x3dhDh3)
+                    archiveState(key, committed)
                     saveState(key, adopted)
                     if (opkId != 0) consumeOwnOneTimePrekey(opkId)
                     return@withPeerLock adoptedClear
@@ -835,7 +846,23 @@ class E2eeService(
             )
             val clear = runCatching {
                 attemptRatchetDecrypt(working, senderDh, counter, nonce, ct, tag, isV3, x3dhRoot, x3dhDh3)
-            }.getOrElse {
+            }.getOrElse { _ ->
+                // A retired session may still read this frame:
+                // it was queued before a reset / re-root, which
+                // is exactly the burst a killed Go phone gets
+                // on reconnect. Reading it must not disturb
+                // the current session.
+                for ((index, retired) in retiredStates(key).withIndex()) {
+                    val trial = RatchetState.fromJson(retired.toJson().toString())
+                    val retiredClear = runCatching {
+                        attemptRatchetDecrypt(trial, senderDh, counter, nonce, ct, tag, isV3, x3dhRoot, x3dhDh3)
+                    }.getOrNull()
+                    if (retiredClear != null) {
+                        saveRetiredState(key, index, trial)
+                        if (isV3 && opkId != 0) consumeOwnOneTimePrekey(opkId)
+                        return@withPeerLock retiredClear
+                    }
+                }
                 // The saved session cannot read this message:
                 // try a fresh session derived from the static
                 // key (the sender restarted theirs, e.g. after
@@ -847,6 +874,7 @@ class E2eeService(
                     myDhPub = ownPub!!,
                 )
                 val freshClear = attemptRatchetDecrypt(fresh, senderDh, counter, nonce, ct, tag, isV3, x3dhRoot, x3dhDh3)
+                archiveState(key, committed)
                 saveState(key, fresh)
                 if (isV3 && opkId != 0) consumeOwnOneTimePrekey(opkId)
                 return@withPeerLock freshClear
@@ -988,8 +1016,46 @@ class E2eeService(
     fun resetPeerRatchet(peerUsername: String, deviceId: String? = null) {
         val peer = peerUsername.lowercase()
         val key = stateKey(peer, deviceId)
+        // Archive, never just delete: frames already queued
+        // on this session (a burst after the phone was
+        // killed/offline) must still decrypt, or one reset
+        // turns into a screen of undecryptable bubbles.
+        stateFor(key)?.let { archiveState(key, it) }
         states.remove(key)
-        secure.edit().remove("e2ee_ratchet_v2_" + key).apply()
+        secure.edit().remove("e2ee_ratchet_v2_" + key).commit()
+    }
+
+    /** Retired sessions for one slot, newest first (max 3).
+     * Trial-decrypted when the current session cannot read
+     * a frame; a success updates that retired state in
+     * place and leaves the current session untouched. */
+    private fun retiredStates(key: String): List<RatchetState> {
+        val raw = secure.getString("e2ee_retired_v2_" + key, null) ?: return emptyList()
+        return runCatching {
+            val array = JSONArray(raw)
+            (0 until array.length()).mapNotNull { i ->
+                runCatching { RatchetState.fromJson(array.getString(i)) }.getOrNull()
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun archiveState(key: String, state: RatchetState) {
+        if (state.sendChain == null && state.recvChain == null && state.peerDhPub == null) return
+        val json = state.toJson().toString()
+        val kept = (listOf(json) + retiredStates(key).map { it.toJson().toString() })
+            .distinct().take(3)
+        val array = JSONArray()
+        kept.forEach { array.put(it) }
+        secure.edit().putString("e2ee_retired_v2_" + key, array.toString()).commit()
+    }
+
+    private fun saveRetiredState(key: String, index: Int, state: RatchetState) {
+        val all = retiredStates(key).map { it.toJson().toString() }.toMutableList()
+        if (index !in all.indices) return
+        all[index] = state.toJson().toString()
+        val array = JSONArray()
+        all.forEach { array.put(it) }
+        secure.edit().putString("e2ee_retired_v2_" + key, array.toString()).commit()
     }
 
     /** Drops every session with this peer — legacy and all
@@ -1000,8 +1066,9 @@ class E2eeService(
         resetPeerRatchet(peer)
         cachedPeerDevices(peer).forEach { resetPeerRatchet(peer, it.deviceId) }
         states.keys.filter { it.startsWith(peer + ":") }.forEach { key ->
+            stateFor(key)?.let { archiveState(key, it) }
             states.remove(key)
-            secure.edit().remove("e2ee_ratchet_v2_" + key).apply()
+            secure.edit().remove("e2ee_ratchet_v2_" + key).commit()
         }
     }
 

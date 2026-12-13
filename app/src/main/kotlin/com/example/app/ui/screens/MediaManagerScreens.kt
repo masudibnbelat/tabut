@@ -265,7 +265,7 @@ fun PhotoManagerScreen(
         photos.filter { it.bucket.ifBlank { "Other" } == selectedFolder }
     }
     LaunchedEffect(granted) {
-        if (granted) com.example.app.data.local.DeviceMediaCache.warmUp(context)
+        if (granted) com.example.app.data.local.DeviceMediaCache.warmUp(context, forcePhotos = true)
     }
 
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -876,7 +876,7 @@ fun VideoManagerScreen(onBack: () -> Unit, onSend: (Uri) -> Unit) {
     }
 
     LaunchedEffect(granted) {
-        if (granted) com.example.app.data.local.DeviceMediaCache.warmUp(context)
+        if (granted) com.example.app.data.local.DeviceMediaCache.warmUp(context, forceVideos = true)
     }
 
     preview?.let { video ->

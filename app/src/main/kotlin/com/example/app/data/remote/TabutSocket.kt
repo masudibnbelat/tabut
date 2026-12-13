@@ -56,7 +56,7 @@ class TabutSocket(
         .build(),
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val _events = MutableSharedFlow<SocketEvent>(extraBufferCapacity = 256)
+    private val _events = MutableSharedFlow<SocketEvent>(extraBufferCapacity = 1024)
     val events: SharedFlow<SocketEvent> = _events.asSharedFlow()
 
     private val _connected = MutableStateFlow(false)
@@ -276,41 +276,39 @@ class TabutSocket(
                 val id = data.optString("id")
                 val envelope = data.optString("envelope")
                 val message = decodeEnvelope(id, data.optString("from"), envelope, data.optBoolean("sync", false))
-                scope.launch { _events.emit(SocketEvent.Incoming(message)) }
+                _events.tryEmit(SocketEvent.Incoming(message))
             }
             "sent", "queued" -> data.optString("id").takeIf { it.isNotBlank() }?.let {
-                scope.launch { _events.emit(SocketEvent.Ack(it)) }
+                _events.tryEmit(SocketEvent.Ack(it))
             }
             "delivered", "read" -> data.optString("id").takeIf { it.isNotBlank() }?.let {
                 val status = if (type == "read") DeliveryStatus.READ else DeliveryStatus.DELIVERED
-                scope.launch { _events.emit(SocketEvent.Receipt(it, status)) }
+                _events.tryEmit(SocketEvent.Receipt(it, status))
             }
             "typing" -> data.optString("from").takeIf { it.isNotBlank() }?.let {
-                scope.launch { _events.emit(SocketEvent.Typing(it)) }
+                _events.tryEmit(SocketEvent.Typing(it))
             }
-            "presence" -> scope.launch {
-                _events.emit(
-                    SocketEvent.Presence(
-                        data.optString("username"),
-                        data.optBoolean("online", false),
-                        if (data.isNull("last_seen_at")) null else data.optLong("last_seen_at"),
-                    )
+            "presence" -> _events.tryEmit(
+                SocketEvent.Presence(
+                    data.optString("username"),
+                    data.optBoolean("online", false),
+                    if (data.isNull("last_seen_at")) null else data.optLong("last_seen_at"),
                 )
-            }
+            )
             "signal" -> data.optJSONObject("payload")?.let { payload ->
-                scope.launch { _events.emit(SocketEvent.Signal(data.optString("from"), payload)) }
+                _events.tryEmit(SocketEvent.Signal(data.optString("from"), payload))
             }
             "signal_offline" -> data.optString("to").takeIf { it.isNotBlank() }?.let {
-                scope.launch { _events.emit(SocketEvent.PeerOffline(it)) }
+                _events.tryEmit(SocketEvent.PeerOffline(it))
             }
             "signal_ringing" -> data.optString("to").takeIf { it.isNotBlank() }?.let {
-                scope.launch { _events.emit(SocketEvent.PeerRinging(it)) }
+                _events.tryEmit(SocketEvent.PeerRinging(it))
             }
             "recovery_warning" -> data.optString("message").takeIf { it.isNotBlank() }?.let { message ->
                 val now = System.currentTimeMillis()
                 if (now - lastRecoveryWarningAt > 6 * 60 * 60 * 1000L) {
                     lastRecoveryWarningAt = now
-                    scope.launch { _events.emit(SocketEvent.Warning(message)) }
+                    _events.tryEmit(SocketEvent.Warning(message))
                 }
             }
         }

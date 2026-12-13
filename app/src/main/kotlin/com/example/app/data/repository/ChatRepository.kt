@@ -28,6 +28,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -200,12 +202,27 @@ class ChatRepository(
         scope.launch { deviceSocket.events.collect { event -> handleSocketEvent(event) } }
     }
 
-    private suspend fun handleSocketEvent(event: SocketEvent) {
+    // One frame at a time across BOTH sockets: ratchet
+    // messages must decrypt in arrival order. Two sockets
+    // feeding the handler concurrently let a burst (the Go
+    // phone reconnecting after being killed) decrypt out of
+    // order, burn ratchet counters, and cascade into
+    // "could not be decrypted" bubbles.
+    private val socketEventMutex = Mutex()
+
+    private suspend fun handleSocketEvent(event: SocketEvent) = socketEventMutex.withLock {
         runCatching {
             when (event) {
                 SocketEvent.Connected -> {
                     flushOutbox()
                     retryPendingDeletes()
+                    // Expired messages go even if that chat is
+                    // never opened, and a timer set while the
+                    // peer could not be reached re-syncs now.
+                    scope.launch {
+                        pruneAllExpired()
+                        resyncAllDisappearing()
+                    }
                 }
                 is SocketEvent.Incoming -> receive(event.message)
                 is SocketEvent.Ack -> {
@@ -1360,20 +1377,78 @@ class ChatRepository(
 
     suspend fun setDisappearing(chatId: String, seconds: Int, peerUsername: String? = null) {
         val value = seconds.coerceAtLeast(0)
-        applyDisappearing(chatId, value)
+        val at = System.currentTimeMillis()
+        applyDisappearing(chatId, value, at)
         val peer = peerUsername?.takeIf { it.isNotBlank() } ?: return
-        if (chatId == "live-$peer") sendControl(peer, MessageKind.DISAPPEARING, value.toString(), encrypt = true)
+        if (chatId == "live-$peer") {
+            // Legacy bare-seconds first, so a peer still on
+            // the old build applies the timer too; then the
+            // timestamped form new builds use for re-sync.
+            sendControl(peer, MessageKind.DISAPPEARING, value.toString(), encrypt = true, notify = false)
+            sendControl(
+                peer,
+                MessageKind.DISAPPEARING,
+                JSONObject().put("tabut_control", "disappearing").put("seconds", value).put("at", at).toString(),
+                encrypt = true,
+            )
+        }
     }
 
     /** Group timer: stored locally and synced to every member
      * over the group-encrypted control channel. */
     suspend fun setGroupDisappearing(groupId: String, seconds: Int) {
         val value = seconds.coerceAtLeast(0)
-        applyDisappearing("group-$groupId", value)
+        val at = System.currentTimeMillis()
+        applyDisappearing("group-$groupId", value, at)
         sendGroupControl(
             groupId,
-            JSONObject().put("tabut_control", "disappearing").put("seconds", value),
+            JSONObject().put("tabut_control", "disappearing").put("seconds", value).put("at", at),
         )
+    }
+
+    /** Re-sends this chat's auto-delete timer (with its
+     * original timestamp) so a timer that could not reach
+     * the peer when it was set — offline, key not ready, a
+     * decrypt failure on their side — still lands in BOTH
+     * inboxes. Last-writer-wins on the other side makes a
+     * stale re-send harmless, exactly like screen protect. */
+    private suspend fun resyncDisappearing(username: String) {
+        val chatId = "live-$username"
+        val at = settingsPrefs.getLong("chat_disappearing_at_$chatId", 0L)
+        if (at <= 0L) return
+        sendControl(
+            username,
+            MessageKind.DISAPPEARING,
+            JSONObject().put("tabut_control", "disappearing")
+                .put("seconds", _disappearing.value[chatId] ?: 0).put("at", at).toString(),
+            encrypt = true,
+            notify = false,
+        )
+    }
+
+    /** On connect, re-sync every timer this phone has set
+     * (DM and group, including turned-off) and prune every
+     * timer chat, so neither side waits for a chat open. */
+    private suspend fun resyncAllDisappearing() {
+        val prefix = "chat_disappearing_at_"
+        for ((key, value) in settingsPrefs.all) {
+            if (!key.startsWith(prefix) || (value as? Number)?.toLong()?.let { it <= 0L } != false) continue
+            val chatId = key.removePrefix(prefix)
+            when {
+                chatId.startsWith("live-") -> resyncDisappearing(chatId.removePrefix("live-"))
+                chatId.startsWith("group-") -> sendGroupControl(
+                    chatId.removePrefix("group-"),
+                    JSONObject().put("tabut_control", "disappearing")
+                        .put("seconds", _disappearing.value[chatId] ?: 0)
+                        .put("at", (value as Number).toLong()),
+                    notify = false,
+                )
+            }
+        }
+    }
+
+    private suspend fun pruneAllExpired() {
+        for ((chatId, seconds) in _disappearing.value) pruneExpired(chatId, seconds)
     }
 
     /**
@@ -1433,7 +1508,10 @@ class ChatRepository(
         val before = System.currentTimeMillis() - seconds * 1000L
         for (row in dao.messagesBefore(owner, chatId, before)) {
             val message = MessageCodec.decode(row.json)
-            if (message.kind != MessageKind.SYSTEM) dao.deleteMessage(owner, message.id)
+            if (message.kind != MessageKind.SYSTEM) {
+                message.mediaPath?.let { path -> runCatching { java.io.File(path).delete() } }
+                dao.deleteMessage(owner, message.id)
+            }
         }
         syncContactPreview(chatId)
     }
@@ -1793,11 +1871,26 @@ class ChatRepository(
         if (message.kind == MessageKind.DISAPPEARING) {
             // Timers are encrypted like everything else; a
             // readable timer payload is never applied.
-            val plain = if (message.encrypted) {
+            var plain = if (message.encrypted) {
                 runCatching { e2ee.decryptText(message.fromUsername, message.rawText) }.getOrNull()
             } else null
-            val seconds = plain?.trim()?.toIntOrNull() ?: -1
-            if (seconds >= 0) applyDisappearing(chatId, seconds)
+            if (plain == null && message.encrypted) {
+                // One retry after a forced key refresh, like
+                // other controls; if it still fails, the
+                // sender's re-sync (chat open / connect)
+                // delivers the timer again.
+                runCatching { e2ee.peerPublicKey(message.fromUsername, force = true) }
+                plain = runCatching { e2ee.decryptText(message.fromUsername, message.rawText) }.getOrNull()
+            }
+            val payload = plain?.let { runCatching { JSONObject(it) }.getOrNull() }
+            if (payload != null && payload.optString("tabut_control") == "disappearing") {
+                val seconds = payload.optInt("seconds", -1)
+                if (seconds >= 0) applyDisappearing(chatId, seconds, payload.optLong("at", 0L))
+            } else {
+                // Legacy sender: bare seconds, no timestamp.
+                val seconds = plain?.trim()?.toIntOrNull() ?: -1
+                if (seconds >= 0) applyDisappearing(chatId, seconds, System.currentTimeMillis())
+            }
             clearStaleNotification(chatId)
             ackSocket(message).sendAck(message.id)
             return
@@ -2123,16 +2216,19 @@ class ChatRepository(
         if (last != null && now - last < 30_000) return
         resendRequestedAt[messageId] = now
         scope.launch {
-            // The session with this peer is desynced — that
-            // is why the message failed. A resend request
-            // encrypted on the same broken session may be
-            // unreadable on the other side too, so the
-            // request rides a fresh X3DH session instead:
-            // drop my ratchet state first, and the control
-            // below initiates a clean session the peer can
-            // always read. The peer's resend then rebuilds
-            // the conversation on that clean session.
-            e2ee.resetAllPeerRatchets(sender)
+            // Do NOT drop the session here. The old code reset
+            // every ratchet with this peer before asking, so
+            // every other queued message encrypted on that
+            // session became undecryptable too, and each of
+            // those failures reset again — one bad message
+            // cascaded into a screen of "could not be
+            // decrypted" (worst on the Go phone, where frames
+            // arrive in bursts after a kill). The request
+            // rides the existing session; the peer's resend
+            // continues it with a fresh ratchet step. If the
+            // session truly is dead, encrypt recovery starts
+            // a fresh one and the old state is archived in
+            // E2eeService, so queued frames can still be read.
             val payload = JSONObject().put("tabut_control", "resend_request").put("id", messageId)
             val sent = sendControl(sender, MessageKind.REACT, payload.toString(), encrypt = true, notify = false)
             // A failed request (key not ready yet) may be asked
@@ -2159,9 +2255,22 @@ class ChatRepository(
         return out
     }
 
-    private suspend fun applyDisappearing(chatId: String, seconds: Int) {
+    private suspend fun applyDisappearing(chatId: String, seconds: Int, at: Long) {
         val previous = _disappearing.value[chatId] ?: 0
-        settingsPrefs.edit().putInt("chat_disappearing_secs_$chatId", seconds).commit()
+        val storedAt = settingsPrefs.getLong("chat_disappearing_at_$chatId", 0L)
+        // Last-writer-wins: a re-sync of the current timer
+        // (or an older one) never overrides a newer setting
+        // and never repeats the pill, so both inboxes settle
+        // on the most recent change either side made.
+        if (at in 1L until storedAt) return
+        if (at == storedAt && at > 0L && previous == seconds) {
+            if (seconds > 0) pruneExpired(chatId, seconds)
+            return
+        }
+        settingsPrefs.edit()
+            .putInt("chat_disappearing_secs_$chatId", seconds)
+            .putLong("chat_disappearing_at_$chatId", if (at > 0L) at else storedAt)
+            .commit()
         _disappearing.value = if (seconds > 0) _disappearing.value + (chatId to seconds) else _disappearing.value - chatId
         if (seconds > 0) pruneExpired(chatId, seconds)
         // A small system pill in the chat marks the change, so
@@ -2335,7 +2444,10 @@ class ChatRepository(
             }
             "disappearing" -> {
                 val seconds = payload.optInt("seconds", -1)
-                if (seconds >= 0) applyDisappearing(chatId, seconds)
+                if (seconds >= 0) {
+                    val at = payload.optLong("at", 0L)
+                    applyDisappearing(chatId, seconds, if (at > 0L) at else System.currentTimeMillis())
+                }
                 return
             }
             "screen_protect" -> {
@@ -2883,6 +2995,9 @@ class ChatRepository(
         // A screen-protect toggle that could not reach this
         // peer earlier goes now, silently.
         resyncScreenProtect(username)
+        // Same for the auto-delete timer: it must hold in
+        // both inboxes, not only the setter's.
+        resyncDisappearing(username)
     }
 
     suspend fun searchUser(username: String): Contact {
