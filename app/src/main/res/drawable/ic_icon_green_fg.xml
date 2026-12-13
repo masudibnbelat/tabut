@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Adaptive-icon foreground: the full icon image inset so it
+     exactly fills the launcher mask viewport (72dp of the
+     108dp canvas). Without this the launcher shrinks the
+     legacy PNG inside its mask and the icon looks small. -->
+<inset xmlns:android="http://schemas.android.com/apk/res/android"
+    android:drawable="@drawable/ic_icon_green_full"
+    android:inset="16.6667%" />

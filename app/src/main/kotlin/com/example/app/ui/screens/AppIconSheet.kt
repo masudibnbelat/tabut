@@ -8,7 +8,6 @@ import android.content.pm.PackageManager
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -34,6 +33,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.app.R
@@ -51,26 +51,26 @@ import com.example.app.ui.theme.TabutColors
 data class AppIconChoice(val alias: String, val label: String, val iconRes: Int)
 
 val APP_ICON_CHOICES = listOf(
-    AppIconChoice("MainActivityDefault", "Tabut", R.mipmap.ic_icon_default),
-    AppIconChoice("MainActivityBlue", "Tabut", R.mipmap.ic_icon_blue),
-    AppIconChoice("MainActivityDark", "Tabut", R.mipmap.ic_icon_dark),
-    AppIconChoice("MainActivityGreen", "Tabut", R.mipmap.ic_icon_green),
-    AppIconChoice("MainActivityPurple", "Tabut", R.mipmap.ic_icon_purple),
-    AppIconChoice("MainActivityOrange", "Tabut", R.mipmap.ic_icon_orange),
-    AppIconChoice("MainActivitySunset", "Tabut", R.mipmap.ic_icon_sunset),
-    AppIconChoice("MainActivityTeal", "Tabut", R.mipmap.ic_icon_teal),
-    AppIconChoice("MainActivityNews", "News", R.mipmap.ic_icon_news),
-    AppIconChoice("MainActivityNotes", "Notes", R.mipmap.ic_icon_notes),
-    AppIconChoice("MainActivityWeather", "Weather", R.mipmap.ic_icon_weather),
-    AppIconChoice("MainActivityWaves", "Waves", R.mipmap.ic_icon_waves),
-    AppIconChoice("MainActivityGoogleAdmin", "Google Admin", R.mipmap.ic_icon_gadmin),
-    AppIconChoice("MainActivityEmergency", "Emergency", R.mipmap.ic_icon_emergencias),
-    AppIconChoice("MainActivityAutomotive", "Google Automotive App Host", R.mipmap.ic_icon_automotive),
-    AppIconChoice("MainActivityGoogleOne", "Google One", R.mipmap.ic_icon_gone),
-    AppIconChoice("MainActivityServicios", "Carrier Services", R.mipmap.ic_icon_servicios),
-    AppIconChoice("MainActivityAccesibilidad", "Android Accessibility Suite", R.mipmap.ic_icon_accesibilidad),
-    AppIconChoice("MainActivitySim", "SIM", R.mipmap.ic_icon_sim),
-    AppIconChoice("MainActivityAuthenticator", "Google Authenticator", R.mipmap.ic_icon_authenticator),
+    AppIconChoice("MainActivityDefault", "Tabut", R.drawable.ic_icon_default_full),
+    AppIconChoice("MainActivityBlue", "Tabut", R.drawable.ic_icon_blue_full),
+    AppIconChoice("MainActivityDark", "Tabut", R.drawable.ic_icon_dark_full),
+    AppIconChoice("MainActivityGreen", "Tabut", R.drawable.ic_icon_green_full),
+    AppIconChoice("MainActivityPurple", "Tabut", R.drawable.ic_icon_purple_full),
+    AppIconChoice("MainActivityOrange", "Tabut", R.drawable.ic_icon_orange_full),
+    AppIconChoice("MainActivitySunset", "Tabut", R.drawable.ic_icon_sunset_full),
+    AppIconChoice("MainActivityTeal", "Tabut", R.drawable.ic_icon_teal_full),
+    AppIconChoice("MainActivityNews", "News", R.drawable.ic_icon_news_full),
+    AppIconChoice("MainActivityNotes", "Notes", R.drawable.ic_icon_notes_full),
+    AppIconChoice("MainActivityWeather", "Weather", R.drawable.ic_icon_weather_full),
+    AppIconChoice("MainActivityWaves", "Waves", R.drawable.ic_icon_waves_full),
+    AppIconChoice("MainActivityGoogleAdmin", "Google Admin", R.drawable.ic_icon_gadmin_full),
+    AppIconChoice("MainActivityEmergency", "Emergency", R.drawable.ic_icon_emergencias_full),
+    AppIconChoice("MainActivityAutomotive", "Google Automotive App Host", R.drawable.ic_icon_automotive_full),
+    AppIconChoice("MainActivityGoogleOne", "Google One", R.drawable.ic_icon_gone_full),
+    AppIconChoice("MainActivityServicios", "Carrier Services", R.drawable.ic_icon_servicios_full),
+    AppIconChoice("MainActivityAccesibilidad", "Android Accessibility Suite", R.drawable.ic_icon_accesibilidad_full),
+    AppIconChoice("MainActivitySim", "SIM", R.drawable.ic_icon_sim_full),
+    AppIconChoice("MainActivityAuthenticator", "Google Authenticator", R.drawable.ic_icon_authenticator_full),
 )
 
 fun currentAppIcon(context: Context): AppIconChoice {
@@ -115,8 +115,13 @@ fun AppIconSheet(onDismiss: () -> Unit) {
     var pending by remember { mutableStateOf<AppIconChoice?>(null) }
 
     TabutBottomSheet(onDismiss = onDismiss) {
+        // No horizontal padding here: TabutBottomSheet already pads
+        // 20dp. Padding again left only 280dp for four 74dp columns,
+        // so the last icon in every row was squeezed square, and the
+        // long-label rows pushed Google One / Authenticator off the
+        // edge and crushed SIM to a dot.
         Column(
-            Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 20.dp, vertical = 8.dp),
+            Modifier.fillMaxWidth().navigationBarsPadding().padding(vertical = 8.dp),
         ) {
             Text("App icon", fontSize = 20.sp, fontWeight = FontWeight.W800)
             Spacer(Modifier.height(6.dp))
@@ -127,14 +132,17 @@ fun AppIconSheet(onDismiss: () -> Unit) {
             )
             Spacer(Modifier.height(18.dp))
             APP_ICON_CHOICES.chunked(4).forEach { row ->
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Row(Modifier.fillMaxWidth()) {
                     row.forEach { choice ->
+                        // Equal quarters whatever the label length, so a
+                        // long name can never squeeze a neighbour's icon.
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             modifier = Modifier
+                                .weight(1f)
                                 .clip(RoundedCornerShape(16.dp))
                                 .clickable { if (choice.alias != current.alias) pending = choice }
-                                .padding(6.dp),
+                                .padding(vertical = 6.dp, horizontal = 2.dp),
                         ) {
                             Image(
                                 painter = painterResource(choice.iconRes),
@@ -151,7 +159,15 @@ fun AppIconSheet(onDismiss: () -> Unit) {
                                     ),
                             )
                             Spacer(Modifier.height(5.dp))
-                            Text(choice.label, fontSize = 12.sp, fontWeight = FontWeight.W600, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                            Text(
+                                choice.label,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.W600,
+                                maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
                         }
                     }
                 }
