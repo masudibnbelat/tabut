@@ -1192,12 +1192,39 @@ class ChatRepository(
     fun decryptStoryMedia(bytes: ByteArray, material: String): ByteArray? =
         runCatching { e2ee.decryptMediaBytes(bytes, material) }.getOrNull()
 
+    /** Result of sealing a story: the envelope, who it was
+     * sealed for, and who had to be left out because their
+     * encryption key is not ready yet. */
+    data class StoryEnvelope(
+        val envelope: String?,
+        val included: List<String>,
+        val skipped: List<String>,
+    )
+
     /** Envelope for a story: every audience member plus my own
-     * entry, so the server only stores ciphertext. */
-    suspend fun encryptStoryEnvelope(audience: List<String>, text: String, mediaMaterial: String?): Pair<String?, String?> {
+     * entry, so the server only stores ciphertext. One member
+     * whose key is not ready (they have not opened Tabut since
+     * signing up) no longer blocks the whole story: they are
+     * left out of this story and named in [StoryEnvelope.skipped]
+     * so the UI can say so. Still fail-closed per person —
+     * nobody ever receives a readable copy. The envelope is
+     * null only when nobody in the audience could be sealed
+     * for. */
+    suspend fun encryptStoryEnvelope(audience: List<String>, text: String, mediaMaterial: String?): StoryEnvelope {
         val members = audience.map { it.lowercase() }.filter { it.isNotBlank() && it != _owner.value.lowercase() }.distinct()
         members.forEach { e2ee.warmPeerKey(it) }
-        return e2ee.encryptGroupWithSelf(members, _owner.value, text, mediaMaterial)
+        var remaining = members
+        val skipped = mutableListOf<String>()
+        while (true) {
+            val (envelope, blockedBy) = e2ee.encryptGroupWithSelf(remaining, _owner.value, text, mediaMaterial)
+            if (envelope != null) return StoryEnvelope(envelope, remaining, skipped)
+            if (blockedBy == null || blockedBy !in remaining) {
+                return StoryEnvelope(null, emptyList(), skipped + remaining)
+            }
+            skipped += blockedBy
+            remaining = remaining - blockedBy
+            if (remaining.isEmpty()) return StoryEnvelope(null, emptyList(), skipped)
+        }
     }
 
     /** Decrypted story text + media material for a story by

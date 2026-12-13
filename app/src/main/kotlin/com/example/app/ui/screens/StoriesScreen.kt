@@ -229,19 +229,34 @@ fun StoriesScreen(session: Session, api: ApiClient, repository: ChatRepository, 
 
     // Stories are end-to-end encrypted: the text and the media
     // key are wrapped for every viewer (and for me) and the
-    // media bytes are uploaded as ciphertext. If anyone in the
-    // audience cannot be encrypted for, nothing is posted.
+    // media bytes are uploaded as ciphertext. A viewer whose
+    // key is not ready yet is left out of this one story (and
+    // named in a toast) instead of blocking the whole post;
+    // nobody ever receives a readable copy.
     suspend fun postEncrypted(kind: String, text: String, mediaId: String?, mediaMaterial: String?) {
         val visibility = visibilityFor(kind)
         val visibleTo = if (visibility == "specific") specificFor(kind).toList() else friends.map { it.username }
-        val (envelope, blockedBy) = repository.encryptStoryEnvelope(visibleTo, text, mediaMaterial)
+        val sealed = repository.encryptStoryEnvelope(visibleTo, text, mediaMaterial)
+        val envelope = sealed.envelope
         if (envelope == null) {
-            error = if (blockedBy != null) "Could not encrypt for @$blockedBy — ask them to open Tabut once, then try again. Story not posted."
-            else "This story could not be encrypted, so it was not posted."
+            error = if (sealed.skipped.isNotEmpty()) {
+                val names = sealed.skipped.joinToString(", ") { "@$it" }
+                "Could not encrypt for $names — ask them to open Tabut once, then try again. Story not posted."
+            } else {
+                "This story could not be encrypted, so it was not posted."
+            }
             return
         }
-        runCatching { api.createStory(session.token, kind, "", visibility, visibleTo, mediaId, envelope) }
-            .onSuccess { load() }
+        runCatching { api.createStory(session.token, kind, "", visibility, sealed.included, mediaId, envelope) }
+            .onSuccess {
+                if (sealed.skipped.isNotEmpty()) {
+                    val names = sealed.skipped.joinToString(", ") { "@$it" }
+                    com.example.app.ui.components.TabutToast.show(
+                        "Story posted, but $names could not receive it yet — ask them to open Tabut once for future stories.",
+                    )
+                }
+                load()
+            }
             .onFailure { error = it.message }
     }
 
