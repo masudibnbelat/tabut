@@ -93,7 +93,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import coil.compose.AsyncImage
-import coil.compose.SubcomposeAsyncImage
 import com.example.app.BuildConfig
 import com.example.app.data.local.AppLockStore
 import com.example.app.data.local.AppThemeMode
@@ -214,29 +213,37 @@ fun SettingsScreen(
     var recoveryStatus by remember { mutableStateOf<RecoveryStatus?>(null) }
     var cancelRecoveryOpen by remember { mutableStateOf(false) }
     // Saved photo from the first frame: no built-in avatar
-    // flash while a refresh runs behind it (v3.16.5).
-    var localAvatar by remember {
+    // flash while a refresh runs behind it (v3.16.5). The
+    // circle draws the decoded bitmap itself — the same
+    // copy the full-screen viewer shows — instead of
+    // handing Coil a WebP file named .jpg, which could
+    // error out to the built-in house while the DP was
+    // right there inside (v4.2.2).
+    var avatarBitmap by remember {
         mutableStateOf(
-            File(context.filesDir, "avatar_${session.username.lowercase()}.jpg")
-                .takeIf { it.exists() && it.length() > 0 },
+            repository.peekAvatarBitmap(session.username, null)
+                ?: File(context.filesDir, "avatar_${session.username.lowercase()}.jpg")
+                    .takeIf { it.exists() && it.length() > 0 }
+                    ?.let { BitmapFactory.decodeFile(it.absolutePath) },
         )
     }
-    val hasAvatar = localAvatar != null
+    val hasAvatar = avatarBitmap != null
     val darkOn = mode == AppThemeMode.DARK || mode == AppThemeMode.AMOLED
 
     fun avatarFile() = File(context.filesDir, "avatar_${session.username.lowercase()}.jpg")
 
     suspend fun refreshAvatar() {
         val file = avatarFile()
-        if (file.exists() && BitmapFactory.decodeFile(file.absolutePath) != null) localAvatar = file
-        else if (file.exists()) file.delete()
+        if (file.exists() && BitmapFactory.decodeFile(file.absolutePath) == null) file.delete()
         // My photo is stored encrypted on the server; fetch and
         // decrypt it through the repository.
         runCatching {
-            val bitmap = repository.loadAvatarBitmap(session.username)
-            if (bitmap != null && !file.exists()) {
-                file.writeBytes(com.example.app.data.media.MediaConverter.bitmapToWebP(bitmap, quality = 85))
-                localAvatar = file
+            val bitmap = repository.loadAvatarBitmap(session.username, 512)
+            if (bitmap != null) {
+                avatarBitmap = bitmap
+                if (!file.exists()) {
+                    file.writeBytes(com.example.app.data.media.MediaConverter.bitmapToWebP(bitmap, quality = 85))
+                }
             }
         }
     }
@@ -251,7 +258,7 @@ fun SettingsScreen(
                 // key is shared with buddies over E2EE.
                 val bytes = repository.uploadMyAvatar(bmp)
                 avatarFile().writeBytes(bytes)
-                localAvatar = avatarFile()
+                avatarBitmap = bmp
             }.onSuccess {
                 TabutToast.show("Profile photo updated")
             }.onFailure { message = it.message }
@@ -267,8 +274,22 @@ fun SettingsScreen(
             prefs.edit().putString("display_name_${session.username.lowercase()}", it).apply()
         }
         if (profile != null && !profile.hasAvatar) {
-            avatarFile().delete()
-            localAvatar = null
+            // The server has no DP for me (fresh account on
+            // the new server) but this phone still holds the
+            // photo the viewer shows: put it back up
+            // encrypted instead of deleting the only copy,
+            // so the circle here and everyone else's list
+            // show it again (v4.2.2).
+            val local = avatarBitmap
+                ?: avatarFile().takeIf { it.exists() }?.let { BitmapFactory.decodeFile(it.absolutePath) }
+            if (local != null) {
+                avatarBitmap = local
+                runCatching { repository.uploadMyAvatar(local) }
+                    .onSuccess { avatarFile().writeBytes(it) }
+            } else {
+                avatarFile().delete()
+                avatarBitmap = null
+            }
         } else refreshAvatar()
         runCatching { api.recoveryWordsStatus(session.token) }.onSuccess { wordsSet = it }
         runCatching { api.recoveryStatus(session.token) }.onSuccess { recoveryStatus = it }
@@ -307,12 +328,11 @@ fun SettingsScreen(
                 Box {
                     when {
                         busy -> Box(Modifier.size(com.example.app.ui.theme.AppDimens.AvatarProfile), contentAlignment = Alignment.Center) { CircularProgressIndicator(Modifier.size(40.dp), strokeWidth = 3.dp) }
-                        localAvatar != null -> SubcomposeAsyncImage(
-                            model = localAvatar,
+                        avatarBitmap != null -> Image(
+                            bitmap = avatarBitmap!!.asImageBitmap(),
                             contentDescription = "Profile photo",
                             modifier = Modifier.size(com.example.app.ui.theme.AppDimens.AvatarProfile).clip(CircleShape).clickableScale(0.97f) { photoOpen = true },
                             contentScale = ContentScale.Crop,
-                            error = { BuiltInAvatar(builtInAvatarIndex(session.username), size = com.example.app.ui.theme.AppDimens.AvatarProfile) },
                         )
                         else -> BuiltInAvatar(builtInAvatarIndex(session.username), modifier = Modifier.clickableScale(0.97f) { photoOpen = true }, size = com.example.app.ui.theme.AppDimens.AvatarProfile)
                     }
@@ -506,7 +526,7 @@ fun SettingsScreen(
                         photoSheetOpen = false
                         scope.launch {
                             runCatching { repository.deleteMyAvatar() }.onSuccess {
-                                localAvatar = null
+                                avatarBitmap = null
                                 avatarFile().delete()
                                 TabutToast.show("Profile photo removed")
                             }.onFailure { message = it.message }
@@ -610,7 +630,7 @@ fun SettingsScreen(
                         scope.launch {
                             val bmp = withContext(Dispatchers.IO) {
                                 runCatching {
-                                    context.assets.open("avatars_png/avatar_${selected.toString().padStart(2, '0')}.png").use { BitmapFactory.decodeStream(it) }
+                                    context.assets.open("avatars_webp/avatar_${selected.toString().padStart(2, '0')}.webp").use { BitmapFactory.decodeStream(it) }
                                 }.getOrNull()
                             }
                             if (bmp != null) uploadPhoto(bmp) else message = "Could not load avatar"

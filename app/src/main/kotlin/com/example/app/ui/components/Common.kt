@@ -1013,7 +1013,7 @@ fun PillButton(
     }
 }
 
-/** Built-in illustration avatars (assets/avatars_png), picked
+/** Built-in illustration avatars (assets/avatars_webp), picked
  * deterministically so a person keeps the same picture everywhere —
  * the pastel circles from the reference video. */
 fun builtInAvatarIndex(key: String, kind: String? = null): Int = when (kind) {
@@ -1023,7 +1023,7 @@ fun builtInAvatarIndex(key: String, kind: String? = null): Int = when (kind) {
 }
 
 fun builtInAvatarAsset(index: Int): String =
-    "file:///android_asset/avatars_png/avatar_${index.toString().padStart(2, '0')}.png"
+    "file:///android_asset/avatars_webp/avatar_${index.toString().padStart(2, '0')}.webp"
 
 /**
  * Note-to-self avatar: the lightbulb mark drawn as a
@@ -1105,9 +1105,20 @@ fun AvatarImage(
     }
     LaunchedEffect(username, kind, photoVersion, keyVersion, repository) {
         val repo = repository
-        if (username.isNotBlank() && repo != null) {
-            val loaded = if (kind == "group") repo.loadGroupPhotoBitmap(username) else repo.loadAvatarBitmap(username)
-            if (loaded != null) bitmap = loaded
+        if (username.isNotBlank() && repo != null && bitmap == null) {
+            // One failed fetch (offline moment, key still on
+            // its way) must not leave the built-in avatar up
+            // for the whole session while the full-screen
+            // viewer finds the DP fine — retry a couple of
+            // times before settling (v4.2.2).
+            for (attempt in 0..2) {
+                if (attempt > 0) kotlinx.coroutines.delay(if (attempt == 1) 2_000L else 6_000L)
+                val loaded = if (kind == "group") repo.loadGroupPhotoBitmap(username) else repo.loadAvatarBitmap(username)
+                if (loaded != null) {
+                    bitmap = loaded
+                    break
+                }
+            }
         }
     }
     Box(modifier = modifier.size(scaledSize)) {

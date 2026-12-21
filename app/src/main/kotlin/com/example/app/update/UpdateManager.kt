@@ -116,18 +116,24 @@ class UpdateManager(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val prefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
-        .build()
+    // Built on first use (v4.2.8), not while the app is
+    // still drawing its first frame.
+    private val client: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .build()
+    }
 
     // Same client, but redirects are left for us to read: the
     // "latest release" web address answers with a redirect to the
     // newest tag, and that tag is all the update check needs.
-    private val noRedirectClient = client.newBuilder()
-        .followRedirects(false)
-        .followSslRedirects(false)
-        .build()
+    private val noRedirectClient: OkHttpClient by lazy {
+        client.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
+    }
 
     private val _state = MutableStateFlow(restoreState())
     val state: StateFlow<UpdateState> = _state.asStateFlow()

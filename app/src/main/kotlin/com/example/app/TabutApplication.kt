@@ -98,6 +98,17 @@ class TabutApplication : Application() {
         // fallback for older phones.
         coil.Coil.setImageLoader(
             coil.ImageLoader.Builder(this)
+                // Bounded caches (v4.3.0): image cache must
+                // not grow without limit on a small phone.
+                .memoryCache {
+                    coil.memory.MemoryCache.Builder(this).maxSizePercent(0.2).build()
+                }
+                .diskCache {
+                    coil.disk.DiskCache.Builder()
+                        .directory(java.io.File(cacheDir, "image_cache"))
+                        .maxSizeBytes(64L * 1024L * 1024L)
+                        .build()
+                }
                 .components {
                     if (android.os.Build.VERSION.SDK_INT >= 28) {
                         add(coil.decode.ImageDecoderDecoder.Factory())
@@ -108,6 +119,7 @@ class TabutApplication : Application() {
                 .build(),
         )
         database = Room.databaseBuilder(this, TabutDatabase::class.java, "tabut_kotlin.db")
+            .addMigrations(TabutDatabase.MIGRATION_1_2)
             .fallbackToDestructiveMigration()
             .build()
         sessionStore = SessionStore(this)
@@ -159,21 +171,31 @@ class TabutApplication : Application() {
         updateManager = UpdateManager(this) {
             callManager.state.value.phase != com.example.app.call.CallPhase.IDLE
         }
-        updateManager.start()
+        // First check a moment after the first frame
+        // (v4.2.8) instead of competing with app open;
+        // the every-minute recheck is unchanged.
+        applicationScope.launch {
+            kotlinx.coroutines.delay(2_500)
+            updateManager.start()
+        }
 
         // The old persistent "connected" foreground service is
         // gone (FCM wakes the app instead). Clean up after it
         // on upgraded installs: stop it if it is somehow still
         // running, drop its notification and its channel.
-        runCatching {
-            stopService(
-                android.content.Intent().setComponent(
-                    android.content.ComponentName(packageName, "com.example.app.notify.ConnectionService"),
-                ),
-            )
-            val notifications = getSystemService(android.app.NotificationManager::class.java)
-            notifications.cancel(7002)
-            notifications.deleteNotificationChannel("tabut_connection")
+        // Off the main thread (v4.2.8): this cleanup is
+        // binder IPC and nothing on screen waits for it.
+        applicationScope.launch {
+            runCatching {
+                stopService(
+                    android.content.Intent().setComponent(
+                        android.content.ComponentName(packageName, "com.example.app.notify.ConnectionService"),
+                    ),
+                )
+                val notifications = getSystemService(android.app.NotificationManager::class.java)
+                notifications.cancel(7002)
+                notifications.deleteNotificationChannel("tabut_connection")
+            }
         }
 
         applicationScope.launch {

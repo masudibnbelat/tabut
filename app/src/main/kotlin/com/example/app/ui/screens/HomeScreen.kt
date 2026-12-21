@@ -212,12 +212,14 @@ fun HomeScreen(
     val eyeTaps = remember { mutableListOf<Long>() }
     var eyeTapSignal by remember { androidx.compose.runtime.mutableIntStateOf(0) }
 
-    // A single tap opens the Share page, but only after a short wait
-    // so three quick taps can land first and open Black Hole instead.
+    // Eye taps (v4.2.2): two quick taps open the Share
+    // page, three quick taps open Black Hole, and a single
+    // tap does nothing. The short wait lets the next tap
+    // land before deciding which one it was.
     LaunchedEffect(eyeTapSignal) {
         if (eyeTapSignal == 0) return@LaunchedEffect
         kotlinx.coroutines.delay(300)
-        if (eyeTaps.size in 1..2) onOpenShare()
+        if (eyeTaps.size == 2) onOpenShare()
         eyeTaps.clear()
     }
     var newSheetOpen by remember { mutableStateOf(false) }

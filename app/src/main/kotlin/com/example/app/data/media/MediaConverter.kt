@@ -11,13 +11,16 @@ import android.os.Build
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.effect.Presentation
+import androidx.media3.transformer.AudioEncoderSettings
 import androidx.media3.transformer.Composition
+import androidx.media3.transformer.DefaultEncoderFactory
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.EditedMediaItemSequence
 import androidx.media3.transformer.Effects
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.Transformer
+import androidx.media3.transformer.VideoEncoderSettings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -85,7 +88,7 @@ object MediaConverter {
      * original bytes when the image cannot be decoded (the
      * caller still encrypts whatever it uploads).
      */
-    suspend fun imageToWebP(bytes: ByteArray, maxDim: Int = 1600, quality: Int = 82): ByteArray =
+    suspend fun imageToWebP(bytes: ByteArray, maxDim: Int = 1280, quality: Int = 80): ByteArray =
         withContext(Dispatchers.Default) {
             if (isAnimatedImage(bytes)) return@withContext bytes
             val bitmap = decodeOriented(bytes, maxDim) ?: return@withContext bytes
@@ -141,12 +144,29 @@ object MediaConverter {
         return bitmap
     }
 
+    /** Video bitrate cap by output height (v4.2.4): the
+     * encoder default was often far heavier than a chat
+     * video needs. 720p at 1.5 Mbps still looks clean on a
+     * phone and is roughly 11 MB per minute with audio. */
+    private fun videoBitrateFor(height: Int): Int = when {
+        height >= 720 -> 1_500_000
+        height >= 540 -> 1_000_000
+        height >= 360 -> 700_000
+        else -> 450_000
+    }
+
+    private const val AUDIO_BITRATE = 96_000
+
     /**
      * Re-encodes a video to MP4 (H.264 + AAC), capping height
-     * at 720 so uploads stay light. Returns the converted
-     * bytes, or null when conversion fails — the caller then
-     * decides whether the original may go (already-MP4) or the
-     * send must stop.
+     * at 720 and the bitrate by height so uploads stay light.
+     * A video that is already a small MP4 (720p or less and
+     * already at/under the bitrate cap) is returned as-is —
+     * re-encoding it would only lose quality and time. When
+     * conversion somehow comes out bigger than an MP4
+     * original, the smaller original wins. Returns null when
+     * conversion fails — the caller then decides whether the
+     * original may go (already-MP4) or the send must stop.
      */
     suspend fun videoToMp4(context: Context, bytes: ByteArray): ByteArray? {
         val dir = File(context.cacheDir, "convert").apply { mkdirs() }
@@ -154,8 +174,18 @@ object MediaConverter {
         val output = File(dir, "out_${System.nanoTime()}.mp4")
         return try {
             withContext(Dispatchers.IO) { input.writeBytes(bytes) }
-            transcode(context, Uri.fromFile(input), output)
-            withContext(Dispatchers.IO) { if (output.exists() && output.length() > 0) output.readBytes() else null }
+            val probe = withContext(Dispatchers.IO) { probeVideo(context, Uri.fromFile(input)) }
+            val targetHeight = if (probe.height > 720) 720 else probe.height
+            val cap = videoBitrateFor(maxOf(targetHeight, 1)) + AUDIO_BITRATE
+            val alreadyLight = isMp4(bytes) && probe.height in 1..720 &&
+                probe.durationMs > 0 &&
+                bytes.size.toLong() * 8_000L / probe.durationMs <= cap
+            if (alreadyLight) return bytes
+            transcode(context, Uri.fromFile(input), output, probe.height, targetHeight)
+            val converted = withContext(Dispatchers.IO) {
+                if (output.exists() && output.length() > 0) output.readBytes() else null
+            }
+            if (converted != null && converted.size >= bytes.size && isMp4(bytes)) bytes else converted
         } catch (e: Exception) {
             null
         } finally {
@@ -164,21 +194,25 @@ object MediaConverter {
         }
     }
 
-    private suspend fun transcode(context: Context, inputUri: Uri, output: File) {
-        val height = runCatching {
-            val retriever = MediaMetadataRetriever()
-            try {
-                retriever.setDataSource(context, inputUri)
-                val h = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
-                val rotation = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
-                if (rotation == 90 || rotation == 270) {
-                    retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: h
-                } else h
-            } finally {
-                retriever.release()
-            }
-        }.getOrDefault(0)
-        val targetHeight = if (height > 720) 720 else height
+    private data class VideoProbe(val height: Int, val durationMs: Long)
+
+    private fun probeVideo(context: Context, uri: Uri): VideoProbe = runCatching {
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(context, uri)
+            val h = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+            val rotation = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+            val height = if (rotation == 90 || rotation == 270) {
+                retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: h
+            } else h
+            val duration = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            VideoProbe(height, duration)
+        } finally {
+            retriever.release()
+        }
+    }.getOrDefault(VideoProbe(0, 0L))
+
+    private suspend fun transcode(context: Context, inputUri: Uri, output: File, height: Int, targetHeight: Int) {
         // Transformer must start on a Looper thread.
         withContext(Dispatchers.Main) {
         suspendCancellableCoroutine { continuation ->
@@ -187,9 +221,20 @@ object MediaConverter {
                 builder.setEffects(Effects(emptyList(), listOf(Presentation.createForHeight(targetHeight))))
             }
             val composition = Composition.Builder(EditedMediaItemSequence(listOf(builder.build()))).build()
+            val encoderFactory = DefaultEncoderFactory.Builder(context)
+                .setRequestedVideoEncoderSettings(
+                    VideoEncoderSettings.Builder()
+                        .setBitrate(videoBitrateFor(maxOf(targetHeight, 1)))
+                        .build(),
+                )
+                .setRequestedAudioEncoderSettings(
+                    AudioEncoderSettings.Builder().setBitrate(AUDIO_BITRATE).build(),
+                )
+                .build()
             val transformer = Transformer.Builder(context)
                 .setVideoMimeType(MimeTypes.VIDEO_H264)
                 .setAudioMimeType(MimeTypes.AUDIO_AAC)
+                .setEncoderFactory(encoderFactory)
                 .addListener(object : Transformer.Listener {
                     override fun onCompleted(composition: Composition, exportResult: ExportResult) {
                         if (continuation.isActive) continuation.resume(Unit)

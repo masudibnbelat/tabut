@@ -55,7 +55,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -80,6 +82,16 @@ fun CameraScreen(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    // Opening the camera closes the keyboard: it used to
+    // stay up over the bottom half of the preview when the
+    // camera was opened from the composer (v4.2.3).
+    val focusManager = LocalFocusManager.current
+    val view = LocalView.current
+    LaunchedEffect(Unit) {
+        focusManager.clearFocus()
+        androidx.core.view.ViewCompat.getWindowInsetsController(view)
+            ?.hide(androidx.core.view.WindowInsetsCompat.Type.ime())
+    }
     var lensFacing by remember { mutableIntStateOf(CameraSelector.LENS_FACING_BACK) }
     var flashMode by remember { mutableIntStateOf(ImageCapture.FLASH_MODE_OFF) }
     var capturing by remember { mutableStateOf(false) }

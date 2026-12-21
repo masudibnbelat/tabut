@@ -89,7 +89,7 @@ fun ProfilePhotoViewer(username: String, name: String, kind: String? = null, onD
             loaded = withContext(Dispatchers.IO) {
                 runCatching {
                     val index = builtInAvatarIndex(if (username.isBlank()) name else username, kind)
-                    val asset = "avatars_png/avatar_${index.toString().padStart(2, '0')}.png"
+                    val asset = "avatars_webp/avatar_${index.toString().padStart(2, '0')}.webp"
                     context.assets.open(asset).use { BitmapFactory.decodeStream(it) }
                 }.getOrNull()
             }

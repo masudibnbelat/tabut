@@ -120,6 +120,26 @@ class ApiClient(
         )
     }
 
+    /** Presence for many buddies in one request (v4.2.7). */
+    suspend fun presenceBatch(token: String, usernames: List<String>): List<Presence> =
+        withContext(Dispatchers.IO) {
+            val data = post(
+                "/presence/batch",
+                JSONObject().put("usernames", JSONArray(usernames)),
+                token,
+            )
+            val results = data.optJSONArray("results") ?: JSONArray()
+            (0 until results.length()).mapNotNull { i ->
+                val row = results.optJSONObject(i) ?: return@mapNotNull null
+                Presence(
+                    username = row.optString("username"),
+                    online = row.optBoolean("online", false),
+                    lastSeenAt = if (row.isNull("last_seen_at")) null else row.optLong("last_seen_at"),
+                    exists = row.optBoolean("exists", true),
+                )
+            }
+        }
+
     suspend fun setRecoveryWords(token: String, words: String, password: String): Unit = withContext(Dispatchers.IO) {
         post(
             "/recovery/secret/set",

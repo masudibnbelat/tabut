@@ -596,6 +596,16 @@ class ShareEngine(private val context: Context, private val token: String, priva
     /** Encrypt one frame and put it on the socket. Video
      * runs on sendExecutor (latest-wins, see sendFrame),
      * voice on audioExecutor; seq counters stay per kind. */
+    // Reused per frame (v4.3.0): creating a Cipher, key
+    // spec and SecureRandom for every video frame cost
+    // real time at share frame rates. Cipher is not
+    // thread-safe and encrypt runs on two executors, so
+    // each thread keeps its own.
+    private val frameCipher = ThreadLocal.withInitial { Cipher.getInstance("AES/GCM/NoPadding") }
+    private val frameRandom = SecureRandom()
+    @Volatile private var frameKeySpec: SecretKeySpec? = null
+    @Volatile private var frameKeyBytes: ByteArray? = null
+
     private fun encryptAndSend(kind: Int, payload: ByteArray) {
         val secret = key ?: return
         // Backpressure: if the socket still holds unsent
@@ -608,9 +618,14 @@ class ShareEngine(private val context: Context, private val token: String, priva
         }
         try {
             val seq = if (kind == 1) videoSeq++ else audioSeq++
-            val nonce = ByteArray(12).also { SecureRandom().nextBytes(it) }
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(secret, "AES"), GCMParameterSpec(128, nonce))
+            val nonce = ByteArray(12).also { frameRandom.nextBytes(it) }
+            val spec = frameKeySpec?.takeIf { frameKeyBytes === secret }
+                ?: SecretKeySpec(secret, "AES").also {
+                    frameKeySpec = it
+                    frameKeyBytes = secret
+                }
+            val cipher = frameCipher.get()
+            cipher.init(Cipher.ENCRYPT_MODE, spec, GCMParameterSpec(128, nonce))
             cipher.updateAAD(aad(kind, seq))
             val encrypted = cipher.doFinal(payload)
             val out = ByteBuffer.allocate(5 + 12 + encrypted.size).order(ByteOrder.BIG_ENDIAN).put(kind.toByte()).putInt(seq).put(nonce).put(encrypted).array()

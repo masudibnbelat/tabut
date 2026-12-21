@@ -236,7 +236,40 @@ class ChatRepository(
     }
 
     suspend fun refreshPresenceFor(usernames: Collection<String>) {
-        for (username in usernames.distinct()) refreshPresence(username)
+        val wanted = usernames.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        if (wanted.isEmpty()) return
+        val token = activeToken ?: return
+        // One batch request instead of one per buddy
+        // (v4.2.7). An older server without the batch
+        // route answers 404 — fall back to asking one
+        // by one so presence keeps working either way.
+        for (chunk in wanted.chunked(100)) {
+            val results = try {
+                api.presenceBatch(token, chunk)
+            } catch (e: ApiException) {
+                when (e.statusCode) {
+                    404 -> {
+                        for (username in chunk) refreshPresence(username)
+                        continue
+                    }
+                    401 -> onSessionRejected?.invoke()
+                }
+                return
+            } catch (_: Exception) {
+                return
+            }
+            // One map update for the whole batch, so the
+            // lists redraw once, not once per buddy.
+            _presence.value = _presence.value +
+                results.associate { it.username to (it.exists && it.online) }
+            val seen = results.mapNotNull { result ->
+                result.lastSeenAt?.takeIf { it > 0 }?.let { result.username to it }
+            }
+            if (seen.isNotEmpty()) _lastSeen.value = _lastSeen.value + seen
+            if (results.any { !it.exists }) {
+                scope.launch { reconcileBuddiesWithServer() }
+            }
+        }
     }
 
     private val callFlow = MutableSharedFlowExtra<SocketEvent.Signal>()
@@ -256,8 +289,8 @@ class ChatRepository(
      * changes, so photo composables reload and decrypt afresh. */
     private val _photoKeyVersion = MutableStateFlow(0)
     val photoKeyVersion: StateFlow<Int> = _photoKeyVersion.asStateFlow()
-    private val avatarKeyRequested = mutableSetOf<String>()
-    private val groupPhotoKeyRequested = mutableSetOf<String>()
+    private val avatarKeyRequested = mutableMapOf<String, Long>()
+    private val groupPhotoKeyRequested = mutableMapOf<String, Long>()
     private val photoBitmapCache = java.util.concurrent.ConcurrentHashMap<String, android.graphics.Bitmap>()
     private val photoBitmapFetchedAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
@@ -298,14 +331,20 @@ class ChatRepository(
         // First frame after opening a screen: decode the
         // saved copy synchronously (a small WebP) so the
         // photo is there immediately, never flashing the
-        // built-in avatar while an async load runs.
-        val file = photoDiskFile(key)
-        if (!file.exists()) return null
-        val bitmap = runCatching {
-            android.graphics.BitmapFactory.decodeFile(file.absolutePath)
-        }.getOrNull() ?: return null
-        cachePhoto(key, bitmap)
-        return bitmap
+        // built-in avatar while an async load runs. The
+        // full-size copy the viewer saved counts too: a DP
+        // that opens full-screen must also show in the
+        // circle outside (v4.2.2).
+        for (candidate in listOf(key, key.replaceFirst("-", "-full-"))) {
+            val file = photoDiskFile(candidate)
+            if (!file.exists()) continue
+            val bitmap = runCatching {
+                android.graphics.BitmapFactory.decodeFile(file.absolutePath)
+            }.getOrNull() ?: continue
+            cachePhoto(key, bitmap)
+            return bitmap
+        }
+        return null
     }
 
     // Photos also live on disk (app-private filesDir) so they
@@ -327,6 +366,26 @@ class ChatRepository(
         runCatching { photoDiskFile(cacheKey).delete() }
     }
 
+    /** Keep the avatar/group-photo disk cache bounded
+     * (v4.3.0): oldest copies go first past 32 MB; they
+     * re-fetch encrypted from the server when needed.
+     * Chat media in filesDir/media is the user's own
+     * permanent copy and is never pruned here. */
+    private fun prunePhotoCache() {
+        runCatching {
+            val dir = java.io.File(appContext.filesDir, "photo_cache")
+            val files = dir.listFiles()?.filter { it.isFile } ?: return
+            var total = files.sumOf { it.length() }
+            val cap = 32L * 1024L * 1024L
+            if (total <= cap) return
+            for (file in files.sortedBy { it.lastModified() }) {
+                if (total <= cap) break
+                total -= file.length()
+                file.delete()
+            }
+        }
+    }
+
     private val _disappearing = MutableStateFlow(loadDisappearingTimers())
     val disappearing: StateFlow<Map<String, Int>> = _disappearing.asStateFlow()
 
@@ -343,6 +402,7 @@ class ChatRepository(
     fun isScreenProtected(chatId: String): Boolean = chatId in _screenProtect.value
 
     init {
+        scope.launch { prunePhotoCache() }
         // Two sockets, one event stream: the legacy slot
         // (calls, FCM wake-ups, old clients) and this phone's
         // device slot (per-device envelopes). Both feed the
@@ -357,9 +417,18 @@ class ChatRepository(
         scope.launch {
             while (true) {
                 kotlinx.coroutines.delay(20_000)
-                if (_owner.value.isNotBlank()) {
-                    runCatching { flushOutbox() }
-                    retryPendingMediaFromDb()
+                val owner = _owner.value
+                if (owner.isNotBlank()) {
+                    // Only work when something is actually
+                    // pending (v4.2.5): the old loop flushed
+                    // and re-scanned every message in the DB
+                    // every 20 seconds even with nothing to
+                    // send. Discovery of pending media after
+                    // a restart still happens on reconnect.
+                    if (runCatching { dao.outboxCount(owner) }.getOrDefault(0) > 0) {
+                        runCatching { flushOutbox() }
+                    }
+                    for (mid in pendingMedia.keys.toList()) attemptMediaRelay(mid)
                 }
             }
         }
@@ -558,6 +627,27 @@ class ChatRepository(
         val current = _owner.value
         return dao.observeMessages(current, chatId)
             .map { rows -> rows.mapNotNull { MessageCodec.decodeOrNull(it.json) } }
+    }
+
+    /** Latest [limit] messages of a chat, chronological
+     * (v4.2.6). The chat screen grows the window as the
+     * user scrolls up, so opening a long chat only decodes
+     * its newest messages. */
+    fun messagesWindow(chatId: String, limit: Int): Flow<List<ChatMessage>> {
+        val current = _owner.value
+        return dao.observeMessagesWindow(current, chatId, limit)
+            .map { rows -> rows.asReversed().mapNotNull { MessageCodec.decodeOrNull(it.json) } }
+    }
+
+    /** Window size that reaches [messageId] (a pinned or
+     * quoted message older than the loaded window), or
+     * null when the message is not in this chat. */
+    suspend fun windowLimitForMessage(chatId: String, messageId: String, currentLimit: Int): Int? {
+        val owner = _owner.value
+        val row = dao.message(owner, messageId) ?: return null
+        if (row.chatId != chatId) return null
+        val newer = dao.countMessagesAfter(owner, chatId, row.updatedAt)
+        return maxOf(currentLimit, newer + 120)
     }
 
     /** One chat's contact only — the chat screen used to collect
@@ -1297,7 +1387,13 @@ class ChatRepository(
         api.uploadGroupPhoto(token, groupId, cipher, "application/octet-stream")
         val version = System.currentTimeMillis()
         storePhotoKey("group_photo_key_$groupId", material, version)
-        photoBitmapCache.remove("group-$groupId")
+        savePhotoToDisk("group-$groupId", webp)
+        savePhotoToDisk("group-full-$groupId", webp)
+        decodeSampledBitmap(webp)?.let { cachePhoto("group-$groupId", it) }
+        synchronized(photoRefreshedThisSession) {
+            photoRefreshedThisSession.remove("group-$groupId")
+            photoRefreshedThisSession.remove("group-full-$groupId")
+        }
         _photoKeyVersion.value++
         sendGroupControl(
             groupId,
@@ -1312,6 +1408,9 @@ class ChatRepository(
         api.deleteGroupPhoto(token, groupId)
         e2ee.removeSecure("group_photo_key_$groupId")
         photoBitmapCache.remove("group-$groupId")
+        photoBitmapCache.remove("group-full-$groupId")
+        deletePhotoFromDisk("group-$groupId")
+        deletePhotoFromDisk("group-full-$groupId")
         _photoKeyVersion.value++
         return groupDetails(groupId)
     }
@@ -1348,7 +1447,12 @@ class ChatRepository(
         val version = System.currentTimeMillis()
         storePhotoKey("my_avatar_key", material, version)
         savePhotoToDisk("avatar-${_owner.value.lowercase()}", webp)
-        photoBitmapCache.remove("avatar-${_owner.value.lowercase()}")
+        savePhotoToDisk("avatar-full-${_owner.value.lowercase()}", webp)
+        cachePhoto("avatar-${_owner.value.lowercase()}", bitmap)
+        synchronized(photoRefreshedThisSession) {
+            photoRefreshedThisSession.remove("avatar-${_owner.value.lowercase()}")
+            photoRefreshedThisSession.remove("avatar-full-${_owner.value.lowercase()}")
+        }
         _photoKeyVersion.value++
         val buddies = contacts().first()
             .filter { it.kind == "chat" && it.username.isNotBlank() }
@@ -1361,7 +1465,9 @@ class ChatRepository(
         api.deleteAvatar(token)
         e2ee.removeSecure("my_avatar_key")
         deletePhotoFromDisk("avatar-${_owner.value.lowercase()}")
+        deletePhotoFromDisk("avatar-full-${_owner.value.lowercase()}")
         photoBitmapCache.remove("avatar-${_owner.value.lowercase()}")
+        photoBitmapCache.remove("avatar-full-${_owner.value.lowercase()}")
         _photoKeyVersion.value++
     }
 
@@ -1378,7 +1484,9 @@ class ChatRepository(
         val user = username.lowercase()
         if (user.isBlank() || user == _owner.value.lowercase()) return
         synchronized(avatarKeyRequested) {
-            if (!avatarKeyRequested.add(user)) return
+            val now = System.currentTimeMillis()
+            if (now - (avatarKeyRequested[user] ?: 0L) < 60_000L) return
+            avatarKeyRequested[user] = now
         }
         val payload = JSONObject().put("tabut_control", "avatar_key_request")
         sendControl(user, MessageKind.REACT, payload.toString(), encrypt = true, notify = false)
@@ -1386,7 +1494,9 @@ class ChatRepository(
 
     private suspend fun requestGroupPhotoKey(groupId: String) {
         synchronized(groupPhotoKeyRequested) {
-            if (!groupPhotoKeyRequested.add(groupId)) return
+            val now = System.currentTimeMillis()
+            if (now - (groupPhotoKeyRequested[groupId] ?: 0L) < 60_000L) return
+            groupPhotoKeyRequested[groupId] = now
         }
         sendGroupControl(groupId, JSONObject().put("tabut_control", "group_photo_key_request"), notify = false)
     }
@@ -1399,15 +1509,26 @@ class ChatRepository(
             if (!photoRefreshedThisSession.add(cacheKey)) return
         }
         scope.launch {
-            val token = activeToken ?: return@launch
-            val bytes = runCatching {
+            val token = activeToken
+            val bytes = if (token == null) null else runCatching {
                 api.authenticatedBytes(token, "/users/${android.net.Uri.encode(user)}/avatar")
-            }.getOrNull() ?: return@launch
-            val plain = decryptPhotoBytes(bytes, "avatar_key_$user", mine = user == _owner.value.lowercase())
-                ?: return@launch
+            }.getOrNull()
+            val plain = bytes?.let {
+                decryptPhotoBytes(it, "avatar_key_$user", mine = user == _owner.value.lowercase())
+            }
+            if (plain == null) {
+                // Nothing landed (offline, key not here yet):
+                // let a later load try the refresh again
+                // instead of keeping the stale copy all
+                // session (v4.2.2).
+                synchronized(photoRefreshedThisSession) { photoRefreshedThisSession.remove(cacheKey) }
+                if (bytes != null && isTpe1(bytes)) requestAvatarKey(user)
+                return@launch
+            }
             val old = runCatching { photoDiskFile(cacheKey).readBytes() }.getOrNull()
             if (old == null || !old.contentEquals(plain)) {
-                savePhotoToDisk(cacheKey, plain)
+                savePhotoToDisk("avatar-$user", plain)
+                savePhotoToDisk("avatar-full-$user", plain)
                 decodeSampledBitmap(plain)?.let { cachePhoto(cacheKey, it) }
                 _photoKeyVersion.value++
             }
@@ -1424,14 +1545,16 @@ class ChatRepository(
         val cacheKey = if (maxDim <= 256) "avatar-$user" else "avatar-full-$user"
         cachedPhoto(cacheKey)?.let { return it }
         // Saved copy first: no fetch, no flash on revisit.
-        val disk = runCatching { photoDiskFile(cacheKey).takeIf { it.exists() }?.readBytes() }.getOrNull()
-        if (disk != null) {
-            val bitmap = decodeSampledBitmap(disk, maxDim)
-            if (bitmap != null) {
-                cachePhoto(cacheKey, bitmap)
-                refreshAvatarInBackground(user, cacheKey)
-                return bitmap
-            }
+        // Either saved copy counts — the viewer's full-size
+        // file must light up the small circle too, and the
+        // other way round (v4.2.2).
+        for (candidate in listOf(cacheKey, "avatar-$user", "avatar-full-$user").distinct()) {
+            val disk = runCatching { photoDiskFile(candidate).takeIf { it.exists() }?.readBytes() }.getOrNull()
+                ?: continue
+            val bitmap = decodeSampledBitmap(disk, maxDim) ?: continue
+            cachePhoto(cacheKey, bitmap)
+            refreshAvatarInBackground(user, cacheKey)
+            return bitmap
         }
         val token = activeToken ?: return null
         val bytes = runCatching { api.authenticatedBytes(token, "/users/${android.net.Uri.encode(user)}/avatar") }.getOrNull() ?: return null
@@ -1440,7 +1563,8 @@ class ChatRepository(
             if (isTpe1(bytes)) requestAvatarKey(user)
             return null
         }
-        savePhotoToDisk(cacheKey, plain)
+        savePhotoToDisk("avatar-$user", plain)
+        savePhotoToDisk("avatar-full-$user", plain)
         val bitmap = decodeSampledBitmap(plain, maxDim) ?: return null
         cachePhoto(cacheKey, bitmap)
         return bitmap
@@ -1452,13 +1576,12 @@ class ChatRepository(
         if (groupId.isBlank()) return null
         val cacheKey = if (maxDim <= 256) "group-$groupId" else "group-full-$groupId"
         cachedPhoto(cacheKey)?.let { return it }
-        val disk = runCatching { photoDiskFile(cacheKey).takeIf { it.exists() }?.readBytes() }.getOrNull()
-        if (disk != null) {
-            val bitmap = decodeSampledBitmap(disk, maxDim)
-            if (bitmap != null) {
-                cachePhoto(cacheKey, bitmap)
-                return bitmap
-            }
+        for (candidate in listOf(cacheKey, "group-$groupId", "group-full-$groupId").distinct()) {
+            val disk = runCatching { photoDiskFile(candidate).takeIf { it.exists() }?.readBytes() }.getOrNull()
+                ?: continue
+            val bitmap = decodeSampledBitmap(disk, maxDim) ?: continue
+            cachePhoto(cacheKey, bitmap)
+            return bitmap
         }
         val token = activeToken ?: return null
         val bytes = runCatching { api.authenticatedBytes(token, "/groups/${android.net.Uri.encode(groupId)}/photo") }.getOrNull() ?: return null
@@ -1467,7 +1590,8 @@ class ChatRepository(
             if (isTpe1(bytes)) requestGroupPhotoKey(groupId)
             return null
         }
-        savePhotoToDisk(cacheKey, plain)
+        savePhotoToDisk("group-$groupId", plain)
+        savePhotoToDisk("group-full-$groupId", plain)
         val bitmap = decodeSampledBitmap(plain, maxDim) ?: return null
         cachePhoto(cacheKey, bitmap)
         return bitmap
@@ -2767,6 +2891,11 @@ class ChatRepository(
                 storePhotoKey("avatar_key_${sender.lowercase()}", material, payload.optLong("version", 0L))
                 photoBitmapCache.remove("avatar-${sender.lowercase()}")
                 photoBitmapCache.remove("avatar-full-${sender.lowercase()}")
+                synchronized(photoRefreshedThisSession) {
+                    photoRefreshedThisSession.remove("avatar-${sender.lowercase()}")
+                    photoRefreshedThisSession.remove("avatar-full-${sender.lowercase()}")
+                }
+                synchronized(avatarKeyRequested) { avatarKeyRequested.remove(sender.lowercase()) }
                 _photoKeyVersion.value++
                 return
             }
@@ -2780,6 +2909,11 @@ class ChatRepository(
                 storePhotoKey("group_photo_key_$groupId", material, payload.optLong("version", 0L))
                 photoBitmapCache.remove("group-$groupId")
                 photoBitmapCache.remove("group-full-$groupId")
+                synchronized(photoRefreshedThisSession) {
+                    photoRefreshedThisSession.remove("group-$groupId")
+                    photoRefreshedThisSession.remove("group-full-$groupId")
+                }
+                synchronized(groupPhotoKeyRequested) { groupPhotoKeyRequested.remove(groupId) }
                 _photoKeyVersion.value++
                 return
             }

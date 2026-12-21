@@ -213,6 +213,9 @@ data class Presence(
     val username: String,
     val online: Boolean,
     val lastSeenAt: Long?,
+    // False only from the batch lookup: no such account
+    // on this server (gone, not merely offline).
+    val exists: Boolean = true,
 )
 
 data class IncomingMessage(

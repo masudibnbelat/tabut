@@ -3,6 +3,7 @@ package com.example.app.data.local
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.PrimaryKey
@@ -14,7 +15,11 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
-@Entity(tableName = "messages", primaryKeys = ["owner", "id"])
+@Entity(
+    tableName = "messages",
+    primaryKeys = ["owner", "id"],
+    indices = [Index(value = ["owner", "chatId", "updatedAt"])],
+)
 data class MessageEntity(
     val owner: String,
     val id: String,
@@ -23,7 +28,7 @@ data class MessageEntity(
     val updatedAt: Long,
 )
 
-@Entity(tableName = "outbox")
+@Entity(tableName = "outbox", indices = [Index(value = ["owner", "createdAt"])])
 data class OutboxEntity(
     @PrimaryKey val id: String,
     val owner: String,
@@ -31,7 +36,13 @@ data class OutboxEntity(
     val createdAt: Long,
 )
 
-@Entity(tableName = "contacts")
+@Entity(
+    tableName = "contacts",
+    indices = [
+        Index(value = ["owner", "lastTime"]),
+        Index(value = ["owner", "chatId"]),
+    ],
+)
 data class ContactEntity(
     @PrimaryKey(autoGenerate = false) val key: String,
     val owner: String,
@@ -54,6 +65,15 @@ data class ContactEntity(
 interface ChatDao {
     @Query("SELECT * FROM messages WHERE owner = :owner AND chatId = :chatId ORDER BY updatedAt ASC")
     fun observeMessages(owner: String, chatId: String): Flow<List<MessageEntity>>
+
+    // Newest [limit] messages only (v4.2.6): a long chat
+    // opens on its latest window instead of decoding its
+    // whole history; the caller reverses to chronological.
+    @Query("SELECT * FROM messages WHERE owner = :owner AND chatId = :chatId ORDER BY updatedAt DESC LIMIT :limit")
+    fun observeMessagesWindow(owner: String, chatId: String, limit: Int): Flow<List<MessageEntity>>
+
+    @Query("SELECT COUNT(*) FROM messages WHERE owner = :owner AND chatId = :chatId AND updatedAt > :after")
+    suspend fun countMessagesAfter(owner: String, chatId: String, after: Long): Int
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun putMessage(message: MessageEntity)
@@ -113,9 +133,35 @@ interface ChatDao {
     suspend fun allMessages(owner: String): List<MessageEntity>
 }
 
-@Database(entities = [MessageEntity::class, ContactEntity::class, OutboxEntity::class], version = 1, exportSchema = false)
+@Database(entities = [MessageEntity::class, ContactEntity::class, OutboxEntity::class], version = 2, exportSchema = false)
 abstract class TabutDatabase : RoomDatabase() {
     abstract fun chatDao(): ChatDao
+
+    companion object {
+        /** v4.3.0: indexes so chat windows, the chat list
+         * and the outbox stop scanning whole tables.
+         * Index names match Room's generated names. */
+        val MIGRATION_1_2 = object : androidx.room.migration.Migration(1, 2) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_messages_owner_chatId_updatedAt` " +
+                        "ON `messages` (`owner`, `chatId`, `updatedAt`)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_outbox_owner_createdAt` " +
+                        "ON `outbox` (`owner`, `createdAt`)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_contacts_owner_lastTime` " +
+                        "ON `contacts` (`owner`, `lastTime`)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_contacts_owner_chatId` " +
+                        "ON `contacts` (`owner`, `chatId`)",
+                )
+            }
+        }
+    }
 }
 
 object MessageCodec {

@@ -176,11 +176,15 @@ import com.example.app.ui.theme.replyQuoteBackground
 import androidx.compose.animation.core.Animatable
 import androidx.compose.runtime.key
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import com.example.app.ui.components.clickableScale
 import com.example.app.ui.components.tabutFilledInputColors
 
@@ -210,8 +214,17 @@ fun ChatScreen(
     var repeaterOpen by remember { mutableStateOf(false) }
     var insertDraft by remember { mutableStateOf<String?>(null) }
     var editorUri by remember { mutableStateOf<Uri?>(null) }
-    val messages by remember(owner, contact.chatId) { repository.messages(contact.chatId) }
-        .collectAsState(initial = emptyList())
+    // Windowed history (v4.2.6): open on the newest 120
+    // messages and grow the window as the user scrolls
+    // up, instead of decoding the whole chat every time.
+    var messageLimit by remember(contact.chatId) { mutableIntStateOf(120) }
+    // Kept in plain state (not collectAsState on a flow
+    // that changes with the limit) so growing the window
+    // never flashes an empty chat or loses scroll place.
+    var messages by remember(owner, contact.chatId) { mutableStateOf<List<ChatMessage>>(emptyList()) }
+    LaunchedEffect(owner, contact.chatId, messageLimit) {
+        repository.messagesWindow(contact.chatId, messageLimit).collect { messages = it }
+    }
     // Screen-protect changes are silent: older builds left
     // "Screen protect turned on/off" pills in the timeline —
     // keep those out of the list too.
@@ -227,10 +240,17 @@ fun ChatScreen(
     // to whoever sent the reply, so reading it directly
     // named the wrong person on every incoming reply.
     val messagesById = remember(messages) { messages.associateBy { it.id } }
-    val typing by repository.typingFrom.collectAsState()
     var lastTypingSentAt by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    val presence by repository.presence.collectAsState()
-    val lastSeen by repository.lastSeen.collectAsState()
+    // Only THIS chat's online/last-seen (v4.2.9): the
+    // whole presence map changes on every batch poll,
+    // and collecting it redrew the entire chat screen
+    // every 20 seconds. These emit only on real change.
+    val peerOnline by remember(contact.username) {
+        repository.presence.map { it[contact.username] == true }.distinctUntilChanged()
+    }.collectAsState(initial = false)
+    val peerLastSeen by remember(contact.username) {
+        repository.lastSeen.map { it[contact.username] }.distinctUntilChanged()
+    }.collectAsState(initial = null)
     // Presence poll (v3.15.3): frames only announce changes, so
     // ask directly while this chat is open — a peer already
     // active on web must show Online + the green dot at once.
@@ -270,7 +290,10 @@ fun ChatScreen(
     // drops out on its own.
     var pins by remember(contact.chatId) { mutableStateOf(repository.pinned(contact.chatId)) }
     val displayPins = remember(pins, messages) {
-        pins.mapNotNull { pin -> messages.firstOrNull { it.id == pin.id } }
+        // Live copy when it is inside the loaded window,
+        // the stored pin snapshot when it is older than
+        // the window — the bar must not lose old pins.
+        pins.map { pin -> messages.firstOrNull { it.id == pin.id } ?: pin }
             .filter { it.deletedBy == null }
     }
     val pinnedIds = remember(displayPins) { displayPins.map { it.id }.toSet() }
@@ -335,6 +358,28 @@ fun ChatScreen(
     }
 
     var jumpTargetId by remember { mutableStateOf(initialJumpMessageId) }
+    // An initial jump (profile pinned list, search) may
+    // target a message older than the first window.
+    LaunchedEffect(initialJumpMessageId) {
+        val target = initialJumpMessageId ?: return@LaunchedEffect
+        repository.windowLimitForMessage(contact.chatId, target, messageLimit)
+            ?.let { if (it > messageLimit) messageLimit = it }
+    }
+    // Scrolling up near the top of the loaded window
+    // grows it by another page of older messages. In
+    // this reversed list the oldest loaded message is
+    // the highest index.
+    LaunchedEffect(listState, messages.size, messageLimit) {
+        androidx.compose.runtime.snapshotFlow { listState.layoutInfo }
+            .collect { info ->
+                val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+                if (messages.size >= messageLimit && info.totalItemsCount > 0 &&
+                    lastVisible >= info.totalItemsCount - 30
+                ) {
+                    messageLimit += 120
+                }
+            }
+    }
     LaunchedEffect(jumpTargetId, visibleMessages.size) {
         val target = jumpTargetId
         if (target != null) {
@@ -354,7 +399,17 @@ fun ChatScreen(
         highlightedId = id
         highlightNonce++
         val reversedIndex = reversedMessages.indexOfFirst { it.id == id }
-        if (reversedIndex >= 0) scope.launch { listState.animateScrollToItem(reversedIndex + 1) }
+        if (reversedIndex >= 0) {
+            scope.launch { listState.animateScrollToItem(reversedIndex + 1) }
+        } else {
+            // Older than the loaded window: grow the window
+            // until it reaches the message; the jump effect
+            // above scrolls once it lands in the list.
+            scope.launch {
+                repository.windowLimitForMessage(contact.chatId, id, messageLimit)
+                    ?.let { if (it > messageLimit) messageLimit = it }
+            }
+        }
     }
 
     // Keep the conversation pinned to the newest message: a new
@@ -366,22 +421,40 @@ fun ChatScreen(
     // Who is typing in this chat: the peer in a 1:1, or any
     // other member in a group. Drives the header line, the
     // dots bubble, and the keep-at-bottom glide.
-    val typingNames = if (contact.kind == "group") {
-        contact.members.filter { it != session.username && it in typing }
-    } else if (typing.contains(contact.username)) {
-        listOf(contact.username)
-    } else {
-        emptyList()
-    }
+    // Only who is typing IN THIS CHAT (v4.2.9), for the
+    // same reason as peerOnline above.
+    val typingNames by remember(contact.chatId, contact.kind, contact.members, session.username) {
+        repository.typingFrom.map { typing ->
+            if (contact.kind == "group") {
+                contact.members.filter { it != session.username && it in typing }
+            } else if (typing.contains(contact.username)) {
+                listOf(contact.username)
+            } else {
+                emptyList()
+            }
+        }.distinctUntilChanged()
+    }.collectAsState(initial = emptyList())
     val peerTyping = typingNames.isNotEmpty()
-    val imeBottom = androidx.compose.foundation.layout.WindowInsets.ime.getBottom(
-        androidx.compose.ui.platform.LocalDensity.current,
-    )
     val newestMessageId = messages.lastOrNull()?.id
-    LaunchedEffect(newestMessageId, peerTyping, imeBottom > 0) {
+    LaunchedEffect(newestMessageId, peerTyping) {
         if (jumpTargetId == null && messages.isNotEmpty()) {
             listState.animateScrollToItem(0)
         }
+    }
+    // Keyboard opening glides to the bottom too — read
+    // through snapshotFlow (v4.2.9) so every frame of
+    // the keyboard animation does not redraw the whole
+    // chat screen.
+    val imeInsets = androidx.compose.foundation.layout.WindowInsets.ime
+    val imeDensity = androidx.compose.ui.platform.LocalDensity.current
+    LaunchedEffect(listState, imeInsets, imeDensity) {
+        androidx.compose.runtime.snapshotFlow { imeInsets.getBottom(imeDensity) > 0 }
+            .distinctUntilChanged()
+            .collect { keyboardOpen ->
+                if (keyboardOpen && jumpTargetId == null) {
+                    listState.animateScrollToItem(0)
+                }
+            }
     }
     LaunchedEffect(listState) {
         androidx.compose.runtime.snapshotFlow {
@@ -448,6 +521,24 @@ fun ChatScreen(
     // Tabut's own camera (CameraScreen) — never the phone's
     // default camera app. Shots go through the photo editor.
     var cameraOpen by remember { mutableStateOf(false) }
+
+    // Any full-screen page or sheet opened from the chat
+    // (camera, photo/video/contacts managers, drawing,
+    // editor, media viewer, attach/sticker sheets) closes
+    // the keyboard first — it must never sit over the page
+    // that just opened (v4.2.3).
+    val focusManager = LocalFocusManager.current
+    val rootView = LocalView.current
+    val overlayOpen = cameraOpen || photoManagerOpen || videoManagerOpen ||
+        contactsManagerOpen || drawingOpen || editorUri != null ||
+        viewingMedia != null || attachOpen || stickerOpen
+    LaunchedEffect(overlayOpen) {
+        if (overlayOpen) {
+            focusManager.clearFocus()
+            androidx.core.view.ViewCompat.getWindowInsetsController(rootView)
+                ?.hide(androidx.core.view.WindowInsetsCompat.Type.ime())
+        }
+    }
 
     // System back closes one layer at a time, topmost first:
     // media viewer, editor, pickers, camera, panels, selection,
@@ -821,7 +912,7 @@ fun ChatScreen(
                         if (contact.kind == "group") groupInfoOpen = true else onOpenProfile()
                     },
                 ) {
-                    AvatarImage(contact.username, contact.name, size = 46.dp, kind = contact.kind, online = if (contact.kind == "chat") (presence[contact.username] ?: false) else null)
+                    AvatarImage(contact.username, contact.name, size = 46.dp, kind = contact.kind, online = if (contact.kind == "chat") peerOnline else null)
                     // The name column takes every spare dp
                     // between the avatar and the call buttons.
                     // The last-seen line stays small so
@@ -841,7 +932,7 @@ fun ChatScreen(
                                 )
                             }
                         }
-                        val online = presence[contact.username] == true
+                        val online = peerOnline
                         Text(
                             when {
                                 typingLabel != null -> typingLabel
@@ -851,7 +942,7 @@ fun ChatScreen(
                                     "$memberCount member${if (memberCount == 1) "" else "s"}"
                                 }
                                 contact.kind == "note" -> "On this phone only"
-                                else -> formatLastSeen(lastSeen[contact.username] ?: contact.lastTime.takeIf { it > 0 })
+                                else -> formatLastSeen(peerLastSeen ?: contact.lastTime.takeIf { it > 0 })
                             },
                             fontSize = 11.5.sp,
                             color = if (online || peerTyping) TabutColors.Success else MaterialTheme.colorScheme.onSurfaceVariant,
