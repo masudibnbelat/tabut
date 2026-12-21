@@ -77,10 +77,34 @@ class ChatRepository(
      */
     suspend fun refreshPresence(username: String) {
         if (username.isBlank()) return
-        val result = runCatching { api.presence(username) }.getOrNull() ?: return
+        val token = activeToken ?: return
+        val result = runCatching { api.presence(token, username) }.getOrNull() ?: return
         _presence.value = _presence.value + (username to result.online)
         result.lastSeenAt?.takeIf { it > 0 }?.let {
             _lastSeen.value = _lastSeen.value + (username to it)
+        }
+    }
+
+    /** Tell the server whose presence to stream to me (v4.0.8):
+     * every non-group contact plus group members, capped at 500. */
+    private fun sendPresenceWatch() {
+        scope.launch {
+            val names = runCatching {
+                dao.observeContacts(_owner.value).first()
+                    .flatMap { contact ->
+                        val own = if (contact.kind != "group") listOf(contact.username) else emptyList()
+                        val members = runCatching {
+                            val arr = org.json.JSONArray(contact.members)
+                            (0 until arr.length()).map { arr.optString(it) }
+                        }.getOrDefault(emptyList())
+                        own + members
+                    }
+                    .map { it.lowercase() }
+                    .filter { it.isNotBlank() && it != _owner.value.lowercase() }
+                    .distinct()
+                    .take(500)
+            }.getOrDefault(emptyList())
+            if (names.isNotEmpty()) socket.sendWatch(names)
         }
     }
 
@@ -200,6 +224,18 @@ class ChatRepository(
         // deletion per slot.
         scope.launch { socket.events.collect { event -> handleSocketEvent(event) } }
         scope.launch { deviceSocket.events.collect { event -> handleSocketEvent(event) } }
+        // Zero-storage retry: queued messages and pending media
+        // only move when both sides are online, so keep trying
+        // while the app runs (presence/connect also trigger).
+        scope.launch {
+            while (true) {
+                kotlinx.coroutines.delay(20_000)
+                if (_owner.value.isNotBlank()) {
+                    runCatching { flushOutbox() }
+                    retryPendingMediaFromDb()
+                }
+            }
+        }
     }
 
     // One frame at a time across BOTH sockets: ratchet
@@ -214,7 +250,9 @@ class ChatRepository(
         runCatching {
             when (event) {
                 SocketEvent.Connected -> {
+                    sendPresenceWatch()
                     flushOutbox()
+                    retryPendingMediaFromDb()
                     retryPendingDeletes()
                     // Expired messages go even if that chat is
                     // never opened, and a timer set while the
@@ -228,8 +266,29 @@ class ChatRepository(
                 is SocketEvent.Ack -> {
                     sentOutboxIds.remove(event.id)
                     dao.removeOutbox(event.id)
-                    updateMessage(event.id.substringBefore('~'), DeliveryStatus.SENT)
+                    val logical = event.id.substringBefore('~')
+                    // Media stays PENDING until the file itself
+                    // is acked, so a restart rebuilds the relay.
+                    if (!pendingMedia.containsKey(logical)) {
+                        updateMessage(logical, DeliveryStatus.SENT)
+                    }
                 }
+                is SocketEvent.Queued -> {
+                    // Zero-storage: recipient offline, server
+                    // kept nothing. Keep the outbox row; the
+                    // retry timer / presence / reconnect will
+                    // send it again. Status stays PENDING.
+                    sentOutboxIds.remove(event.id)
+                }
+                is SocketEvent.MediaStart -> onIncomingMediaStart(event)
+                is SocketEvent.MediaChunk -> onIncomingMediaChunk(event.bytes)
+                is SocketEvent.MediaEnd -> onIncomingMediaEnd(event.mid)
+                is SocketEvent.MediaStarted -> mediaStartWaiters[event.mid]?.complete(true)
+                is SocketEvent.MediaPending -> mediaStartWaiters[event.mid]?.complete(false)
+                is SocketEvent.MediaEnded -> Unit
+                is SocketEvent.MediaError -> mediaStartWaiters[event.mid]?.complete(false)
+                is SocketEvent.MediaAck -> onMediaAck(event.mid, event.by)
+                is SocketEvent.MediaNack -> scope.launch { kotlinx.coroutines.delay(10_000); attemptMediaRelay(event.mid) }
                 is SocketEvent.Receipt -> updateMessage(event.id.substringBefore('~'), event.status)
                 is SocketEvent.Typing -> {
                     // Each fresh typing frame restarts the
@@ -245,6 +304,10 @@ class ChatRepository(
                 }
                 is SocketEvent.Presence -> {
                     _presence.value = _presence.value + (event.username to event.online)
+                    if (event.online) {
+                        scope.launch { flushOutbox() }
+                        retryPendingMediaFromDb()
+                    }
                     event.lastSeenAt?.takeIf { it > 0 }?.let {
                         _lastSeen.value = _lastSeen.value + (event.username to it)
                     }
@@ -763,7 +826,7 @@ class ChatRepository(
         // The server caps uploads (image 16 MB, everything
         // else 100 MB). Say so plainly here instead of
         // letting the upload fail with a server error.
-        val sizeLimit = if (kind == MessageKind.IMAGE) 16L * 1024 * 1024 else 100L * 1024 * 1024
+        val sizeLimit = if (kind == MessageKind.IMAGE || kind == MessageKind.DRAWING || kind == MessageKind.VOICE) 16L * 1024 * 1024 else 100L * 1024 * 1024
         if (effBytes.size >= sizeLimit) {
             val dir = mediaDir()
             val extension = effName.substringAfterLast('.', "bin").take(8)
@@ -836,14 +899,12 @@ class ChatRepository(
             )
             return blocked
         }
-        // The key is wrapped for the peer, so the uploaded bytes
-        // are always ciphertext.
-        val uploadBytes = e2ee.encryptMediaBytes(effBytes, material)
-        // The server currently accepts only image|video; the true kind travels in the envelope.
-        val uploadKind = if (kind == MessageKind.IMAGE) "image" else "video"
-        val mediaId = api.uploadMedia(token, uploadKind, uploadBytes) { sent, total ->
-            onProgress(if (total <= 0) 0 else sent * 100 / total)
-        }
+        // Zero-storage (v4.0.8): the file is NOT uploaded.
+        // It stays on this phone, streams live to each target
+        // as ciphertext, and the message stays PENDING until
+        // every target acks that it saved the file locally.
+        // media_id in the envelope is the relay mid (= id).
+        val mediaId = id
         val dir = mediaDir()
         val extension = effName.substringAfterLast('.', "bin").take(8)
         val localFile = java.io.File(dir, "$id.$extension")
@@ -855,7 +916,7 @@ class ChatRepository(
                 text = "",
                 mine = true,
                 kind = kind,
-                status = DeliveryStatus.SENT,
+                status = DeliveryStatus.PENDING,
                 mediaId = mediaId,
                 mediaKind = kind.wire,
                 fileName = effName,
@@ -876,13 +937,22 @@ class ChatRepository(
                     mid = id,
                 )
             }.isSuccess
-            val displayed = if (sent) local else local.copy(localOnly = true)
             if (!sent) {
-                putMessage(displayed)
-                _warnings.tryEmit("Could not send — saved on this phone only.")
+                _warnings.tryEmit("Group is unreachable right now — the file will go when you are back online.")
             }
-            putContact(groupContact.copy(lastMessage = displayed.preview, lastTime = displayed.timestamp))
-            return displayed
+            putContact(groupContact.copy(lastMessage = local.preview, lastTime = local.timestamp))
+            registerPendingMedia(
+                PendingMedia(
+                    mid = id,
+                    chatId = chatId,
+                    kindWire = relayKindWire(kind),
+                    material = material,
+                    localPath = localFile.absolutePath,
+                    targets = groupMembers.map { MediaTarget(it) }.toMutableSet(),
+                )
+            )
+            onProgress(100)
+            return local
         }
         val frames = preFrames.orEmpty().filter { !it.sync }.map { it.copy(mediaId = mediaId) } +
             buildSyncFrames(to, id, kind.wire, "", mediaId, kind.wire, material, "")
@@ -907,6 +977,17 @@ class ChatRepository(
         }
         touchContact(to, chatId, local.preview)
         flushOutbox()
+        registerPendingMedia(
+            PendingMedia(
+                mid = id,
+                chatId = chatId,
+                kindWire = relayKindWire(kind),
+                material = material,
+                localPath = localFile.absolutePath,
+                targets = mutableSetOf(MediaTarget(to)),
+            )
+        )
+        onProgress(100)
         return local
     }
 
@@ -2160,7 +2241,7 @@ class ChatRepository(
             )
         }
         if (stored.mediaId != null && !stored.mediaUnavailable) {
-            scope.launch { downloadAndDecryptMedia(stored, mediaMaterial) }
+            scope.launch { finalizeHeldMedia(stored.id, message.fromUsername) }
         }
         ackSocket(message).sendAck(message.id)
         if (message.fromUsername.isNotBlank()) ackSocket(message).sendReceipt(logicalId, "delivered", message.fromUsername)
@@ -2226,7 +2307,7 @@ class ChatRepository(
                 ),
         )
         if (stored.mediaId != null && payload.material != null) {
-            scope.launch { downloadAndDecryptMedia(stored, payload.material) }
+            scope.launch { finalizeHeldMedia(stored.id) }
         }
     }
 
@@ -2588,6 +2669,22 @@ class ChatRepository(
             dao.enqueue(OutboxEntity(frame.id, _owner.value, MessageCodec.encodeOutgoing(frame), System.currentTimeMillis()))
             if (socket.send(frame)) sentOutboxIds += frame.id
         }
+        // Zero-storage: the envelope alone is not the file —
+        // relay the ciphertext to the requester again too.
+        if (message.mediaId != null && message.mediaKey != null && message.mediaPath != null &&
+            java.io.File(message.mediaPath).exists()
+        ) {
+            registerPendingMedia(
+                PendingMedia(
+                    mid = message.id,
+                    chatId = message.chatId,
+                    kindWire = relayKindWire(message.kind),
+                    material = message.mediaKey,
+                    localPath = message.mediaPath,
+                    targets = mutableSetOf(MediaTarget(requester)),
+                )
+            )
+        }
     }
 
     private suspend fun syncContactPreview(chatId: String) {
@@ -2600,6 +2697,246 @@ class ChatRepository(
                 lastTime = latest?.timestamp ?: contact.lastTime,
             ),
         )
+    }
+
+    // -----------------------------------------------------------------
+    // Zero-storage live media relay (v4.0.8, server v2.3.0)
+    //
+    // Chat files are never stored on the server. The sender
+    // streams ciphertext chunks over the socket; the recipient
+    // saves the decrypted file locally and answers media_ack.
+    // Until every target acks, the message stays PENDING and
+    // the relay retries on reconnect / presence / timer. The
+    // pending set is rebuilt from PENDING media messages after
+    // an app restart, so nothing needs a new table.
+    // -----------------------------------------------------------------
+
+    private data class MediaTarget(val to: String, val toDevice: String? = null)
+
+    private class PendingMedia(
+        val mid: String,
+        val chatId: String,
+        val kindWire: String,
+        val material: String,
+        val localPath: String,
+        val targets: MutableSet<MediaTarget>,
+        val acked: MutableSet<MediaTarget> = mutableSetOf(),
+    )
+
+    private val pendingMedia = java.util.concurrent.ConcurrentHashMap<String, PendingMedia>()
+    private val mediaRelayMutex = kotlinx.coroutines.sync.Mutex()
+    private val mediaStartWaiters =
+        java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.CompletableDeferred<Boolean>>()
+
+    private class IncomingMedia(
+        val from: String,
+        val mid: String,
+        val kind: String,
+        val size: Long,
+        val file: java.io.File,
+        var received: Long = 0,
+    )
+
+    @Volatile private var incomingMedia: IncomingMedia? = null
+    private val heldMediaFiles = java.util.concurrent.ConcurrentHashMap<String, java.io.File>()
+
+    private fun relayKindWire(kind: MessageKind): String = when (kind) {
+        MessageKind.IMAGE, MessageKind.DRAWING -> "image"
+        MessageKind.VIDEO -> "video"
+        MessageKind.VOICE -> "voice"
+        else -> "document"
+    }
+
+    private fun registerPendingMedia(pending: PendingMedia) {
+        pendingMedia[pending.mid] = pending
+        scope.launch { attemptMediaRelay(pending.mid) }
+    }
+
+    /** Rebuild pending relays from PENDING media messages
+     * (app restart / reconnect). Targets: the peer (or every
+     * group member) on their legacy slot. */
+    private fun retryPendingMediaFromDb() {
+        scope.launch {
+            val owner = _owner.value
+            if (owner.isBlank()) return@launch
+            val pending = dao.allMessages(owner)
+                .mapNotNull { MessageCodec.decodeOrNull(it.json) }
+                .filter { message ->
+                    message.mine && !message.localOnly && message.deletedBy == null &&
+                        message.status == DeliveryStatus.PENDING &&
+                        message.mediaId != null && message.mediaKey != null &&
+                        message.mediaPath != null && java.io.File(message.mediaPath).exists()
+                }
+            for (message in pending) {
+                if (pendingMedia.containsKey(message.id)) continue
+                val targets = if (message.chatId.startsWith("group-")) {
+                    val contact = dao.contact(owner, message.chatId)?.toContact()
+                    val members = contact?.let {
+                        freshGroupMembers(message.chatId.removePrefix("group-"), it)
+                    }.orEmpty()
+                    members.map { MediaTarget(it) }.toMutableSet()
+                } else {
+                    mutableSetOf(MediaTarget(message.chatId.removePrefix("live-")))
+                }
+                if (targets.isEmpty()) continue
+                pendingMedia[message.id] = PendingMedia(
+                    mid = message.id,
+                    chatId = message.chatId,
+                    kindWire = relayKindWire(message.kind),
+                    material = message.mediaKey!!,
+                    localPath = message.mediaPath!!,
+                    targets = targets,
+                )
+            }
+            // Group envelopes have no outbox row: re-send the
+            // sealed envelope for pending group media so
+            // offline members get the key, not just bytes.
+            val token = activeToken
+            if (token != null) {
+                for (message in pending.filter { it.chatId.startsWith("group-") }) {
+                    val contact = dao.contact(owner, message.chatId)?.toContact() ?: continue
+                    val members = freshGroupMembers(message.chatId.removePrefix("group-"), contact)
+                    val (cipher, _) = e2ee.encryptGroupWithSelf(members, owner, "", message.mediaKey!!)
+                    if (cipher != null) {
+                        runCatching {
+                            api.sendGroupMessage(
+                                token = token,
+                                groupId = message.chatId.removePrefix("group-"),
+                                text = cipher,
+                                mediaKind = message.kind.wire,
+                                mediaId = message.id,
+                                mid = message.id,
+                            )
+                        }
+                    }
+                }
+            }
+            for (mid in pendingMedia.keys.toList()) attemptMediaRelay(mid)
+        }
+    }
+
+    private suspend fun attemptMediaRelay(mid: String) {
+        val pending = pendingMedia[mid] ?: return
+        if (!mediaRelayMutex.tryLock()) return
+        try {
+            val plain = runCatching { java.io.File(pending.localPath).readBytes() }.getOrNull()
+                ?: return
+            val cipher = e2ee.encryptMediaBytes(plain, pending.material)
+            for (target in pending.targets.toList()) {
+                if (target in pending.acked) continue
+                val waiter = kotlinx.coroutines.CompletableDeferred<Boolean>()
+                mediaStartWaiters[mid] = waiter
+                socket.sendMediaStart(target.to, mid, pending.kindWire, cipher.size.toLong(), target.toDevice)
+                val started = kotlinx.coroutines.withTimeoutOrNull(15_000) { waiter.await() } ?: false
+                mediaStartWaiters.remove(mid)
+                if (!started) continue // offline: stays pending, retried later
+                var offset = 0
+                while (offset < cipher.size) {
+                    val end = minOf(offset + 256 * 1024, cipher.size)
+                    socket.sendMediaChunk(cipher.copyOfRange(offset, end))
+                    offset = end
+                }
+                socket.sendMediaEnd(mid)
+                // media_ack arrives as an event; give it a
+                // moment before relaying to the next target so
+                // one socket never carries two transfers.
+                kotlinx.coroutines.delay(300)
+            }
+        } finally {
+            mediaRelayMutex.unlock()
+        }
+    }
+
+    private fun onMediaAck(mid: String, by: String) {
+        val pending = pendingMedia[mid] ?: return
+        pending.targets.filter { it.to == by }.forEach { pending.acked += it }
+        if (pending.acked.containsAll(pending.targets)) {
+            pendingMedia.remove(mid)
+            scope.launch { updateMessage(mid, DeliveryStatus.DELIVERED) }
+        }
+    }
+
+    private fun onIncomingMediaStart(event: SocketEvent.MediaStart) {
+        val current = incomingMedia
+        if (current != null && current.mid != event.mid) {
+            // One transfer per socket: ask the other sender
+            // to retry instead of interleaving chunks.
+            socket.sendMediaNack(event.fromUsername, event.mid)
+            return
+        }
+        val dir = java.io.File(mediaDir(), "incoming").apply { mkdirs() }
+        val file = java.io.File(dir, event.mid.replace(Regex("[^A-Za-z0-9._-]"), "_") + ".part")
+        runCatching { file.writeBytes(ByteArray(0)) }
+        incomingMedia = IncomingMedia(event.fromUsername, event.mid, event.kind, event.size, file)
+    }
+
+    private fun onIncomingMediaChunk(bytes: ByteArray) {
+        val current = incomingMedia ?: return
+        if (current.size > 0 && current.received + bytes.size > current.size) {
+            incomingMedia = null
+            runCatching { current.file.delete() }
+            socket.sendMediaNack(current.from, current.mid)
+            return
+        }
+        runCatching { current.file.appendBytes(bytes) }
+        current.received += bytes.size
+    }
+
+    private fun onIncomingMediaEnd(mid: String) {
+        val current = incomingMedia ?: return
+        if (current.mid != mid) return
+        incomingMedia = null
+        if (current.size > 0 && current.received != current.size) {
+            runCatching { current.file.delete() }
+            socket.sendMediaNack(current.from, mid)
+            return
+        }
+        heldMediaFiles[mid] = current.file
+        scope.launch { finalizeHeldMedia(mid, current.from) }
+    }
+
+    /** The ciphertext file is here; decrypt it into place once
+     * the envelope (and its key material) is known, then ack. */
+    private suspend fun finalizeHeldMedia(mid: String, fromUsername: String? = null) {
+        val held = heldMediaFiles[mid] ?: return
+        val owner = _owner.value
+        val stored = dao.message(owner, mid)?.let { MessageCodec.decodeOrNull(it.json) }
+            ?: return // envelope not here yet; receive() retries
+        if (stored.mediaPath != null && java.io.File(stored.mediaPath).exists()) {
+            heldMediaFiles.remove(mid)
+            runCatching { held.delete() }
+            val sender = fromUsername ?: stored.chatId.removePrefix("live-")
+            if (sender.isNotBlank() && sender != owner) socket.sendMediaAck(sender, mid)
+            return
+        }
+        val material = stored.mediaKey ?: stored.rawMediaKeyWire?.let { wire ->
+            runCatching { e2ee.decryptText(stored.chatId.removePrefix("live-"), wire) }.getOrNull()
+        }
+        if (material == null) {
+            val sender = fromUsername ?: stored.chatId.removePrefix("live-")
+            if (sender.isNotBlank() && sender != owner) socket.sendMediaNack(sender, mid)
+            return
+        }
+        val cipher = runCatching { held.readBytes() }.getOrNull() ?: return
+        val plain = runCatching { e2ee.decryptMediaBytes(cipher, material) }.getOrNull()
+        if (plain == null) {
+            heldMediaFiles.remove(mid)
+            runCatching { held.delete() }
+            val sender = fromUsername ?: stored.chatId.removePrefix("live-")
+            if (sender.isNotBlank() && sender != owner) socket.sendMediaNack(sender, mid)
+            return
+        }
+        val extension = stored.fileName?.substringAfterLast('.', "bin")?.take(8) ?: "bin"
+        val file = java.io.File(mediaDir(), "${stored.id}.$extension")
+        file.writeBytes(plain)
+        putMessage(stored.copy(mediaPath = file.absolutePath, mediaUnavailable = false))
+        heldMediaFiles.remove(mid)
+        runCatching { held.delete() }
+        val sender = fromUsername ?: stored.chatId.removePrefix("live-")
+        if (sender.isNotBlank() && sender != owner) {
+            socket.sendMediaAck(sender, mid)
+            socket.sendReceipt(mid, "delivered", sender)
+        }
     }
 
     // Media ids with a download already running, so the chat
@@ -2650,37 +2987,23 @@ class ChatRepository(
         return downloadAndDecryptMedia(message, message.mediaKey)
     }
 
+    /**
+     * Zero-storage: there is nothing to download. If the
+     * ciphertext already arrived live, finalize it; otherwise
+     * ask the sender to relay the file again (their outbox
+     * holds it until we ack) and leave the bubble in its
+     * downloading state.
+     */
     private suspend fun downloadAndDecryptMedia(message: ChatMessage, mediaMaterial: String?): ChatMessage {
-        val token = activeToken ?: return message
-        val mediaId = message.mediaId ?: return message
-        // Encrypted media without its key can never be opened;
-        // never write the raw ciphertext down as if it were the
-        // file.
-        if (message.encrypted && mediaMaterial == null) return message
-        if (!mediaDownloadsInFlight.add(message.id)) return message
-        try {
-            val downloaded = runCatching { api.downloadMedia(token, mediaId) }.getOrNull()
-                ?: return message
-            val bytes = if (mediaMaterial != null) {
-                runCatching { e2ee.decryptMediaBytes(downloaded, mediaMaterial) }.getOrNull()
-                    ?: run {
-                        val failed = message.copy(mediaUnavailable = true)
-                        putMessage(failed)
-                        return failed
-                    }
-            } else {
-                downloaded
-            }
-            val dir = mediaDir()
-            val extension = message.fileName?.substringAfterLast('.', "bin") ?: "bin"
-            val file = java.io.File(dir, "${message.id}.$extension")
-            file.writeBytes(bytes)
-            val updated = message.copy(mediaPath = file.absolutePath)
-            putMessage(updated)
-            return updated
-        } finally {
-            mediaDownloadsInFlight.remove(message.id)
+        finalizeHeldMedia(message.id)
+        val fresh = dao.message(_owner.value, message.id)?.let { MessageCodec.decodeOrNull(it.json) }
+        if (fresh?.mediaPath != null && java.io.File(fresh.mediaPath).exists()) return fresh
+        if (!message.mine && message.chatId.startsWith("live-") &&
+            System.currentTimeMillis() - message.timestamp > 60_000
+        ) {
+            requestResend(message.chatId.removePrefix("live-"), message.id)
         }
+        return fresh ?: message
     }
 
     /**
@@ -2902,7 +3225,7 @@ class ChatRepository(
             putMessage(updated)
             changed = true
             if (updated.mediaId != null && !updated.mediaUnavailable) {
-                scope.launch { downloadAndDecryptMedia(updated, mediaMaterial) }
+                scope.launch { finalizeHeldMedia(updated.id) }
             }
         }
         if (changed) syncContactPreview(chatId)
@@ -3033,7 +3356,7 @@ class ChatRepository(
         // (chat / outgoing / request); a stranger is "new" so the
         // profile offers Add Buddy instead of pretending friendship.
         dao.contact(_owner.value, "live-$clean")?.toContact()?.let { return it }
-        val profile = api.profile(clean)
+        val profile = api.profile(currentTokenOrThrow(), clean)
         return Contact(
             owner = _owner.value,
             chatId = "live-$clean",
@@ -3090,7 +3413,7 @@ class ChatRepository(
                 MessageKind.DOCUMENT, MessageKind.DRAWING,
             )
         ) {
-            scope.launch { ensureMedia(message) }
+            scope.launch { finalizeHeldMedia(message.id) }
         }
     }
 

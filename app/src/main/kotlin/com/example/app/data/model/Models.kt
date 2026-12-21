@@ -36,7 +36,12 @@ enum class DeliveryStatus(val wire: String) {
     }
 }
 
-data class LiveKitToken(val url: String, val token: String)
+/** One STUN/TURN server for WebRTC calls (Cloudflare). */
+data class IceServerConfig(
+    val urls: List<String>,
+    val username: String?,
+    val credential: String?,
+)
 
 @Serializable
 data class AuthResult(

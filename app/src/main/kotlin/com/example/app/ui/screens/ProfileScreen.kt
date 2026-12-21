@@ -123,7 +123,7 @@ fun ProfileScreen(
     var message by remember { mutableStateOf<String?>(null) }
     var serverName by remember(contact.username) { mutableStateOf(contact.name) }
     LaunchedEffect(contact.username) {
-        runCatching { api.profile(contact.username) }.getOrNull()?.displayName?.takeIf { it.isNotBlank() }?.let { serverName = it }
+        runCatching { api.profile(session.token, contact.username) }.getOrNull()?.displayName?.takeIf { it.isNotBlank() }?.let { serverName = it }
     }
     val displayedName = nickname.ifBlank { serverName.ifBlank { contact.username } }
     val isFriend = contact.kind == "chat"

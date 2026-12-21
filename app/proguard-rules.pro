@@ -15,10 +15,10 @@
 -keep class org.bouncycastle.jce.provider.BouncyCastleProvider { *; }
 -dontwarn org.bouncycastle.**
 -dontwarn com.google.crypto.tink.**
-# LiveKit / WebRTC native + JNI surface.
--keep class io.livekit.** { *; }
--keep class org.webrtc.** { *; }
--dontwarn org.webrtc.**
+# WebRTC native + JNI surface (android-prefixed build lives
+# in livekit.org.webrtc; no LiveKit SDK anymore).
+-keep class livekit.org.webrtc.** { *; }
+-dontwarn livekit.org.webrtc.**
 # OkHttp + kotlinx.serialization runtime.
 -dontwarn okhttp3.**
 -dontwarn okio.**

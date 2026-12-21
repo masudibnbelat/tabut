@@ -22,7 +22,7 @@ if (file("google-services.json").exists()) {
 // and /ws appended, same as the server's own /ws route.
 val serverBaseUrl: String = (project.findProperty("SERVER_BASE_URL") as String?)
     ?.trim()?.takeIf { it.isNotEmpty() }
-    ?: "https://tabut.onrender.com"
+    ?: "https://tabut-server.masudibnbelat.workers.dev"
 val serverWsUrl: String = (project.findProperty("SERVER_WS_URL") as String?)
     ?.trim()?.takeIf { it.isNotEmpty() }
     ?: (serverBaseUrl.replaceFirst("https://", "wss://").replaceFirst("http://", "ws://").trimEnd('/') + "/ws")
@@ -35,8 +35,8 @@ android {
         applicationId = "com.example.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 397
-        versionName = "4.0.7"
+        versionCode = 399
+        versionName = "4.0.8"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
@@ -70,15 +70,11 @@ android {
 
     buildTypes {
         debug {
-            buildConfigField("String", "LIVEKIT_TOKEN_PATH", "\"/calls/token\"")
-            buildConfigField("String", "LIVEKIT_URL", "\"\"")
             buildConfigField("String", "SERVER_BASE_URL", "\"$serverBaseUrl\"")
             buildConfigField("String", "SERVER_WS_URL", "\"$serverWsUrl\"")
             buildConfigField("String", "GITHUB_UPDATE_REPO", "\"masudibnbelat/tabut\"")
         }
         release {
-            buildConfigField("String", "LIVEKIT_TOKEN_PATH", "\"/calls/token\"")
-            buildConfigField("String", "LIVEKIT_URL", "\"\"")
             buildConfigField("String", "SERVER_BASE_URL", "\"$serverBaseUrl\"")
             buildConfigField("String", "SERVER_WS_URL", "\"$serverWsUrl\"")
             buildConfigField("String", "GITHUB_UPDATE_REPO", "\"masudibnbelat/tabut\"")
@@ -162,7 +158,7 @@ dependencies {
     implementation("io.coil-kt:coil-gif:2.7.0")
     implementation("io.coil-kt:coil-svg:2.7.0")
     implementation("com.google.zxing:core:3.5.3")
-    implementation("io.livekit:livekit-android:2.5.0")
+    implementation("io.github.webrtc-sdk:android-prefixed:150.7871.10")
     // Video conversion to lightweight MP4 before upload (chat + story).
     implementation("androidx.media3:media3-transformer:1.4.1")
     implementation("androidx.media3:media3-effect:1.4.1")

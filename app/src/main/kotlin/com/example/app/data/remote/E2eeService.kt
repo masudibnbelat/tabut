@@ -263,7 +263,8 @@ class E2eeService(
             bgScope.launch { runCatching { peerDevices(peer, force = true) } }
             return cached.second
         }
-        val fresh = runCatching { api.listUserDevices(peer) }.getOrNull()
+        val token = tokenProvider() ?: return cached?.second.orEmpty()
+        val fresh = runCatching { api.listUserDevices(token, peer) }.getOrNull()
             ?: return cached?.second.orEmpty()
         // A device whose identity key changed (browser storage
         // cleared, new keypair) invalidates its old session.

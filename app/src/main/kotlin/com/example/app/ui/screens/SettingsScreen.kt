@@ -261,7 +261,7 @@ fun SettingsScreen(
 
     LaunchedEffect(session.username) {
         prefs.getString("display_name_${session.username.lowercase()}", null)?.takeIf { it.isNotBlank() }?.let { displayName = it }
-        val profile = runCatching { api.profile(session.username) }.getOrNull()
+        val profile = runCatching { api.profile(session.token, session.username) }.getOrNull()
         profile?.displayName?.takeIf { it.isNotBlank() }?.let {
             displayName = it
             prefs.edit().putString("display_name_${session.username.lowercase()}", it).apply()

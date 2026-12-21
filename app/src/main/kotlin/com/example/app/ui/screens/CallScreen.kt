@@ -86,8 +86,8 @@ import com.example.app.ui.components.clickableScale
 import com.example.app.ui.theme.AppColors
 import com.example.app.ui.theme.scaled
 import com.example.app.ui.theme.TabutColors
-import io.livekit.android.renderer.SurfaceViewRenderer
-import io.livekit.android.room.track.VideoTrack
+import livekit.org.webrtc.SurfaceViewRenderer
+import livekit.org.webrtc.VideoTrack
 import livekit.org.webrtc.EglBase
 import livekit.org.webrtc.RendererCommon
 import livekit.org.webrtc.VideoSink
@@ -658,9 +658,9 @@ private fun LiveKitVideo(track: VideoTrack, manager: LiveKitCallManager, modifie
     val context = LocalContext.current
     val sink = remember(track) { SurfaceViewRenderer(context) }
     DisposableEffect(track, sink) {
-        // Camera frames live in the room's EGL context. A renderer
-        // initialised with its own EglBase receives them as black,
-        // which is why the preview was a black screen.
+        // Camera frames live in the call manager's shared EGL
+        // context. A renderer initialised with its own EglBase
+        // receives them as black.
         var fallbackEgl: EglBase? = null
         if (!manager.initVideoRenderer(sink)) {
             val egl = EglBase.create()
@@ -674,9 +674,9 @@ private fun LiveKitVideo(track: VideoTrack, manager: LiveKitCallManager, modifie
         if (overlay) sink.setZOrderMediaOverlay(true)
         sink.setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
         sink.setMirror(mirror)
-        track.addRenderer(sink)
+        track.addSink(sink)
         onDispose {
-            runCatching { track.removeRenderer(sink) }
+            runCatching { track.removeSink(sink) }
             runCatching { sink.release() }
             runCatching { fallbackEgl?.release() }
         }

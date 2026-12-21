@@ -2884,7 +2884,7 @@ private fun MediaBubble(
     val model = when {
         message.mediaUnavailable -> null
         message.encrypted && message.mediaPath == null -> null
-        else -> message.mediaPath ?: message.mediaId?.let { "${ApiConfig.BASE_URL}/media/$it?token=${Uri.encode(token)}" }
+        else -> message.mediaPath
     }
     // Tapping the photo/video itself opens it full-screen;
     // double-tapping it reacts, like the rest of the bubble.
@@ -3095,7 +3095,7 @@ private fun MediaViewer(
     }
     val current = mediaMessages[index.coerceIn(mediaMessages.indices)]
     val model = current.mediaPath
-        ?: current.mediaId?.let { "${ApiConfig.BASE_URL}/media/$it?token=${Uri.encode(token)}" }
+
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         // Truly full screen: the system bars hide while media
         // is open and return with an edge swipe.
@@ -3372,7 +3372,7 @@ private fun VoiceBubble(message: ChatMessage, token: String, mine: Boolean, text
         val localFile = message.mediaPath?.takeIf { java.io.File(it).exists() }
         val source = localFile
             ?: if (message.encrypted) null
-            else message.mediaId?.let { "${ApiConfig.BASE_URL}/media/$it?token=${Uri.encode(token)}" }
+            else null
         if (source == null) {
             if (!downloading) error = "Voice message unavailable"
             return

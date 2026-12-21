@@ -24,6 +24,8 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import okio.ByteString
+import okio.ByteString.Companion.toByteString
 import org.json.JSONObject
 import java.nio.charset.StandardCharsets
 import java.util.UUID
@@ -33,6 +35,19 @@ import java.util.concurrent.TimeUnit
 sealed interface SocketEvent {
     data class Incoming(val message: IncomingMessage) : SocketEvent
     data class Ack(val id: String) : SocketEvent
+    /** Recipient offline: server stored NOTHING (zero-storage).
+     * The outbox row must stay and retry later. */
+    data class Queued(val id: String) : SocketEvent
+    // Zero-storage live media relay (v4.0.8)
+    data class MediaStart(val fromUsername: String, val mid: String, val kind: String, val size: Long) : SocketEvent
+    data class MediaChunk(val bytes: ByteArray) : SocketEvent
+    data class MediaEnd(val mid: String) : SocketEvent
+    data class MediaStarted(val mid: String) : SocketEvent
+    data class MediaPending(val mid: String) : SocketEvent
+    data class MediaEnded(val mid: String) : SocketEvent
+    data class MediaError(val mid: String, val message: String) : SocketEvent
+    data class MediaAck(val mid: String, val by: String) : SocketEvent
+    data class MediaNack(val mid: String, val by: String) : SocketEvent
     data class Receipt(val id: String, val status: DeliveryStatus) : SocketEvent
     data class Typing(val from: String) : SocketEvent
     data class Presence(val username: String, val online: Boolean, val lastSeenAt: Long?) : SocketEvent
@@ -62,7 +77,7 @@ class TabutSocket(
     private val _connected = MutableStateFlow(false)
     val connected: StateFlow<Boolean> = _connected.asStateFlow()
 
-    private val outbound = Channel<String>(Channel.UNLIMITED)
+    private val outbound = Channel<Any>(Channel.UNLIMITED) // String | ByteString, one ordered pipe
     private var webSocket: WebSocket? = null
     private var connectionJob: Job? = null
     private var sendJob: Job? = null
@@ -141,6 +156,11 @@ class TabutSocket(
                 handleFrame(text)
             }
 
+            override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                lastFrameAt = System.currentTimeMillis()
+                _events.tryEmit(SocketEvent.MediaChunk(bytes.toByteArray()))
+            }
+
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 connecting = false
                 if (this@TabutSocket.webSocket === webSocket) this@TabutSocket.webSocket = null
@@ -192,20 +212,29 @@ class TabutSocket(
 
     private suspend fun drainOutbound() {
         for (frame in outbound) {
-            while (!stopped && !_connected.value) delay(150)
+            // Head-of-line retry, never requeue-to-back: media
+            // chunks must stay in order and ahead of media_end.
+            // OkHttp refuses sends past ~16 MiB queued, so wait
+            // for the queue to drain instead of dropping order.
+            var sent = false
+            while (!stopped && !sent) {
+                while (!stopped && !_connected.value) delay(150)
+                if (stopped) break
+                val socket = webSocket
+                if (socket == null) {
+                    delay(200)
+                    continue
+                }
+                if (frame is ByteString) {
+                    while (!stopped && socket.queueSize() > 8L * 1024 * 1024) delay(50)
+                }
+                sent = when (frame) {
+                    is ByteString -> socket.send(frame)
+                    else -> socket.send(frame as String)
+                }
+                if (!sent) delay(200)
+            }
             if (stopped) break
-            val socket = webSocket
-            if (socket == null) {
-                // Keep the frame at the front by re-queueing after a short wait.
-                delay(200)
-                outbound.send(frame)
-                continue
-            }
-            val sent = socket.send(frame)
-            if (!sent) {
-                delay(200)
-                outbound.send(frame)
-            }
         }
     }
 
@@ -264,6 +293,38 @@ class TabutSocket(
         outbound.trySend(frame.toString())
     }
 
+    /** Presence privacy (server v2.3.0): live presence frames
+     * only arrive for contacts named in a watch frame. */
+    fun sendWatch(usernames: List<String>) {
+        val names = org.json.JSONArray()
+        usernames.take(500).forEach { names.put(it) }
+        outbound.trySend(JSONObject().put("type", "watch").put("usernames", names).toString())
+    }
+
+    fun sendMediaStart(to: String, mid: String, kind: String, size: Long, toDevice: String? = null) {
+        val frame = JSONObject()
+            .put("type", "media_start").put("to", to).put("mid", mid)
+            .put("kind", kind).put("size", size)
+        toDevice?.takeIf { it.isNotBlank() }?.let { frame.put("to_device", it) }
+        outbound.trySend(frame.toString())
+    }
+
+    fun sendMediaChunk(bytes: ByteArray) {
+        outbound.trySend(bytes.toByteString())
+    }
+
+    fun sendMediaEnd(mid: String) {
+        outbound.trySend(JSONObject().put("type", "media_end").put("mid", mid).toString())
+    }
+
+    fun sendMediaAck(to: String, mid: String) {
+        outbound.trySend(JSONObject().put("type", "media_ack").put("to", to).put("mid", mid).toString())
+    }
+
+    fun sendMediaNack(to: String, mid: String) {
+        outbound.trySend(JSONObject().put("type", "media_nack").put("to", to).put("mid", mid).toString())
+    }
+
     fun sendSignal(to: String, payload: JSONObject) {
         outbound.trySend(JSONObject().put("type", "signal").put("to", to).put("payload", payload).toString())
     }
@@ -278,9 +339,33 @@ class TabutSocket(
                 val message = decodeEnvelope(id, data.optString("from"), envelope, data.optBoolean("sync", false))
                 _events.tryEmit(SocketEvent.Incoming(message))
             }
-            "sent", "queued" -> data.optString("id").takeIf { it.isNotBlank() }?.let {
+            "sent" -> data.optString("id").takeIf { it.isNotBlank() }?.let {
                 _events.tryEmit(SocketEvent.Ack(it))
             }
+            "queued" -> data.optString("id").takeIf { it.isNotBlank() }?.let {
+                _events.tryEmit(SocketEvent.Queued(it))
+            }
+            "media_start" -> _events.tryEmit(
+                SocketEvent.MediaStart(
+                    data.optString("from_username"),
+                    data.optString("mid"),
+                    data.optString("kind"),
+                    data.optLong("size", 0),
+                )
+            )
+            "media_end" -> _events.tryEmit(SocketEvent.MediaEnd(data.optString("mid")))
+            "media_started" -> _events.tryEmit(SocketEvent.MediaStarted(data.optString("mid")))
+            "media_pending" -> _events.tryEmit(SocketEvent.MediaPending(data.optString("mid")))
+            "media_ended" -> _events.tryEmit(SocketEvent.MediaEnded(data.optString("mid")))
+            "media_error" -> _events.tryEmit(
+                SocketEvent.MediaError(data.optString("mid"), data.optString("message"))
+            )
+            "media_ack" -> _events.tryEmit(
+                SocketEvent.MediaAck(data.optString("mid"), data.optString("by"))
+            )
+            "media_nack" -> _events.tryEmit(
+                SocketEvent.MediaNack(data.optString("mid"), data.optString("by"))
+            )
             "delivered", "read" -> data.optString("id").takeIf { it.isNotBlank() }?.let {
                 val status = if (type == "read") DeliveryStatus.READ else DeliveryStatus.DELIVERED
                 _events.tryEmit(SocketEvent.Receipt(it, status))

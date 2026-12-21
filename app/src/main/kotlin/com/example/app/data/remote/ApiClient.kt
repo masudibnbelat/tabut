@@ -6,7 +6,7 @@ import com.example.app.data.model.Presence
 import com.example.app.data.model.PrekeyBundle
 import com.example.app.data.model.PublicProfile
 import com.example.app.data.model.ServerDevice
-import com.example.app.data.model.LiveKitToken
+import com.example.app.data.model.IceServerConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -85,12 +85,16 @@ class ApiClient(
         )
     }
 
-    suspend fun userExists(username: String): Boolean = withContext(Dispatchers.IO) {
-        get("/users/${android.net.Uri.encode(username)}/exists").optBoolean("exists", false)
-    }
+    // Username existence is login-only on the server (v2.3.0
+    // privacy hardening) — there is no pre-login check anymore.
+    // The auth screen simply tries user-form, which creates or
+    // logs in; this stub keeps its hint logic compiling and
+    // always answers "unknown" (null at the call site).
+    suspend fun userExists(username: String): Boolean =
+        throw ApiException("username check needs login", 401)
 
-    suspend fun profile(username: String): PublicProfile = withContext(Dispatchers.IO) {
-        val data = get("/users/${android.net.Uri.encode(username)}/profile")
+    suspend fun profile(token: String, username: String): PublicProfile = withContext(Dispatchers.IO) {
+        val data = get("/users/${android.net.Uri.encode(username)}/profile", token)
         PublicProfile(
             username = data.optString("username", username),
             displayName = data.optString("display_name").takeIf { it.isNotBlank() && it != "null" },
@@ -98,8 +102,8 @@ class ApiClient(
         )
     }
 
-    suspend fun presence(username: String): Presence = withContext(Dispatchers.IO) {
-        val data = get("/users/${android.net.Uri.encode(username)}/presence")
+    suspend fun presence(token: String, username: String): Presence = withContext(Dispatchers.IO) {
+        val data = get("/users/${android.net.Uri.encode(username)}/presence", token)
         Presence(
             username = data.optString("username", username),
             online = data.optBoolean("online", false),
@@ -256,11 +260,11 @@ class ApiClient(
         }
     }
 
-    /** Approved devices of any user — public, like the legacy
-     * public-key endpoint. This is what a sender seals for. */
-    suspend fun listUserDevices(username: String): List<ServerDevice> = withContext(Dispatchers.IO) {
+    /** Approved devices of any user (login required since
+     * server v2.3.0). This is what a sender seals for. */
+    suspend fun listUserDevices(token: String, username: String): List<ServerDevice> = withContext(Dispatchers.IO) {
         try {
-            parseDevices(get("/users/" + android.net.Uri.encode(username.lowercase()) + "/devices").optJSONArray("devices"))
+            parseDevices(get("/users/" + android.net.Uri.encode(username.lowercase()) + "/devices", token).optJSONArray("devices"))
         } catch (e: ApiException) {
             if (e.statusCode == 404) emptyList() else throw e
         }
@@ -284,52 +288,33 @@ class ApiClient(
     }
 
     /**
-     * Server-issued LiveKit credentials. The room is created per call; the server
-     * must authorize the authenticated Tabut user and grant publish/subscribe.
-     * LIVEKIT_TOKEN_PATH is configurable at build time for deployments that use
-     * /livekit/token instead of /calls/token.
+     * Cloudflare STUN/TURN credentials for peer-to-peer WebRTC
+     * calls (server v2.3.0, no LiveKit). POST /calls/turn
+     * returns ice_servers; TURN is present only when the server
+     * has a TURN key configured, STUN always is.
      */
-    suspend fun liveKitToken(token: String, room: String, video: Boolean): LiveKitToken = withContext(Dispatchers.IO) {
-        val body = JSONObject()
-            .put("room", room)
-            .put("room_name", room)
-            .put("participant", authUsername(token))
-            .put("identity", authUsername(token))
-            .put("display_name", authUsername(token))
-            .put("username", authUsername(token))
-            .put("is_video", video)
-            .put("kind", if (video) "video" else "audio")
-            .put("video", video)
-        val configured = com.example.app.BuildConfig.LIVEKIT_TOKEN_PATH.trim('/')
-        val paths = listOf(configured) + listOf("livekit/token", "calls/livekit/token", "rtc/token").distinct()
-        var lastError: Exception = ApiException("LiveKit token endpoint is unavailable.", 404)
-        for (path in paths) {
-            try {
-                val data = post("/$path", body, token)
-                val accessToken = data.optString("token").ifBlank { data.optString("access_token") }
-                val url = data.optString("url").ifBlank { data.optString("livekit_url") }.ifBlank { data.optString("ws_url") }
-                if (accessToken.isBlank()) throw ApiException("LiveKit server returned no token.")
-                val configuredUrl = com.example.app.BuildConfig.LIVEKIT_URL.trim()
-                val finalUrl = url.ifBlank { configuredUrl }
-                if (finalUrl.isBlank()) throw ApiException("LiveKit server returned no URL. Set LIVEKIT_URL for token-only responses.")
-                return@withContext LiveKitToken(finalUrl, accessToken)
-            } catch (e: ApiException) {
-                if (e.statusCode != 404) throw e
-                lastError = e
+    suspend fun turnIce(token: String): List<IceServerConfig> = withContext(Dispatchers.IO) {
+        val data = post("/calls/turn", JSONObject(), token)
+        val arr = data.optJSONArray("ice_servers") ?: org.json.JSONArray()
+        (0 until arr.length()).mapNotNull { i ->
+            val item = arr.optJSONObject(i) ?: return@mapNotNull null
+            val urls = when (val raw = item.opt("urls")) {
+                is org.json.JSONArray -> (0 until raw.length()).map { raw.optString(it) }.filter { it.isNotBlank() }
+                is String -> listOf(raw)
+                else -> emptyList()
             }
+            if (urls.isEmpty()) null else IceServerConfig(
+                urls = urls,
+                username = item.optString("username").takeIf { it.isNotBlank() },
+                credential = item.optString("credential").takeIf { it.isNotBlank() },
+            )
+        }.ifEmpty {
+            listOf(IceServerConfig(listOf("stun:stun.cloudflare.com:3478"), null, null))
         }
-        throw lastError
     }
 
-    private fun authUsername(token: String): String {
-        val part = token.split('.').getOrNull(1) ?: return "tabut-user"
-        return runCatching {
-            val bytes = android.util.Base64.decode(part, android.util.Base64.URL_SAFE or android.util.Base64.NO_PADDING or android.util.Base64.NO_WRAP)
-            val json = JSONObject(bytes.toString(Charsets.UTF_8))
-            listOf("username", "sub", "user_id").firstNotNullOfOrNull { key -> json.optString(key).takeIf { it.isNotBlank() && it != "null" } }
-        }.getOrNull() ?: "tabut-user"
-    }
-
+    /** Story-media staging only (v4.0.8): chat files are
+     * zero-storage live relay and never uploaded. */
     suspend fun uploadMedia(
         token: String,
         kind: String,
@@ -358,36 +343,6 @@ class ApiClient(
             onProgress(end, bytes.size)
         }
         last.getString("media_id")
-    }
-
-    suspend fun downloadMedia(
-        token: String,
-        mediaId: String,
-        onProgress: (received: Int, total: Int) -> Unit = { _, _ -> },
-    ): ByteArray = withContext(Dispatchers.IO) {
-        val request = Request.Builder()
-            .url("${ApiConfig.BASE_URL}/media/$mediaId?token=${android.net.Uri.encode(token)}")
-            .header("Authorization", "Bearer $token")
-            .get()
-            .build()
-        client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) throw ApiException("Could not download media (${response.code}).", response.code)
-            val body = response.body ?: throw ApiException("Empty media response.")
-            val total = body.contentLength().toInt()
-            val output = java.io.ByteArrayOutputStream()
-            val buffer = ByteArray(32 * 1024)
-            var received = 0
-            body.byteStream().use { input ->
-                while (true) {
-                    val count = input.read(buffer)
-                    if (count < 0) break
-                    output.write(buffer, 0, count)
-                    received += count
-                    onProgress(received, total)
-                }
-            }
-            output.toByteArray()
-        }
     }
 
     suspend fun setDisplayName(token: String, name: String): Unit = withContext(Dispatchers.IO) {
@@ -512,12 +467,6 @@ class ApiClient(
             }
         Unit
     }
-
-    fun avatarUrl(username: String): String =
-        "${ApiConfig.BASE_URL}/users/${android.net.Uri.encode(username)}/avatar?v=${System.currentTimeMillis() / 900000}"
-
-    fun groupPhotoUrl(groupId: String, version: Long = 0L): String =
-        "${ApiConfig.BASE_URL}/groups/${android.net.Uri.encode(groupId)}/photo?v=${if (version > 0L) version else System.currentTimeMillis() / 900000}"
 
     suspend fun uploadGroupPhoto(token: String, groupId: String, bytes: ByteArray, contentType: String): JSONObject = withContext(Dispatchers.IO) {
         val builder = Request.Builder().url("${ApiConfig.BASE_URL}/groups/$groupId/photo")

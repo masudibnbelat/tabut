@@ -2,41 +2,23 @@ package com.example.app.call
 
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.MediaPlayer
 import android.media.RingtoneManager
 import android.media.ToneGenerator
 import android.os.Build
+import android.os.Handler
+import android.os.PowerManager
 import android.os.VibrationEffect
 import android.os.Vibrator
-import android.os.PowerManager
 import android.os.VibratorManager
 import com.example.app.data.model.Session
 import com.example.app.data.remote.ApiClient
 import com.example.app.data.repository.ChatRepository
 import com.example.app.notify.MessageNotifier
-import com.twilio.audioswitch.AudioDevice
-import com.twilio.audioswitch.AudioDeviceChangeListener
-import io.livekit.android.AudioOptions
-import io.livekit.android.ConnectOptions
-import io.livekit.android.LiveKit
-import io.livekit.android.LiveKitOverrides
-import io.livekit.android.RoomOptions
-import io.livekit.android.e2ee.E2EEOptions
-import io.livekit.android.audio.AudioSwitchHandler
-import io.livekit.android.events.DisconnectReason
-import io.livekit.android.events.RoomEvent
-import io.livekit.android.renderer.SurfaceViewRenderer
-import io.livekit.android.room.Room
-import io.livekit.android.room.participant.ConnectionQuality
-import io.livekit.android.room.track.LocalVideoTrack
-import io.livekit.android.room.track.RemoteTrackPublication
-import io.livekit.android.room.track.Track
-import io.livekit.android.room.track.VideoCaptureParameter
-import io.livekit.android.room.track.VideoEncoding
-import io.livekit.android.room.track.VideoQuality
-import io.livekit.android.room.track.VideoTrack
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -46,15 +28,42 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import livekit.org.webrtc.AudioSource
+import livekit.org.webrtc.AudioTrack
+import livekit.org.webrtc.Camera2Enumerator
+import livekit.org.webrtc.CameraVideoCapturer
+import livekit.org.webrtc.DataChannel
+import livekit.org.webrtc.DefaultVideoDecoderFactory
+import livekit.org.webrtc.DefaultVideoEncoderFactory
+import livekit.org.webrtc.EglBase
+import livekit.org.webrtc.IceCandidate
+import livekit.org.webrtc.MediaConstraints
+import livekit.org.webrtc.MediaStream
+import livekit.org.webrtc.PeerConnection
+import livekit.org.webrtc.PeerConnectionFactory
+import livekit.org.webrtc.RtpParameters
+import livekit.org.webrtc.RtpReceiver
+import livekit.org.webrtc.RtpTransceiver
+import livekit.org.webrtc.SdpObserver
+import livekit.org.webrtc.SessionDescription
+import livekit.org.webrtc.SurfaceTextureHelper
+import livekit.org.webrtc.SurfaceViewRenderer
+import livekit.org.webrtc.VideoCapturer
+import livekit.org.webrtc.VideoSource
+import livekit.org.webrtc.VideoTrack
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
+import java.util.WeakHashMap
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 enum class CallPhase { IDLE, DIALING, INCOMING, CONNECTING, CONNECTED, ENDED }
 
-/** Where call audio actually goes. The sheet shows this, and the
- * selection is applied through LiveKit's AudioSwitchHandler so the
- * sound really moves — Bluetooth only when a Bluetooth headset is
- * connected, earpiece by default, speaker only when chosen. */
+/** Where call audio actually goes. Bluetooth only when a
+ * Bluetooth headset is connected, earpiece by default, speaker
+ * only when chosen. */
 enum class AudioRoute { EARPIECE, SPEAKER, BLUETOOTH, WIRED }
 
 /** "05:32" under an hour, "1:05:32" after that. */
@@ -79,31 +88,40 @@ data class CallState(
     val wiredAvailable: Boolean = false,
     val bluetoothName: String = "",
     val remoteVideo: VideoTrack? = null,
-    /** Every remote camera in the room (group calls show them all). */
+    /** Every remote camera in the call (group calls show them all). */
     val remoteVideos: List<VideoTrack> = emptyList(),
     /** Group call: the other members invited (usernames). Empty = 1:1 call. */
     val groupMembers: List<String> = emptyList(),
     /** Group call: total people in the group, for the header line. */
     val groupSize: Int = 0,
-    val remoteAudio: Track? = null,
+    val remoteAudio: AudioTrack? = null,
     val localVideo: VideoTrack? = null,
-    val localAudio: Track? = null,
+    val localAudio: AudioTrack? = null,
     val elapsedSeconds: Long = 0,
     val error: String = "",
     /** True when this call's media is end-to-end encrypted. */
     val e2ee: Boolean = false,
     /** Live link health for the quality dot: GOOD = HD-clear,
-     * SLOW = weak link (video steps down), BAD = very bad or
-     * no network. */
+     * SLOW = weak link, BAD = very bad or no network. */
     val networkQuality: com.example.app.data.model.NetworkQuality = com.example.app.data.model.NetworkQuality.GOOD,
     /** True while the call is rejoining after a network drop.
      * The call itself stays up — only the End button, the
-     * peer ending, or a fatal server refusal ends it. */
+     * peer ending, or a fatal failure ends it. */
     val reconnecting: Boolean = false,
 )
 
-/** LiveKit carries call media only. Tabut's WebSocket carries invites and hangup.
- * Relay screen/camera sharing deliberately does not use this manager. */
+/**
+ * Peer-to-peer WebRTC calls (no LiveKit, no SFU). Media flows
+ * phone-to-phone with DTLS-SRTP; when NATs block a direct path,
+ * Cloudflare TURN relays packets it cannot decrypt. Signaling
+ * (SDP offer/answer, ICE candidates) is sealed with the existing
+ * E2EE message ratchet before it touches the server, so the
+ * server only relays ciphertext invites/answers/candidates.
+ * Group calls are a mesh: one PeerConnection per member, each
+ * with its own sealed offer. A group callee answers the caller
+ * only (thin callee, as before) — members do not mesh with
+ * each other yet.
+ */
 class LiveKitCallManager(
     context: Context,
     private val api: ApiClient,
@@ -115,48 +133,62 @@ class LiveKitCallManager(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val _state = MutableStateFlow(CallState())
     val state: StateFlow<CallState> = _state.asStateFlow()
-    private var room: Room? = null
+
+    /** One mesh leg: a PeerConnection to one other person. */
+    private inner class PeerLeg(val username: String) {
+        var pc: PeerConnection? = null
+        var remoteVideo: VideoTrack? = null
+        var remoteAudio: AudioTrack? = null
+        var remoteDescriptionSet = false
+        val pendingRemoteIce = mutableListOf<IceCandidate>()
+        val pendingLocalIce = mutableListOf<IceCandidate>()
+        var inviteSent = false
+        var iceFlushJob: Job? = null
+        var iceFlushInProgress = false
+        var iceFlushFailures = 0
+        var restartJob: Job? = null
+        var restartAttempt = 0
+        var connected = false
+    }
+
+    private val peers = LinkedHashMap<String, PeerLeg>()
     private var callId = ""
-    /** Per-call media key. Generated by the caller and sent to
-     * the callee inside the end-to-end encrypted message
-     * channel, so the LiveKit server only relays frames it
-     * cannot decrypt. */
-    private var pendingCallKey = ""
-    /** True while an incoming call is ringing from the FCM
-     * push alone and the real invite (with the encrypted
-     * call key) is still on its way over the socket. The
-     * ring starts the moment the push lands — on a slow
-     * mobile network the socket reconnect can take most of
-     * the ring window, and the phone must ring anyway. */
+    /** Async begin/accept setup. Cancelled by endCall so a
+     * hangup during TURN/key/SDP work cannot resurrect media
+     * or signaling after teardown. The generation is a second
+     * guard for awaits that complete despite cancellation
+     * (and for a new call started before an old setup returns). */
+    private var setupJob: Job? = null
+    private var callGeneration = 0L
+    /** Caller ICE that arrived before accept() created the
+     * callee PeerLeg (during ringing, or while the invite was
+     * still being unsealed), keyed by sender to call_id.
+     * Drained into the leg in accept(). */
+    private val earlyRemoteIce = LinkedHashMap<Pair<String, String>, MutableList<IceCandidate>>()
+    /** Sealed SDP offer from the invite, held until accept. */
+    private var pendingOfferSdp = ""
+    /** True while an incoming call rings from the FCM push alone
+     * and the real invite (with the sealed offer) is still on
+     * its way over the socket. */
     private var awaitingOffer = false
-    /** The user tapped Answer before the invite arrived;
-     * the accept proceeds the moment the key lands. */
+    /** The user tapped Answer before the invite arrived. */
     private var acceptQueued = false
     private var outgoing = false
-    /** Call-history bookkeeping: which chat this call belongs to
-     * and whether its entry was already written, so every call
-     * leaves exactly one record (missed / duration / declined)
-     * in that chat, like a message. */
     private var recordChatId = ""
     private var recordPeerName = ""
     private var recordIsGroup = false
     private var inviteSent = false
     private var connectedAtMs = 0L
     private val recordedCallIds = mutableSetOf<String>()
-    /** Group call bookkeeping: who was invited, who already said no. */
     private var groupCall = false
     private var invitedMembers: MutableSet<String> = mutableSetOf()
     private var declinedMembers: MutableSet<String> = mutableSetOf()
+    /** Cached phone-device id per peer for sealing signaling. */
+    private val sealDeviceIds = mutableMapOf<String, String?>()
     private var elapsedJob: Job? = null
     private var ringJob: Job? = null
-    // Network resilience: a dropped LiveKit connection rejoins
-    // with backoff until the call is ended by a person — a
-    // weak network degrades the video, it never ends the call.
-    private var reconnectJob: Job? = null
-    private var reconnectAttempt = 0
-    private var reconnectStartedAt = 0L
-    private var qualityUpgradeJob: Job? = null
-    private var lastReceiveQuality: VideoQuality? = null
+    private var connectTimeoutJob: Job? = null
+    private var qualityJob: Job? = null
     @Volatile private var networkOffline = false
     private var cleanupJob: Job? = null
     private var ringbackJob: Job? = null
@@ -165,27 +197,42 @@ class LiveKitCallManager(
     private var wakeLock: PowerManager.WakeLock? = null
     private var routePickedByUser = false
 
-    /** Go-edition and other low-memory phones cannot encode
-     * three simulcast layers at 720p30 while also running
-     * E2EE frame encryption — calls stutter, freeze, or die.
-     * They publish one 360p layer instead and cap what they
-     * receive, so audio always survives and video stays
-     * smooth. */
+    /** Go-edition and other low-memory phones publish 360p
+     * instead of 720p so audio always survives and video
+     * stays smooth. */
     private val lowEndDevice: Boolean by lazy {
         com.example.app.util.DeviceProfile.isLowEnd(appContext)
     }
     private val audio = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
-    // LiveKit's own audio-device manager. It detects Bluetooth /
-    // wired / speaker / earpiece, applies the route to the call
-    // audio, and reports changes back so the UI can show the truth.
-    private val audioHandler = AudioSwitchHandler(appContext)
+    // ---- Shared WebRTC plumbing (process-lifetime) ----
+    private val eglBase: EglBase by lazy { EglBase.create() }
+    private val factory: PeerConnectionFactory by lazy {
+        PeerConnectionFactory.initialize(
+            PeerConnectionFactory.InitializationOptions.builder(appContext)
+                .setEnableInternalTracer(false)
+                .createInitializationOptions(),
+        )
+        PeerConnectionFactory.builder()
+            .setVideoEncoderFactory(
+                DefaultVideoEncoderFactory(eglBase.eglBaseContext, true, true),
+            )
+            .setVideoDecoderFactory(DefaultVideoDecoderFactory(eglBase.eglBaseContext))
+            .createPeerConnectionFactory()
+    }
+    private val initializedRenderers: MutableSet<SurfaceViewRenderer> =
+        java.util.Collections.newSetFromMap(WeakHashMap())
+
+    // ---- Local media for the current call ----
+    private var localAudioSource: AudioSource? = null
+    private var localAudioTrack: AudioTrack? = null
+    private var localVideoSource: VideoSource? = null
+    private var localVideoTrack: VideoTrack? = null
+    private var videoCapturer: VideoCapturer? = null
+    private var surfaceTextureHelper: SurfaceTextureHelper? = null
+    private var cameraCapturing = false
 
     init {
-        LiveKit.init(appContext)
-        // The phone itself knows when the network vanishes;
-        // that flips the quality dot red at once instead of
-        // waiting for LiveKit's slower quality reports.
         runCatching {
             val connectivity = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
             connectivity.registerDefaultNetworkCallback(object : android.net.ConnectivityManager.NetworkCallback() {
@@ -198,21 +245,14 @@ class LiveKitCallManager(
 
                 override fun onAvailable(network: android.net.Network) {
                     networkOffline = false
-                    refreshNetworkQuality()
                 }
             })
         }
-        audioHandler.audioDeviceChangeListener = object : AudioDeviceChangeListener {
-            override fun invoke(audioDevices: List<AudioDevice>, selectedAudioDevice: AudioDevice?) {
-                val route = selectedAudioDevice?.toRoute()
-                val availability = detectAvailability()
-                _state.value = _state.value.copy(
-                    audioRoute = route ?: _state.value.audioRoute,
-                    bluetoothAvailable = availability.first,
-                    wiredAvailable = availability.second,
-                    bluetoothName = availability.third,
-                )
-            }
+        runCatching {
+            audio.registerAudioDeviceCallback(object : AudioDeviceCallback() {
+                override fun onAudioDevicesAdded(addedDevices: Array<AudioDeviceInfo>) = refreshAvailability()
+                override fun onAudioDevicesRemoved(removedDevices: Array<AudioDeviceInfo>) = refreshAvailability()
+            }, Handler(appContext.mainLooper))
         }
         scope.launch {
             repository.callEvents.collect { signal ->
@@ -223,10 +263,6 @@ class LiveKitCallManager(
         }
         scope.launch {
             repository.serverMissedCallEvents.collect { from ->
-                // The server turned this call into a missed-call
-                // record (caller cancelled while our socket was
-                // still reconnecting): stop the push ring and
-                // let the server record be the one record.
                 if (awaitingOffer && from == _state.value.peer) {
                     if (callId.isNotBlank()) recordedCallIds.add(callId)
                     endCall(notifyPeer = false, reason = "Missed call")
@@ -238,8 +274,6 @@ class LiveKitCallManager(
                 val current = _state.value
                 if (!outgoing || current.phase !in listOf(CallPhase.DIALING, CallPhase.CONNECTING)) return@collect
                 if (groupCall) {
-                    // One offline member does not kill a group call;
-                    // it only ends when nobody invited can be reached.
                     if (peer in invitedMembers) {
                         declinedMembers += peer
                         if (invitedMembers.isNotEmpty() && declinedMembers.containsAll(invitedMembers)) {
@@ -253,17 +287,47 @@ class LiveKitCallManager(
         }
     }
 
+    private fun refreshAvailability() {
+        if (_state.value.phase == CallPhase.IDLE) return
+        val availability = detectAvailability()
+        _state.value = _state.value.copy(
+            bluetoothAvailable = availability.first,
+            wiredAvailable = availability.second,
+            bluetoothName = availability.third,
+        )
+    }
+
+    private fun checkCallGeneration(generation: Long) {
+        if (generation != callGeneration) {
+            throw CancellationException("Call setup superseded")
+        }
+    }
+
+    private fun bufferEarlyRemoteIce(from: String, iceCallId: String, candidates: List<IceCandidate>) {
+        if (from.isBlank() || iceCallId.isBlank() || candidates.isEmpty()) return
+        // Bound the pre-leg buffer: a real call produces far
+        // fewer candidates/keys than these caps.
+        while (earlyRemoteIce.size >= 8 &&
+            !earlyRemoteIce.containsKey(from to iceCallId)
+        ) {
+            earlyRemoteIce.remove(earlyRemoteIce.keys.first())
+        }
+        val buffered = earlyRemoteIce.getOrPut(from to iceCallId) { mutableListOf() }
+        for (candidate in candidates) {
+            if (buffered.size >= 100) break
+            buffered += candidate
+        }
+    }
+
+    private fun takeEarlyRemoteIce(from: String, iceCallId: String): List<IceCandidate> =
+        earlyRemoteIce.remove(from to iceCallId).orEmpty()
+
     fun start(peer: String, displayName: String, video: Boolean) {
         if (peer.isBlank()) return
         beginCall(peer, displayName, video, listOf(peer), isGroup = false)
     }
 
-    /**
-     * Group call: everyone in the group is invited to one LiveKit
-     * room. The call key is encrypted separately for each member
-     * through their own encrypted channel, so the media stays
-     * end-to-end encrypted for the whole group.
-     */
+    /** Group call: mesh, one sealed offer per member. */
     fun startGroup(groupChatId: String, groupName: String, members: List<String>, video: Boolean) {
         val current = session() ?: return
         val invitees = members.map { it.trim() }
@@ -281,7 +345,6 @@ class LiveKitCallManager(
         beginCall(groupChatId, groupName, video, invitees, isGroup = true)
     }
 
-    /** Shows a call error screen that clears itself after a few seconds. */
     private fun showEndedError(peerKey: String, displayName: String, video: Boolean, message: String) {
         if (_state.value.phase !in listOf(CallPhase.IDLE, CallPhase.ENDED)) return
         cleanupJob?.cancel()
@@ -298,7 +361,6 @@ class LiveKitCallManager(
         }
     }
 
-    /** Dismisses the ended/error call screen right away. */
     fun dismissEnded() {
         if (_state.value.phase != CallPhase.ENDED) return
         cleanupJob?.cancel()
@@ -318,12 +380,15 @@ class LiveKitCallManager(
         connectedAtMs = 0L
         invitedMembers = mutableSetOf()
         declinedMembers = mutableSetOf()
+        sealDeviceIds.clear()
         routePickedByUser = false
-        reconnectJob?.cancel()
-        reconnectAttempt = 0
-        reconnectStartedAt = 0L
-        lastReceiveQuality = null
+        pendingOfferSdp = ""
+        awaitingOffer = false
+        acceptQueued = false
         callId = "tabut-${UUID.randomUUID()}"
+        val generation = ++callGeneration
+        setupJob?.cancel()
+        earlyRemoteIce.clear()
         val availability = detectAvailability()
         _state.value = CallState(
             phase = CallPhase.DIALING,
@@ -338,100 +403,95 @@ class LiveKitCallManager(
             wiredAvailable = availability.second,
             bluetoothName = availability.third,
         )
-        // Default route for every call: Bluetooth when a headset is
-        // connected, then wired, then the earpiece. Speaker only
-        // when the user picks it in the audio sheet.
-        audioHandler.preferredDeviceList = defaultPreferredList()
-        runCatching { audioHandler.selectDevice(null) }
         acquireWakeLock()
         ensureCallService()
-        scope.launch {
-            runCatching {
-                // Fresh media key for this call, exchanged through
-                // the encrypted message channel. If it cannot be
-                // encrypted the call does not start — calls are
-                // never placed without end-to-end encryption.
-                // Each invitee gets the key encrypted for them
-                // personally; a member whose key is not ready yet
-                // is skipped instead of blocking everyone else.
+        applyAudioRoute(_state.value.audioRoute)
+        setupJob = scope.launch {
+            try {
                 e2ee.ensureOwnKey()
-                val keyBytes = ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }
-                val callKey = android.util.Base64.encodeToString(keyBytes, android.util.Base64.NO_WRAP)
-                val wires = mutableMapOf<String, String>()
+                checkCallGeneration(generation)
+                val iceServers = api.turnIce(current.token)
+                checkCallGeneration(generation)
+                // Local media first so the self preview shows
+                // while the peer is still ringing.
+                createLocalMedia(video)
+                // One PeerConnection + sealed offer per invitee.
+                // A member whose signaling cannot be sealed is
+                // skipped; if nobody can be sealed for, the
+                // call does not start (fail closed).
+                val sealedInvites = mutableListOf<Pair<String, String>>()
                 for (member in invitees) {
+                    checkCallGeneration(generation)
                     repository.warmPeerKey(member)
-                    // Seal the call key on the session the
-                    // callee actually reads with: their phone's
-                    // device session when they have devices
-                    // (the live messaging session), the legacy
-                    // session otherwise. Sealing only on the
-                    // legacy session left the key riding a
-                    // session that multi-device messaging no
-                    // longer keeps in step, so invites were
-                    // auto-declined as undecryptable.
-                    val phoneDevice = runCatching { e2ee.peerDevices(member) }.getOrDefault(emptyList())
-                        .firstOrNull { it.platform == "android" }
-                    val wire = (phoneDevice?.let {
-                        e2ee.encryptForDeviceWithRecovery(member, it.deviceId, "tabut-call-key-v1:$callKey")?.text
-                    }) ?: e2ee.encryptFor(member, "tabut-call-key-v1:$callKey")?.text
-                        ?: run {
-                            repository.warmPeerKey(member)
-                            e2ee.encryptFor(member, "tabut-call-key-v1:$callKey")?.text
-                        }
-                    if (wire != null) wires[member] = wire
+                    val leg = PeerLeg(member)
+                    peers[member] = leg
+                    leg.pc = createPeerConnection(leg, iceServers)
+                    attachLocalTracks(leg)
+                    val offer = createOffer(leg.pc!!)
+                    checkCallGeneration(generation)
+                    setLocalDescription(leg.pc!!, offer)
+                    checkCallGeneration(generation)
+                    val sealed = sealFor(member, JSONObject().put("sdp_offer", offer.description).toString())
+                    checkCallGeneration(generation)
+                    if (sealed == null) {
+                        closeLeg(leg)
+                        peers.remove(member)
+                    } else {
+                        sealedInvites += member to sealed
+                    }
                 }
-                if (wires.isEmpty()) {
+                if (sealedInvites.isEmpty()) {
                     throw IllegalStateException(
                         "Could not set up an encrypted call. The other phone's encryption key is not ready yet — ask them to open Tabut once, then try again.",
                     )
                 }
-                invitedMembers = wires.keys.toMutableSet()
+                checkCallGeneration(generation)
+                invitedMembers = sealedInvites.map { it.first }.toMutableSet()
                 inviteSent = true
-                pendingCallKey = callKey
-                val credentials = api.liveKitToken(current.token, callId, video)
-                for ((member, wire) in wires) {
-                    signal(member, JSONObject().put("kind", "livekit-invite").put("protocol", "tabut-livekit-v1")
+                for ((member, sealed) in sealedInvites) {
+                    peers[member]?.inviteSent = true
+                    signal(member, JSONObject().put("kind", "call-invite").put("protocol", "tabut-webrtc-v1")
                         .put("room", callId).put("call_id", callId).put("isVideo", video).put("is_video", video)
-                        .put("e2ee_key", wire)
+                        .put("sealed", sealed)
                         .put("group", isGroup)
                         .put("group_id", if (isGroup) peerKey else "")
                         .put("group_name", if (isGroup) displayName else "")
                         .put("group_size", if (isGroup) invitees.size + 1 else 0)
                         .put("from", current.username).put("from_name", current.username))
+                    peers[member]?.let { flushLocalIce(it) }
                 }
-                // Stay in DIALING while joining the room: the peer is
-                // ringing, so the UI must say "Ringing...", not
-                // "Connecting...", until they actually join.
-                // Outgoing ring timeout: never sit in a silent call forever.
                 ringJob?.cancel()
                 ringJob = scope.launch {
-                    // 45s: a callee on a slow mobile network
-                    // needs time for the push to land and the
-                    // socket to reconnect before the ring ends.
                     delay(45_000)
                     if (_state.value.phase in listOf(CallPhase.DIALING, CallPhase.CONNECTING)) {
                         fail("No answer")
                     }
                 }
-                connect(credentials.url, credentials.token, video)
-                // Ringback so the caller hears that the call is
-                // actually ringing at the other end.
+                checkCallGeneration(generation)
                 startRingback()
-            }.onFailure { fail(it.message ?: "Could not start the call.") }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (generation == callGeneration) {
+                    fail(e.message ?: "Could not start the call.")
+                }
+            }
         }
     }
 
     /**
-     * The FCM `call` push landed: ring now, before the
-     * socket has reconnected and delivered the held invite.
-     * The invite (with the encrypted call key) follows over
-     * the socket and completes the ring; answering early
-     * queues the accept until the key arrives.
+     * The FCM `call` push landed: ring now, before the socket
+     * has reconnected and delivered the held invite. Answering
+     * early queues the accept until the sealed offer arrives.
      */
     fun onCallPush(fromUser: String, video: Boolean, room: String) {
         if (fromUser.isBlank()) return
         if (_state.value.phase !in listOf(CallPhase.IDLE, CallPhase.ENDED)) return
         if (session() == null) return
+        callGeneration++
+        setupJob?.cancel()
+        setupJob = null
+        earlyRemoteIce.keys.retainAll { it.first == fromUser && it.second == room }
         callId = room
         outgoing = false
         groupCall = false
@@ -442,8 +502,9 @@ class LiveKitCallManager(
         connectedAtMs = 0L
         invitedMembers = mutableSetOf()
         declinedMembers = mutableSetOf()
+        sealDeviceIds.clear()
         routePickedByUser = false
-        pendingCallKey = ""
+        pendingOfferSdp = ""
         awaitingOffer = true
         acceptQueued = false
         ringJob?.cancel()
@@ -477,17 +538,11 @@ class LiveKitCallManager(
         val snapshot = _state.value
         if (snapshot.phase != CallPhase.INCOMING) return
         val current = session() ?: return
-        if (pendingCallKey.isBlank()) {
+        if (pendingOfferSdp.isBlank()) {
             if (awaitingOffer) {
-                // Answered from the push ring before the
-                // invite landed: hold the accept and finish
-                // it when the key arrives.
                 acceptQueued = true
                 stopIncomingRing()
                 _state.value = snapshot.copy(phase = CallPhase.CONNECTING, error = "", cameraOn = snapshot.video)
-                // If the invite never lands (caller cancelled
-                // while the socket was still reconnecting), do
-                // not sit on "Connecting" forever.
                 ringJob?.cancel()
                 ringJob = scope.launch {
                     delay(30_000)
@@ -495,7 +550,7 @@ class LiveKitCallManager(
                 }
                 return
             }
-            fail("Encrypted call key missing")
+            fail("Encrypted call offer missing")
             return
         }
         outgoing = false
@@ -506,34 +561,59 @@ class LiveKitCallManager(
         _state.value = snapshot.copy(
             phase = CallPhase.CONNECTING,
             error = "",
-            // An answered video call starts with the camera
-            // on, like an outgoing one, so the self preview
-            // shows as soon as the room joins.
             cameraOn = snapshot.video,
-            // Keep a route the user picked while ringing; otherwise
-            // the answered call starts on earpiece (or Bluetooth /
-            // wired when a headset is connected).
             audioRoute = if (routePickedByUser) snapshot.audioRoute else preferredRoute(availability),
             bluetoothAvailable = availability.first,
             wiredAvailable = availability.second,
             bluetoothName = availability.third,
         )
-        audioHandler.preferredDeviceList =
-            if (routePickedByUser) preferredListWithHead(snapshot.audioRoute) else defaultPreferredList()
-        if (!routePickedByUser) runCatching { audioHandler.selectDevice(null) }
-        scope.launch {
-            runCatching {
-                val credentials = api.liveKitToken(current.token, callId, snapshot.video)
-                signal(snapshot.peer, JSONObject().put("kind", "livekit-accept").put("call_id", callId).put("from", current.username))
-                connect(credentials.url, credentials.token, snapshot.video)
-            }.onFailure { fail(it.message ?: "Could not answer the call.") }
+        applyAudioRoute(_state.value.audioRoute)
+        val generation = ++callGeneration
+        setupJob?.cancel()
+        setupJob = scope.launch {
+            try {
+                val iceServers = api.turnIce(current.token)
+                checkCallGeneration(generation)
+                createLocalMedia(snapshot.video)
+                val leg = PeerLeg(snapshot.peer)
+                peers[snapshot.peer] = leg
+                leg.pc = createPeerConnection(leg, iceServers)
+                attachLocalTracks(leg)
+                leg.inviteSent = true
+                setRemoteDescription(
+                    leg.pc!!,
+                    SessionDescription(SessionDescription.Type.OFFER, pendingOfferSdp),
+                )
+                checkCallGeneration(generation)
+                leg.remoteDescriptionSet = true
+                // Caller candidates that arrived while ringing,
+                // before this leg existed.
+                leg.pendingRemoteIce += takeEarlyRemoteIce(snapshot.peer, callId)
+                drainPendingRemoteIce(leg)
+                val answer = createAnswer(leg.pc!!)
+                checkCallGeneration(generation)
+                setLocalDescription(leg.pc!!, answer)
+                checkCallGeneration(generation)
+                val sealed = sealFor(
+                    snapshot.peer,
+                    JSONObject().put("sdp_answer", answer.description).toString(),
+                ) ?: throw IllegalStateException("Could not set up an encrypted call")
+                checkCallGeneration(generation)
+                signal(snapshot.peer, JSONObject().put("kind", "call-answer")
+                    .put("call_id", callId).put("sealed", sealed)
+                    .put("from", current.username))
+                flushLocalIce(leg)
+                armConnectTimeout()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (generation == callGeneration) {
+                    fail(e.message ?: "Could not answer the call.")
+                }
+            }
         }
     }
 
-    /** Start the service that keeps this call alive in the
-     * background. Safe to call repeatedly; the UI calls it again
-     * when it becomes visible in case the first start was refused
-     * by background restrictions. */
     fun ensureCallService(): Boolean {
         val phase = _state.value.phase
         if (phase == CallPhase.IDLE || phase == CallPhase.ENDED) return false
@@ -545,388 +625,297 @@ class LiveKitCallManager(
 
     fun toggleMute() {
         val s = _state.value
-        scope.launch { room?.localParticipant?.setMicrophoneEnabled(s.muted) }
         _state.value = s.copy(muted = !s.muted)
+        localAudioTrack?.setEnabled(s.muted)
     }
 
-    /** Apply a route the user picked in the audio sheet. When the
-     * LiveKit room is running, AudioSwitch moves the real call
-     * audio; before that (incoming ringing) the route is applied
-     * to the ringtone and remembered as the preferred device. */
     fun selectAudioRoute(route: AudioRoute) {
         routePickedByUser = true
         _state.value = _state.value.copy(audioRoute = route)
-        val device = audioHandler.availableAudioDevices.firstOrNull { it.toRoute() == route }
-        if (device != null) {
-            audioHandler.selectDevice(device)
-        } else {
-            audioHandler.preferredDeviceList = preferredListWithHead(route)
-            if (_state.value.phase == CallPhase.INCOMING) applyRingRoute(route)
-        }
+        if (_state.value.phase == CallPhase.INCOMING) applyRingRoute(route)
+        else applyAudioRoute(route)
     }
 
     fun toggleCamera() {
         val s = _state.value
         if (!s.video) return
-        _state.value = s.copy(cameraOn = !s.cameraOn)
+        val turnOn = !s.cameraOn
+        _state.value = s.copy(cameraOn = turnOn)
+        localVideoTrack?.setEnabled(turnOn)
         scope.launch {
-            room?.localParticipant?.setCameraEnabled(!s.cameraOn)
-            refreshTracks()
-            if (!s.cameraOn) {
-                // Turning the camera back on republishes
-                // asynchronously; poll until the preview
-                // track is back instead of trusting one
-                // immediate refresh.
-                repeat(20) {
-                    if (!_state.value.cameraOn || _state.value.localVideo != null) return@launch
-                    kotlinx.coroutines.delay(400)
-                    refreshTracks()
-                }
+            runCatching {
+                if (turnOn) startCapture() else stopCapture()
             }
+            refreshTracks()
         }
     }
 
     fun switchCamera() {
-        (room?.localParticipant?.getTrackPublication(Track.Source.CAMERA)?.track as? LocalVideoTrack)?.switchCamera()
+        (videoCapturer as? CameraVideoCapturer)?.switchCamera(object : CameraVideoCapturer.CameraSwitchHandler {
+            override fun onCameraSwitchDone(isFrontCamera: Boolean) = Unit
+            override fun onCameraSwitchError(errorDescription: String?) = Unit
+        })
     }
 
-    /** Initialise a renderer with the room's own EGL context.
-     * Camera frames are produced in that context; a renderer with
-     * its own EglBase shows black even though the camera is on. */
+    /** Initialise a renderer with the shared EGL context the
+     * camera frames are produced in. Guarded against the
+     * double-init crash when Compose recreates the view. */
     fun initVideoRenderer(renderer: SurfaceViewRenderer): Boolean {
-        val current = room ?: return false
-        current.initVideoRenderer(renderer)
-        return true
+        if (initializedRenderers.contains(renderer)) return true
+        return runCatching {
+            renderer.init(eglBase.eglBaseContext, null)
+            renderer.setEnableHardwareScaler(true)
+            initializedRenderers.add(renderer)
+            true
+        }.getOrDefault(false)
     }
 
-    private fun connect(url: String, token: String, video: Boolean) {
-        disconnectRoom()
-        val key = pendingCallKey
-        if (key.isBlank()) {
-            fail("Encrypted call key missing")
-            return
-        }
-        val e2eeOptions = E2EEOptions()
-        e2eeOptions.keyProvider.setSharedKey(key)
-        val newRoom = LiveKit.create(
-            appContext,
-            // adaptiveStream stays OFF: while a track is
-            // auto-managed, the SDK ignores setVideoQuality,
-            // so our network-driven receive caps (HD on a
-            // clear link, low layer on a slow one) would
-            // silently do nothing. Manual caps own receive
-            // quality; dynacast still pauses layers nobody
-            // is watching.
-            RoomOptions(adaptiveStream = false, dynacast = true, e2eeOptions = e2eeOptions),
-            LiveKitOverrides(audioOptions = AudioOptions(audioHandler = audioHandler)),
-        ).also { room = it }
-        // Publish three simulcast layers (720p + 360p + 180p)
-        // with dynacast: the relay forwards whichever layer
-        // each receiver's link can carry, so video quality
-        // follows the network instead of freezing. Under
-        // bandwidth pressure the encoder keeps the frame rate
-        // and sheds resolution first — motion survives a weak
-        // uplink, and audio (far cheaper) always gets through.
-        runCatching {
-            val local = newRoom.localParticipant
-            if (lowEndDevice) {
-                local.videoTrackPublishDefaults = local.videoTrackPublishDefaults.copy(
-                    simulcast = false,
-                    videoEncoding = VideoEncoding(600_000, 24),
-                    degradationPreference = livekit.org.webrtc.RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE,
-                )
-                local.videoTrackCaptureDefaults = local.videoTrackCaptureDefaults.copy(
-                    captureParams = VideoCaptureParameter(640, 360, 24),
-                )
-            } else {
-                local.videoTrackPublishDefaults = local.videoTrackPublishDefaults.copy(
-                    simulcast = true,
-                    videoEncoding = VideoEncoding(1_700_000, 30),
-                    degradationPreference = livekit.org.webrtc.RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE,
-                )
-                local.videoTrackCaptureDefaults = local.videoTrackCaptureDefaults.copy(
-                    captureParams = VideoCaptureParameter(1280, 720, 30),
-                )
+    // ------------------------------------------------------------------
+    // Local media
+    // ------------------------------------------------------------------
+
+    private fun createLocalMedia(video: Boolean) {
+        if (localAudioTrack == null) {
+            val source = factory.createAudioSource(MediaConstraints())
+            localAudioSource = source
+            localAudioTrack = factory.createAudioTrack("tabut-audio", source).also {
+                it.setEnabled(!_state.value.muted)
             }
         }
-        scope.launch {
-            newRoom.events.events.collect { event ->
-              runCatching {
-                // Events from a room we already replaced (a
-                // reconnect built a fresh one) must not act.
-                if (room !== newRoom) return@runCatching
-                when (event) {
-                    is RoomEvent.Connected, is RoomEvent.ParticipantConnected,
-                    is RoomEvent.ParticipantDisconnected, is RoomEvent.TrackSubscribed, is RoomEvent.TrackUnsubscribed,
-                    is RoomEvent.TrackPublished, is RoomEvent.TrackUnpublished,
-                    is RoomEvent.TrackMuted, is RoomEvent.TrackUnmuted -> refreshTracks()
-                    is RoomEvent.Reconnected -> {
-                        reconnectAttempt = 0
-                        _state.value = _state.value.copy(reconnecting = false)
-                        refreshNetworkQuality()
-                        refreshTracks()
-                    }
-                    is RoomEvent.Reconnecting -> {
-                        _state.value = _state.value.copy(
-                            reconnecting = true,
-                            networkQuality = com.example.app.data.model.NetworkQuality.BAD,
-                        )
-                    }
-                    is RoomEvent.ConnectionQualityChanged -> {
-                        if (event.participant === newRoom.localParticipant) {
-                            onConnectionQuality(event.quality)
-                        }
-                    }
-                    is RoomEvent.Disconnected -> {
-                        if (_state.value.phase !in listOf(CallPhase.IDLE, CallPhase.ENDED)) {
-                            when (event.reason) {
-                                // The server removed us or deleted
-                                // the room: the call is truly over.
-                                DisconnectReason.PARTICIPANT_REMOVED,
-                                DisconnectReason.ROOM_DELETED -> fail("Call ended")
-                                // Our own disconnect lands here too,
-                                // but endCall flips the phase first,
-                                // so an active call reaching this
-                                // point lost its network — rejoin.
-                                else -> scheduleReconnect()
-                            }
-                        }
-                    }
-                    is RoomEvent.FailedToConnect -> scheduleReconnect()
-                    else -> Unit
+        if (video && localVideoTrack == null) {
+            val enumerator = Camera2Enumerator(appContext)
+            val deviceNames = enumerator.deviceNames.toList()
+            val chosen = deviceNames.firstOrNull { enumerator.isFrontFacing(it) }
+                ?: deviceNames.firstOrNull()
+            if (chosen != null) {
+                val capturer = enumerator.createCapturer(chosen, object : CameraVideoCapturer.CameraEventsHandler {
+                    override fun onCameraError(errorDescription: String?) = Unit
+                    override fun onCameraDisconnected() = Unit
+                    override fun onCameraFreezed(errorDescription: String?) = Unit
+                    override fun onCameraOpening(cameraName: String?) = Unit
+                    override fun onFirstFrameAvailable() = Unit
+                    override fun onCameraClosed() = Unit
+                })
+                val helper = SurfaceTextureHelper.create("tabut-capture", eglBase.eglBaseContext)
+                val source = factory.createVideoSource(capturer.isScreencast)
+                capturer.initialize(helper, appContext, source.capturerObserver)
+                videoCapturer = capturer
+                surfaceTextureHelper = helper
+                localVideoSource = source
+                localVideoTrack = factory.createVideoTrack("tabut-video", source).also {
+                    it.setEnabled(_state.value.cameraOn)
                 }
-              }
+                if (_state.value.cameraOn) startCapture()
             }
         }
-        scope.launch {
-            // Our own camera/mic publish asynchronously after
-            // setCameraEnabled/setMicrophoneEnabled, and the
-            // room events above do not cover local publishes in
-            // this SDK version. Any local-participant event
-            // (publish, unpublish, mute) refreshes the track
-            // state, so the self-view mini preview appears as
-            // soon as the camera track lands.
+        refreshTracks()
+    }
+
+    private fun startCapture() {
+        val capturer = videoCapturer ?: return
+        if (cameraCapturing) return
+        if (lowEndDevice) capturer.startCapture(640, 360, 24)
+        else capturer.startCapture(1280, 720, 30)
+        cameraCapturing = true
+    }
+
+    private fun stopCapture() {
+        if (!cameraCapturing) return
+        runCatching { videoCapturer?.stopCapture() }
+        cameraCapturing = false
+    }
+
+    private fun attachLocalTracks(leg: PeerLeg) {
+        val pc = leg.pc ?: return
+        val streamIds = listOf("tabut-stream")
+        localAudioTrack?.let { pc.addTrack(it, streamIds) }
+        localVideoTrack?.let { track ->
+            val sender = pc.addTrack(track, streamIds)
             runCatching {
-                newRoom.localParticipant.events.events.collect { if (room === newRoom) refreshTracks() }
+                val params = sender.parameters
+                params.degradationPreference = RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE
+                params.encodings.firstOrNull()?.let { encoding ->
+                    encoding.maxBitrateBps = if (lowEndDevice) 600_000 else 1_700_000
+                    encoding.maxFramerate = if (lowEndDevice) 24 else 30
+                }
+                sender.parameters = params
             }
         }
-        // Start the local camera before the room join
-        // finishes: a video call must show your own preview
-        // from the first moment, even while the network is
-        // still connecting (or struggling). The track is
-        // created now and published when the room connects.
-        if (video && _state.value.cameraOn) {
-            scope.launch {
-                runCatching { newRoom.localParticipant.setCameraEnabled(true) }
-                // The camera publication can land without any
-                // event reaching us (pre-connect enables, slow
-                // joins, an events collector that died on an
-                // exception), leaving the preview black while
-                // the call rings. So do not trust events
-                // alone: keep polling for the publication for
-                // as long as this call wants the camera, and
-                // re-assert the enable every few seconds
-                // until the track is really there. Stops the
-                // moment the preview appears, the user turns
-                // the camera off, or the call ends.
-                var ticks = 0
-                while (room === newRoom && _state.value.cameraOn &&
-                    _state.value.phase !in listOf(CallPhase.IDLE, CallPhase.ENDED)
-                ) {
-                    refreshTracks()
-                    if (_state.value.localVideo != null) break
-                    ticks++
-                    if (ticks % 10 == 0) {
-                        runCatching { newRoom.localParticipant.setCameraEnabled(true) }
-                    }
-                    kotlinx.coroutines.delay(500)
+    }
+
+    // ------------------------------------------------------------------
+    // PeerConnection plumbing
+    // ------------------------------------------------------------------
+
+    private fun createPeerConnection(
+        leg: PeerLeg,
+        iceServers: List<com.example.app.data.model.IceServerConfig>,
+    ): PeerConnection {
+        val servers = iceServers.map { config ->
+            val builder = PeerConnection.IceServer.builder(config.urls)
+            if (!config.username.isNullOrBlank()) builder.setUsername(config.username)
+            if (!config.credential.isNullOrBlank()) builder.setPassword(config.credential)
+            builder.createIceServer()
+        }
+        val rtcConfig = PeerConnection.RTCConfiguration(servers).apply {
+            sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
+            continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
+            bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE
+            rtcpMuxPolicy = PeerConnection.RtcpMuxPolicy.REQUIRE
+        }
+        val pc = factory.createPeerConnection(rtcConfig, object : PeerConnection.Observer {
+            override fun onSignalingChange(newState: PeerConnection.SignalingState?) = Unit
+            override fun onIceConnectionChange(newState: PeerConnection.IceConnectionState?) {
+                scope.launch { onIceState(leg, newState) }
+            }
+            override fun onIceConnectionReceivingChange(receiving: Boolean) = Unit
+            override fun onIceGatheringChange(newState: PeerConnection.IceGatheringState?) = Unit
+            override fun onIceCandidate(candidate: IceCandidate?) {
+                if (candidate == null) return
+                scope.launch {
+                    leg.pendingLocalIce += candidate
+                    scheduleIceFlush(leg)
                 }
             }
-        }
-        scope.launch {
-            try {
-                newRoom.connect(url, token, ConnectOptions())
-                if (room !== newRoom) return@launch
-                // Respect toggles the user already made while ringing.
-                newRoom.localParticipant.setMicrophoneEnabled(!_state.value.muted)
-                if (video) newRoom.localParticipant.setCameraEnabled(_state.value.cameraOn)
-                // Audio routing is owned by AudioSwitchHandler now:
-                // it applies the preferred / selected device (BT >
-                // wired > earpiece > speaker) to the call audio.
-                // A reconnect keeps the running timer; only the
-                // first join zeroes it.
-                reconnectAttempt = 0
-                reconnectStartedAt = 0L
-                _state.value = _state.value.copy(
-                    reconnecting = false,
-                    elapsedSeconds = if (connectedAtMs == 0L) 0 else _state.value.elapsedSeconds,
-                )
-                refreshNetworkQuality()
-                refreshTracks()
-                markConnectedIfPeerPresent()
-            } catch (e: Exception) {
-                if (room === newRoom) scheduleReconnect()
+            override fun onIceCandidatesRemoved(candidates: Array<IceCandidate>) = Unit
+            override fun onAddStream(stream: MediaStream?) = Unit
+            override fun onRemoveStream(stream: MediaStream?) = Unit
+            override fun onDataChannel(channel: DataChannel?) = Unit
+            override fun onRenegotiationNeeded() = Unit
+            override fun onAddTrack(receiver: RtpReceiver, streams: Array<MediaStream>) = Unit
+            override fun onTrack(transceiver: RtpTransceiver?) {
+                val track = transceiver?.receiver?.track() ?: return
+                scope.launch {
+                    when (track) {
+                        is VideoTrack -> leg.remoteVideo = track
+                        is AudioTrack -> {
+                            leg.remoteAudio = track
+                            track.setEnabled(true)
+                        }
+                    }
+                    refreshTracks()
+                }
             }
+        }) ?: throw IllegalStateException("Could not create the call connection")
+        return pc
+    }
+
+    private fun onIceState(leg: PeerLeg, iceState: PeerConnection.IceConnectionState?) {
+        if (_state.value.phase in listOf(CallPhase.IDLE, CallPhase.ENDED)) return
+        when (iceState) {
+            PeerConnection.IceConnectionState.CONNECTED,
+            PeerConnection.IceConnectionState.COMPLETED -> {
+                leg.connected = true
+                leg.restartAttempt = 0
+                leg.restartJob?.cancel()
+                markConnected()
+                refreshTracks()
+            }
+            PeerConnection.IceConnectionState.DISCONNECTED -> {
+                leg.connected = false
+                if (_state.value.phase == CallPhase.CONNECTED) {
+                    _state.value = _state.value.copy(
+                        reconnecting = true,
+                        networkQuality = com.example.app.data.model.NetworkQuality.BAD,
+                    )
+                    scheduleIceRestart(leg, delayMs = 3_000)
+                }
+            }
+            PeerConnection.IceConnectionState.FAILED -> {
+                leg.connected = false
+                if (_state.value.phase == CallPhase.CONNECTED) {
+                    _state.value = _state.value.copy(
+                        reconnecting = true,
+                        networkQuality = com.example.app.data.model.NetworkQuality.BAD,
+                    )
+                    scheduleIceRestart(leg, delayMs = 1_000)
+                }
+            }
+            PeerConnection.IceConnectionState.CLOSED -> leg.connected = false
+            else -> Unit
         }
     }
 
     /**
-     * Rejoin the call room after a network drop, retrying
-     * with backoff (1s → 15s) for as long as the call is up.
-     * A fresh LiveKit token is fetched per attempt, the same
-     * per-call E2EE key is reused, and the mic/camera toggles
-     * are reapplied — the peer sees a brief freeze, not a
-     * dropped call. Only a call that never connected at all
-     * gives up (after one minute), so a dead first join
-     * still fails honestly instead of spinning forever.
+     * ICE restart after a network drop: the original caller
+     * re-offers with fresh ICE credentials over a sealed
+     * `call-restart` (never `call-invite`, which would re-ring).
+     * The callee side just answers the restart offer. Retries
+     * with backoff while the call is up; a call that never
+     * connected at all fails honestly via the connect timeout.
      */
-    private fun scheduleReconnect() {
-        val phase = _state.value.phase
-        if (phase !in listOf(CallPhase.DIALING, CallPhase.CONNECTING, CallPhase.CONNECTED)) return
-        if (reconnectStartedAt == 0L) reconnectStartedAt = System.currentTimeMillis()
-        _state.value = _state.value.copy(
-            reconnecting = true,
-            networkQuality = com.example.app.data.model.NetworkQuality.BAD,
-        )
-        reconnectJob?.cancel()
-        reconnectJob = scope.launch {
-            while (_state.value.phase in listOf(CallPhase.DIALING, CallPhase.CONNECTING, CallPhase.CONNECTED)) {
-                if (connectedAtMs == 0L && System.currentTimeMillis() - reconnectStartedAt > 60_000L) {
-                    fail("Could not connect the call on this network. Try Wi-Fi, or turn mobile data off and on and try again.")
-                    return@launch
+    private fun scheduleIceRestart(leg: PeerLeg, delayMs: Long) {
+        if (!outgoing) return // callee waits for the caller's restart offer
+        leg.restartJob?.cancel()
+        leg.restartJob = scope.launch {
+            delay(delayMs)
+            while (_state.value.phase == CallPhase.CONNECTED && !leg.connected) {
+                val pc = leg.pc ?: return@launch
+                runCatching {
+                    val constraints = MediaConstraints().apply {
+                        mandatory.add(MediaConstraints.KeyValuePair("IceRestart", "true"))
+                    }
+                    val offer = createOffer(pc, constraints)
+                    setLocalDescription(pc, offer)
+                    val sealed = sealFor(
+                        leg.username,
+                        JSONObject().put("sdp_offer", offer.description).toString(),
+                    )
+                    if (sealed != null) {
+                        signal(leg.username, JSONObject().put("kind", "call-restart")
+                            .put("call_id", callId).put("sealed", sealed)
+                            .put("from", session()?.username ?: ""))
+                        flushLocalIce(leg)
+                    }
                 }
-                val backoffMs = minOf(15_000L, 1_000L shl minOf(reconnectAttempt, 4))
-                delay(backoffMs)
-                if (_state.value.phase !in listOf(CallPhase.DIALING, CallPhase.CONNECTING, CallPhase.CONNECTED)) return@launch
-                reconnectAttempt++
-                val current = session() ?: return@launch
-                val credentials = runCatching {
-                    api.liveKitToken(current.token, callId, _state.value.video)
-                }.getOrNull() ?: continue
-                connect(credentials.url, credentials.token, _state.value.video)
-                return@launch
+                leg.restartAttempt++
+                delay(minOf(15_000L, 2_000L shl minOf(leg.restartAttempt, 3)))
             }
         }
     }
 
-    /** Map LiveKit's link report onto the dot + video caps. */
-    private fun onConnectionQuality(quality: ConnectionQuality) {
-        val mapped = when (quality) {
-            ConnectionQuality.EXCELLENT, ConnectionQuality.GOOD -> com.example.app.data.model.NetworkQuality.GOOD
-            ConnectionQuality.POOR -> com.example.app.data.model.NetworkQuality.SLOW
-            ConnectionQuality.LOST -> com.example.app.data.model.NetworkQuality.BAD
-            ConnectionQuality.UNKNOWN -> return
+    private fun armConnectTimeout() {
+        connectTimeoutJob?.cancel()
+        connectTimeoutJob = scope.launch {
+            delay(60_000)
+            if (connectedAtMs == 0L &&
+                _state.value.phase in listOf(CallPhase.DIALING, CallPhase.CONNECTING)
+            ) {
+                fail("Could not connect the call on this network. Try Wi-Fi, or turn mobile data off and on and try again.")
+            }
         }
-        if (!networkOffline) {
-            _state.value = _state.value.copy(networkQuality = mapped)
-        }
-        applyReceiveQuality(mapped)
     }
 
-    private fun refreshNetworkQuality() {
-        val current = room ?: return
-        if (networkOffline) {
-            _state.value = _state.value.copy(networkQuality = com.example.app.data.model.NetworkQuality.BAD)
+    private fun markConnected() {
+        if (_state.value.phase !in listOf(CallPhase.DIALING, CallPhase.CONNECTING)) {
+            if (_state.value.phase == CallPhase.CONNECTED) {
+                _state.value = _state.value.copy(reconnecting = false)
+            }
             return
         }
-        onConnectionQuality(current.localParticipant.connectionQuality)
-    }
-
-    /**
-     * Cap what the relay sends us to what our link can carry:
-     * HD on a clear link, the low layer on a slow one. Drops
-     * apply at once; upgrades wait for a few stable seconds
-     * so the picture does not flap between layers.
-     */
-    private fun applyReceiveQuality(quality: com.example.app.data.model.NetworkQuality) {
-        // Low-end phones decode the medium layer at best:
-        // the 720p layer costs more than their decoder and
-        // renderer can spare alongside everything else.
-        val best = if (lowEndDevice) VideoQuality.MEDIUM else VideoQuality.HIGH
-        val target = when (quality) {
-            com.example.app.data.model.NetworkQuality.GOOD -> best
-            com.example.app.data.model.NetworkQuality.SLOW -> VideoQuality.LOW
-            com.example.app.data.model.NetworkQuality.BAD -> VideoQuality.LOW
-        }
-        if (target == lastReceiveQuality) return
-        val downgrade = lastReceiveQuality == best && target == VideoQuality.LOW
-        qualityUpgradeJob?.cancel()
-        if (downgrade || lastReceiveQuality == null) {
-            setReceiveQuality(target)
-        } else {
-            qualityUpgradeJob = scope.launch {
-                delay(4_000)
-                if (_state.value.networkQuality == com.example.app.data.model.NetworkQuality.GOOD) {
-                    setReceiveQuality(best)
-                }
-            }
-        }
-    }
-
-    private fun setReceiveQuality(target: VideoQuality) {
-        lastReceiveQuality = target
-        val current = room ?: return
-        runCatching {
-            current.remoteParticipants.values.forEach { participant ->
-                participant.trackPublications.values.forEach { publication ->
-                    (publication as? RemoteTrackPublication)?.let {
-                        if (it.kind == Track.Kind.VIDEO) it.setVideoQuality(target)
-                    }
-                }
-            }
-        }
-    }
-
-    /** CONNECTED only once the peer is actually in the room — joining
-     * an empty room is still ringing, not a connected call. */
-    private fun markConnectedIfPeerPresent() {
-        val current = room ?: return
-        if (_state.value.phase in listOf(CallPhase.DIALING, CallPhase.CONNECTING) && current.remoteParticipants.isNotEmpty()) {
-            ringJob?.cancel()
-            stopRingback()
-            connectedAtMs = System.currentTimeMillis()
-            _state.value = _state.value.copy(phase = CallPhase.CONNECTED, elapsedSeconds = 0, e2ee = pendingCallKey.isNotBlank())
-            startTimer()
-        }
+        ringJob?.cancel()
+        connectTimeoutJob?.cancel()
+        stopRingback()
+        connectedAtMs = System.currentTimeMillis()
+        _state.value = _state.value.copy(
+            phase = CallPhase.CONNECTED,
+            elapsedSeconds = 0,
+            e2ee = true,
+            reconnecting = false,
+        )
+        startTimer()
+        startQualityPolling()
     }
 
     private fun refreshTracks() {
-        val current = room ?: return
-        markConnectedIfPeerPresent()
-        val remote = current.remoteParticipants.values.firstOrNull()
-        val publications = remote?.trackPublications.orEmpty()
-        val local = current.localParticipant
-        val remoteVideos = current.remoteParticipants.values.flatMap { participant ->
-            participant.trackPublications.values.mapNotNull { it.track as? VideoTrack }
-        }
+        val remoteVideos = peers.values.mapNotNull { it.remoteVideo }
         _state.value = _state.value.copy(
             remoteVideo = remoteVideos.firstOrNull(),
             remoteVideos = remoteVideos,
-            remoteAudio = publications.values.firstOrNull { it.kind == Track.Kind.AUDIO }?.track,
-            // getTrackPublication can miss a just-created
-            // publication; fall back to scanning the
-            // publications map for the camera source.
-            localVideo = (local.getTrackPublication(Track.Source.CAMERA)?.track
-                ?: local.trackPublications.values.firstOrNull { it.source == Track.Source.CAMERA }?.track) as? VideoTrack,
-            localAudio = local.getTrackPublication(Track.Source.MICROPHONE)?.track,
-            // Before CONNECTED the SDK may not have created
-            // the camera publication yet; keep the intended
-            // camera state instead of flipping it off.
-            cameraOn = if (_state.value.phase == CallPhase.CONNECTED) local.isCameraEnabled() else _state.value.cameraOn,
-            // Same for the mic: before the microphone
-            // publication exists isMicrophoneEnabled() reads
-            // false, which flipped the call to "muted" (and
-            // kept the mic off after connect) even though
-            // the user never muted.
-            muted = if (local.getTrackPublication(Track.Source.MICROPHONE) != null) {
-                !local.isMicrophoneEnabled()
-            } else {
-                _state.value.muted
-            },
+            remoteAudio = peers.values.firstNotNullOfOrNull { it.remoteAudio },
+            localVideo = localVideoTrack,
+            localAudio = localAudioTrack,
         )
-        // A camera that subscribed after the last quality
-        // change still gets the current receive cap.
-        lastReceiveQuality?.let { setReceiveQuality(it) }
     }
 
     private fun startTimer() {
@@ -937,225 +926,502 @@ class LiveKitCallManager(
         }
     }
 
+    /** Quality dot from the selected candidate pair's RTT. */
+    private fun startQualityPolling() {
+        qualityJob?.cancel()
+        qualityJob = scope.launch {
+            while (_state.value.phase == CallPhase.CONNECTED) {
+                delay(3_000)
+                if (networkOffline) {
+                    _state.value = _state.value.copy(
+                        networkQuality = com.example.app.data.model.NetworkQuality.BAD,
+                    )
+                    continue
+                }
+                val leg = peers.values.firstOrNull { it.connected } ?: peers.values.firstOrNull()
+                val pc = leg?.pc ?: continue
+                pc.getStats { report ->
+                    var rttMs: Double? = null
+                    for (stats in report.statsMap.values) {
+                        if (stats.type == "candidate-pair") {
+                            val nominated = stats.members["nominated"] as? Boolean
+                            val state = stats.members["state"] as? String
+                            if (nominated == true || state == "succeeded") {
+                                (stats.members["currentRoundTripTime"] as? Number)?.let {
+                                    rttMs = it.toDouble() * 1000.0
+                                }
+                            }
+                        }
+                    }
+                    val rtt = rttMs ?: return@getStats
+                    val quality = when {
+                        rtt < 150 -> com.example.app.data.model.NetworkQuality.GOOD
+                        rtt < 400 -> com.example.app.data.model.NetworkQuality.SLOW
+                        else -> com.example.app.data.model.NetworkQuality.BAD
+                    }
+                    scope.launch {
+                        if (_state.value.phase == CallPhase.CONNECTED && !networkOffline) {
+                            _state.value = _state.value.copy(networkQuality = quality)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Sealed signaling
+    // ------------------------------------------------------------------
+
+    /**
+     * Seal one signaling payload for a peer on the session they
+     * actually read with: their phone's device session when
+     * they have devices, the legacy session otherwise. Null
+     * means "cannot seal" — callers must fail closed.
+     */
+    private suspend fun sealFor(member: String, plaintext: String): String? {
+        val deviceId = if (sealDeviceIds.containsKey(member)) {
+            sealDeviceIds[member]
+        } else {
+            val found = runCatching { e2ee.peerDevices(member) }.getOrDefault(emptyList())
+                .firstOrNull { it.platform == "android" }?.deviceId
+            sealDeviceIds[member] = found
+            found
+        }
+        val wire = (deviceId?.let {
+            e2ee.encryptForDeviceWithRecovery(member, it, plaintext)?.text
+        }) ?: e2ee.encryptFor(member, plaintext)?.text
+            ?: run {
+                repository.warmPeerKey(member)
+                e2ee.encryptFor(member, plaintext)?.text
+            }
+        return wire
+    }
+
+    private suspend fun unseal(from: String, sealed: String): JSONObject? {
+        if (sealed.isBlank()) return null
+        val text = runCatching { e2ee.decryptText(from, sealed) }.getOrNull() ?: return null
+        return runCatching { JSONObject(text) }.getOrNull()
+    }
+
+    private fun scheduleIceFlush(leg: PeerLeg) {
+        if (!leg.inviteSent) return
+        if (leg.iceFlushJob?.isActive == true) return
+        leg.iceFlushJob = scope.launch {
+            delay(250)
+            flushLocalIce(leg)
+        }
+    }
+
+    /** Send buffered local ICE candidates as one sealed batch.
+     * The batch stays in pendingLocalIce until sealing AND
+     * signaling succeed; a seal failure retries with backoff
+     * instead of silently dropping the candidates. */
+    private fun flushLocalIce(leg: PeerLeg) {
+        if (!leg.inviteSent || leg.pendingLocalIce.isEmpty() || leg.iceFlushInProgress) return
+        val batch = leg.pendingLocalIce.toList()
+        val flushCallId = callId
+        leg.iceFlushInProgress = true
+        scope.launch {
+            try {
+                val candidates = JSONArray()
+                batch.forEach { candidate ->
+                    candidates.put(JSONObject()
+                        .put("candidate", candidate.sdp)
+                        .put("sdpMid", candidate.sdpMid ?: "")
+                        .put("sdpMLineIndex", candidate.sdpMLineIndex))
+                }
+                val sealed = runCatching {
+                    sealFor(leg.username, JSONObject().put("candidates", candidates).toString())
+                }.getOrNull()
+                // Call ended / leg replaced while sealing: do
+                // not signal for a dead call.
+                if (peers[leg.username] !== leg || callId != flushCallId ||
+                    _state.value.phase in listOf(CallPhase.IDLE, CallPhase.ENDED)
+                ) {
+                    return@launch
+                }
+                if (sealed == null) {
+                    leg.iceFlushFailures++
+                    if (leg.iceFlushFailures <= 10) {
+                        leg.iceFlushJob?.cancel()
+                        val backoffMs = minOf(1_000L shl minOf(leg.iceFlushFailures - 1, 4), 15_000L)
+                        leg.iceFlushJob = scope.launch {
+                            delay(backoffMs)
+                            flushLocalIce(leg)
+                        }
+                    }
+                    return@launch
+                }
+                signal(leg.username, JSONObject().put("kind", "call-ice")
+                    .put("call_id", flushCallId).put("sealed", sealed)
+                    .put("from", session()?.username ?: ""))
+                // Only now is the batch delivered: drop exactly
+                // these candidates, keeping any that arrived
+                // while sealing.
+                leg.pendingLocalIce.removeAll(batch.toSet())
+                leg.iceFlushFailures = 0
+            } finally {
+                leg.iceFlushInProgress = false
+            }
+            if (leg.pendingLocalIce.isNotEmpty() && leg.iceFlushFailures == 0) {
+                scheduleIceFlush(leg)
+            }
+        }
+    }
+
+    private fun drainPendingRemoteIce(leg: PeerLeg) {
+        val pc = leg.pc ?: return
+        leg.pendingRemoteIce.forEach { runCatching { pc.addIceCandidate(it) } }
+        leg.pendingRemoteIce.clear()
+    }
+
     private fun handleSignal(from: String, payload: JSONObject) {
         if (from.isBlank()) return
         when (payload.optString("kind")) {
-            "livekit-invite" -> {
-                // The invite behind a push-started ring: this
-                // is the same call, not a busy conflict. Take
-                // the key, finish the ring's bookkeeping, and
-                // complete a queued accept if there is one.
-                if (awaitingOffer && from == _state.value.peer) {
-                    val keyWire = payload.optString("e2ee_key")
-                    scope.launch {
-                        val callKey = if (keyWire.isNotBlank()) {
-                            runCatching { e2ee.decryptText(from, keyWire) }.getOrNull()
-                                ?.takeIf { it.startsWith("tabut-call-key-v1:") }
-                                ?.removePrefix("tabut-call-key-v1:")
-                                ?.takeIf { it.isNotBlank() }
-                        } else null
-                        if (callKey == null) {
-                            endCall(notifyPeer = true, reason = "Could not set up an encrypted call")
-                            return@launch
-                        }
-                        pendingCallKey = callKey
-                        awaitingOffer = false
-                        val room = payload.optString("room").ifBlank { payload.optString("call_id") }
-                        if (room.isNotBlank()) callId = room
-                        groupCall = payload.optBoolean("group", false)
-                        recordIsGroup = groupCall
-                        if (groupCall) {
-                            recordChatId = payload.optString("group_id").ifBlank { "live-$from" }
-                            val groupName = payload.optString("group_name").ifBlank { from }
-                            recordPeerName = groupName
-                            _state.value = _state.value.copy(
-                                peerName = groupName,
-                                groupMembers = listOf(from),
-                                groupSize = payload.optInt("group_size", 0),
-                            )
-                        }
-                        if (acceptQueued) {
-                            acceptQueued = false
-                            _state.value = _state.value.copy(phase = CallPhase.INCOMING)
-                            accept()
-                        }
-                    }
-                    return
-                }
-                if (_state.value.phase !in listOf(CallPhase.IDLE, CallPhase.ENDED)) {
-                    signal(from, JSONObject().put("kind", "livekit-busy").put("call_id", payload.optString("call_id")).put("from", session()?.username ?: ""))
-                    // Busy on another call still counts as missed.
-                    val busyCallId = payload.optString("call_id")
-                    if (busyCallId.isNotBlank() && recordedCallIds.add(busyCallId)) {
-                        val busyGroup = payload.optBoolean("group", false)
-                        val busyChatId = if (busyGroup) payload.optString("group_id").ifBlank { "live-$from" } else "live-$from"
-                        val busyVideo = payload.optBoolean("isVideo", true)
-                        val busyBase = when {
-                            busyGroup && busyVideo -> "group video call"
-                            busyGroup -> "group audio call"
-                            busyVideo -> "video call"
-                            else -> "audio call"
-                        }
-                        scope.launch {
-                            repository.addCallRecord(
-                                chatId = busyChatId,
-                                text = "${if (busyVideo) "📹" else "📞"} Missed $busyBase",
-                                mine = false,
-                                missed = true,
-                                peerUsername = from,
-                                peerName = if (busyGroup) payload.optString("group_name").ifBlank { from } else payload.optString("from_name").ifBlank { from },
-                                isGroup = busyGroup,
-                            )
-                        }
-                    }
-                    return
-                }
-                // Calls are end-to-end encrypted. Without a call
-                // key we can decrypt, the invite is declined
-                // instead of ringing for an unencrypted call.
-                val keyWire = payload.optString("e2ee_key")
+            "call-invite" -> handleInvite(from, payload)
+            "call-answer" -> {
+                if (payload.optString("call_id") !in listOf("", callId)) return
+                val leg = peers[from] ?: return
                 scope.launch {
-                    val callKey = if (keyWire.isNotBlank()) {
-                        runCatching { e2ee.decryptText(from, keyWire) }.getOrNull()
-                            ?.takeIf { it.startsWith("tabut-call-key-v1:") }
-                            ?.removePrefix("tabut-call-key-v1:")
-                            ?.takeIf { it.isNotBlank() }
-                    } else null
-                    if (callKey == null) {
-                        // The call never rang here, but it must
-                        // still land in this inbox as a missed
-                        // call — the other side sees their
-                        // cancelled/declined record, and this
-                        // side must not be left knowing nothing.
-                        val failedCallId = payload.optString("call_id")
-                        if (failedCallId.isNotBlank() && recordedCallIds.add(failedCallId)) {
-                            val failedGroup = payload.optBoolean("group", false)
-                            val failedChatId = if (failedGroup) payload.optString("group_id").ifBlank { "live-$from" } else "live-$from"
-                            val failedVideo = payload.optBoolean("isVideo", true)
-                            val failedBase = when {
-                                failedGroup && failedVideo -> "group video call"
-                                failedGroup -> "group audio call"
-                                failedVideo -> "video call"
-                                else -> "audio call"
-                            }
-                            repository.addCallRecord(
-                                chatId = failedChatId,
-                                text = "${if (failedVideo) "📹" else "📞"} Missed $failedBase",
-                                mine = false,
-                                missed = true,
-                                peerUsername = from,
-                                peerName = if (failedGroup) payload.optString("group_name").ifBlank { from } else payload.optString("from_name").ifBlank { from },
-                                isGroup = failedGroup,
-                            )
+                    val body = unseal(from, payload.optString("sealed")) ?: return@launch
+                    val sdp = body.optString("sdp_answer")
+                    if (sdp.isBlank()) return@launch
+                    runCatching {
+                        ringJob?.cancel()
+                        stopRingback()
+                        if (_state.value.phase == CallPhase.DIALING) {
+                            _state.value = _state.value.copy(phase = CallPhase.CONNECTING)
                         }
-                        signal(from, JSONObject().put("kind", "livekit-decline").put("call_id", payload.optString("call_id")).put("from", session()?.username ?: ""))
-                        return@launch
-                    }
-                    pendingCallKey = callKey
-                    showIncoming(from, payload)
-                }
-            }
-            "livekit-accept" -> if (payload.optString("call_id") in listOf("", callId)) ringJob?.cancel()
-            "livekit-decline", "livekit-ended", "livekit-busy" -> {
-                if (payload.optString("call_id") in listOf("", callId)) {
-                    val reason = when (payload.optString("kind")) {
-                        "livekit-decline" -> "Call declined"
-                        "livekit-busy" -> "User is on another call"
-                        else -> "Call ended"
-                    }
-                    if (groupCall) {
-                        when {
-                            // The caller ended the whole group call.
-                            !outgoing && _state.value.peer == from -> endCall(notifyPeer = false, reason = reason)
-                            outgoing -> {
-                                // One member saying no does not end
-                                // the call for everyone; it ends
-                                // only when every invited member has
-                                // declined (or left while ringing).
-                                declinedMembers += from
-                                if (_state.value.phase in listOf(CallPhase.DIALING, CallPhase.CONNECTING) &&
-                                    invitedMembers.isNotEmpty() &&
-                                    declinedMembers.containsAll(invitedMembers)
-                                ) {
-                                    endCall(notifyPeer = false, reason = reason)
-                                }
-                            }
-                            else -> Unit // Another member left; LiveKit updates the media.
-                        }
-                    } else if (_state.value.peer == from) {
-                        endCall(notifyPeer = false, reason = reason)
+                        setRemoteDescription(
+                            leg.pc!!,
+                            SessionDescription(SessionDescription.Type.ANSWER, sdp),
+                        )
+                        leg.remoteDescriptionSet = true
+                        drainPendingRemoteIce(leg)
+                        armConnectTimeout()
                     }
                 }
             }
+            "call-ice" -> {
+                val iceCallId = payload.optString("call_id").ifBlank { callId }
+                // With a leg, candidates must belong to the live
+                // call. Without one (callee still ringing, invite
+                // still unsealing, push ring awaiting its invite)
+                // buffer by sender+call_id for accept() to drain
+                // instead of dropping the caller's early ICE.
+                if (peers[from] != null && iceCallId != callId) return
+                scope.launch {
+                    val body = unseal(from, payload.optString("sealed")) ?: return@launch
+                    val list = mutableListOf<JSONObject>()
+                    body.optJSONArray("candidates")?.let { array ->
+                        for (i in 0 until array.length()) array.optJSONObject(i)?.let { list += it }
+                    }
+                    if (list.isEmpty() && body.has("candidate")) list += body
+                    val candidates = list.map { item ->
+                        IceCandidate(
+                            item.optString("sdpMid").ifBlank { null },
+                            item.optInt("sdpMLineIndex", 0),
+                            item.optString("candidate"),
+                        )
+                    }
+                    // Re-check for a leg: accept() may have
+                    // created it while this batch was unsealing.
+                    val leg = peers[from]
+                    if (leg != null && iceCallId == callId) {
+                        candidates.forEach { candidate ->
+                            if (leg.remoteDescriptionSet && leg.pc != null) {
+                                runCatching { leg.pc!!.addIceCandidate(candidate) }
+                            } else {
+                                leg.pendingRemoteIce += candidate
+                            }
+                        }
+                    } else if (_state.value.phase in listOf(
+                            CallPhase.IDLE, CallPhase.INCOMING, CallPhase.CONNECTING,
+                        ) && !(iceCallId == callId && _state.value.phase == CallPhase.CONNECTING && outgoing)
+                    ) {
+                        bufferEarlyRemoteIce(from, iceCallId, candidates)
+                    }
+                }
+            }
+            "call-restart" -> {
+                // ICE-restart re-offer, only inside a live call.
+                if (payload.optString("call_id") !in listOf("", callId)) return
+                if (_state.value.phase != CallPhase.CONNECTED) return
+                val leg = peers[from] ?: return
+                scope.launch {
+                    val body = unseal(from, payload.optString("sealed")) ?: return@launch
+                    val sdp = body.optString("sdp_offer")
+                    if (sdp.isBlank()) return@launch
+                    runCatching {
+                        setRemoteDescription(
+                            leg.pc!!,
+                            SessionDescription(SessionDescription.Type.OFFER, sdp),
+                        )
+                        leg.remoteDescriptionSet = true
+                        drainPendingRemoteIce(leg)
+                        val answer = createAnswer(leg.pc!!)
+                        setLocalDescription(leg.pc!!, answer)
+                        val sealed = sealFor(
+                            from,
+                            JSONObject().put("sdp_answer", answer.description).toString(),
+                        ) ?: return@runCatching
+                        signal(from, JSONObject().put("kind", "call-answer")
+                            .put("call_id", callId).put("sealed", sealed)
+                            .put("from", session()?.username ?: ""))
+                        flushLocalIce(leg)
+                    }
+                }
+            }
+            "call-decline", "call-busy", "call-hangup", "call-cancel", "call-ended" -> {
+                if (payload.optString("call_id") !in listOf("", callId)) return
+                val reason = when (payload.optString("kind")) {
+                    "call-decline" -> "Call declined"
+                    "call-busy" -> "User is on another call"
+                    "call-cancel" -> "Missed call"
+                    else -> "Call ended"
+                }
+                if (groupCall) {
+                    when {
+                        !outgoing && _state.value.peer == from ->
+                            endCall(notifyPeer = false, reason = reason)
+                        outgoing -> {
+                            declinedMembers += from
+                            peers[from]?.let { closeLeg(it) }
+                            peers.remove(from)
+                            refreshTracks()
+                            if (_state.value.phase in listOf(CallPhase.DIALING, CallPhase.CONNECTING) &&
+                                invitedMembers.isNotEmpty() &&
+                                declinedMembers.containsAll(invitedMembers)
+                            ) {
+                                endCall(notifyPeer = false, reason = reason)
+                            }
+                        }
+                        else -> Unit
+                    }
+                } else if (_state.value.peer == from) {
+                    endCall(notifyPeer = false, reason = reason)
+                }
+            }
+        }
+    }
+
+    private fun handleInvite(from: String, payload: JSONObject) {
+        // The invite behind a push-started ring: same call, not
+        // a busy conflict. Unseal the offer, finish the ring's
+        // bookkeeping, complete a queued accept if there is one.
+        if (awaitingOffer && from == _state.value.peer) {
+            scope.launch {
+                val body = unseal(from, payload.optString("sealed"))
+                val offer = body?.optString("sdp_offer").orEmpty()
+                if (offer.isBlank()) {
+                    endCall(notifyPeer = true, reason = "Could not set up an encrypted call")
+                    return@launch
+                }
+                pendingOfferSdp = offer
+                awaitingOffer = false
+                val room = payload.optString("room").ifBlank { payload.optString("call_id") }
+                if (room.isNotBlank()) callId = room
+                groupCall = payload.optBoolean("group", false)
+                recordIsGroup = groupCall
+                if (groupCall) {
+                    recordChatId = payload.optString("group_id").ifBlank { "live-$from" }
+                    val groupName = payload.optString("group_name").ifBlank { from }
+                    recordPeerName = groupName
+                    _state.value = _state.value.copy(
+                        peerName = groupName,
+                        groupMembers = listOf(from),
+                        groupSize = payload.optInt("group_size", 0),
+                    )
+                }
+                if (acceptQueued) {
+                    acceptQueued = false
+                    _state.value = _state.value.copy(phase = CallPhase.INCOMING)
+                    accept()
+                }
+            }
+            return
+        }
+        if (_state.value.phase !in listOf(CallPhase.IDLE, CallPhase.ENDED)) {
+            earlyRemoteIce.remove(from to payload.optString("call_id"))
+            signal(from, JSONObject().put("kind", "call-busy")
+                .put("call_id", payload.optString("call_id"))
+                .put("from", session()?.username ?: ""))
+            recordMissedFromInvite(from, payload)
+            return
+        }
+        // Fail closed: an invite whose sealed offer cannot be
+        // opened is declined without ringing, but still lands
+        // in this inbox as a missed call.
+        scope.launch {
+            val body = unseal(from, payload.optString("sealed"))
+            val offer = body?.optString("sdp_offer").orEmpty()
+            if (offer.isBlank()) {
+                earlyRemoteIce.remove(from to payload.optString("call_id"))
+                recordMissedFromInvite(from, payload)
+                signal(from, JSONObject().put("kind", "call-decline")
+                    .put("call_id", payload.optString("call_id"))
+                    .put("from", session()?.username ?: ""))
+                return@launch
+            }
+            pendingOfferSdp = offer
+            showIncoming(from, payload)
+        }
+    }
+
+    private fun recordMissedFromInvite(from: String, payload: JSONObject) {
+        val missedCallId = payload.optString("call_id")
+        if (missedCallId.isBlank() || !recordedCallIds.add(missedCallId)) return
+        val missedGroup = payload.optBoolean("group", false)
+        val missedChatId = if (missedGroup) {
+            payload.optString("group_id").ifBlank { "live-$from" }
+        } else {
+            "live-$from"
+        }
+        val missedVideo = payload.optBoolean("isVideo", true)
+        val base = when {
+            missedGroup && missedVideo -> "group video call"
+            missedGroup -> "group audio call"
+            missedVideo -> "video call"
+            else -> "audio call"
+        }
+        scope.launch {
+            repository.addCallRecord(
+                chatId = missedChatId,
+                text = "${if (missedVideo) "📹" else "📞"} Missed $base",
+                mine = false,
+                missed = true,
+                peerUsername = from,
+                peerName = if (missedGroup) {
+                    payload.optString("group_name").ifBlank { from }
+                } else {
+                    payload.optString("from_name").ifBlank { from }
+                },
+                isGroup = missedGroup,
+            )
         }
     }
 
     private fun showIncoming(from: String, payload: JSONObject) {
         if (_state.value.phase !in listOf(CallPhase.IDLE, CallPhase.ENDED)) return
-        run {
-                callId = payload.optString("room").ifBlank { payload.optString("call_id") }.ifBlank { return }
-                outgoing = false
-                groupCall = payload.optBoolean("group", false)
-                recordChatId = if (groupCall) payload.optString("group_id").ifBlank { "live-$from" } else "live-$from"
-                recordIsGroup = groupCall
-                inviteSent = true
-                connectedAtMs = 0L
-                invitedMembers = mutableSetOf()
-                declinedMembers = mutableSetOf()
-                routePickedByUser = false
-                ringJob?.cancel()
-                val availability = detectAvailability()
-                val video = payload.optBoolean("isVideo", true)
-                val peerName = if (groupCall) {
-                    payload.optString("group_name").ifBlank { payload.optString("from_name").ifBlank { from } }
-                } else {
-                    payload.optString("from_name").ifBlank { from }
-                }
-                recordPeerName = peerName
-                _state.value = CallState(
-                    phase = CallPhase.INCOMING,
-                    peer = from,
-                    peerName = peerName,
-                    video = video,
-                    groupMembers = if (groupCall) listOf(from) else emptyList(),
-                    groupSize = if (groupCall) payload.optInt("group_size", 0) else 0,
-                    // While ringing, sound goes to Bluetooth when a
-                    // headset is connected, otherwise the phone
-                    // speaker so the ringtone is actually heard.
-                    // After answering, the default call route
-                    // (earpiece) takes over.
-                    audioRoute = when {
-                        availability.first -> AudioRoute.BLUETOOTH
-                        availability.second -> AudioRoute.WIRED
-                        else -> AudioRoute.SPEAKER
-                    },
-                    bluetoothAvailable = availability.first,
-                    wiredAvailable = availability.second,
-                    bluetoothName = availability.third,
-                )
-                acquireWakeLock()
-                startIncomingRing()
-                // The foreground service notification carries the
-                // full-screen intent; only fall back to a plain
-                // notification when Android refuses the start.
-                if (!ensureCallService()) {
-                    MessageNotifier.notifyIncomingCall(appContext, peerName, video)
-                }
-                ringJob = scope.launch {
-                    delay(45_000)
-                    if (_state.value.phase == CallPhase.INCOMING) endCall(notifyPeer = true, reason = "No answer")
-                }
+        callGeneration++
+        setupJob?.cancel()
+        setupJob = null
+        callId = payload.optString("room").ifBlank { payload.optString("call_id") }.ifBlank { return }
+        earlyRemoteIce.keys.retainAll { it.first == from && it.second == callId }
+        outgoing = false
+        groupCall = payload.optBoolean("group", false)
+        recordChatId = if (groupCall) payload.optString("group_id").ifBlank { "live-$from" } else "live-$from"
+        recordIsGroup = groupCall
+        inviteSent = true
+        connectedAtMs = 0L
+        invitedMembers = mutableSetOf()
+        declinedMembers = mutableSetOf()
+        sealDeviceIds.clear()
+        routePickedByUser = false
+        ringJob?.cancel()
+        val availability = detectAvailability()
+        val video = payload.optBoolean("isVideo", true)
+        val peerName = if (groupCall) {
+            payload.optString("group_name").ifBlank { payload.optString("from_name").ifBlank { from } }
+        } else {
+            payload.optString("from_name").ifBlank { from }
+        }
+        recordPeerName = peerName
+        _state.value = CallState(
+            phase = CallPhase.INCOMING,
+            peer = from,
+            peerName = peerName,
+            video = video,
+            groupMembers = if (groupCall) listOf(from) else emptyList(),
+            groupSize = if (groupCall) payload.optInt("group_size", 0) else 0,
+            audioRoute = when {
+                availability.first -> AudioRoute.BLUETOOTH
+                availability.second -> AudioRoute.WIRED
+                else -> AudioRoute.SPEAKER
+            },
+            bluetoothAvailable = availability.first,
+            wiredAvailable = availability.second,
+            bluetoothName = availability.third,
+        )
+        acquireWakeLock()
+        startIncomingRing()
+        if (!ensureCallService()) {
+            MessageNotifier.notifyIncomingCall(appContext, peerName, video)
+        }
+        ringJob = scope.launch {
+            delay(45_000)
+            if (_state.value.phase == CallPhase.INCOMING) endCall(notifyPeer = true, reason = "No answer")
         }
     }
 
-    /**
-     * Writes this call into its chat history, like a message:
-     * connected calls keep their duration, unanswered incoming
-     * calls become missed calls, and declined / no-answer /
-     * cancelled calls say so. Runs once per call, and only for
-     * calls that actually rang (a setup failure before the
-     * invite went out leaves no entry).
-     */
+    // ------------------------------------------------------------------
+    // SDP helpers (callback API -> coroutines)
+    // ------------------------------------------------------------------
+
+    private fun mediaConstraints(): MediaConstraints = MediaConstraints().apply {
+        mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "true"))
+        mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveVideo", "true"))
+    }
+
+    private suspend fun createOffer(pc: PeerConnection, constraints: MediaConstraints = mediaConstraints()): SessionDescription =
+        suspendCancellableCoroutine { cont ->
+            pc.createOffer(object : SdpObserver {
+                override fun onCreateSuccess(description: SessionDescription?) {
+                    if (description != null && cont.isActive) cont.resume(description)
+                    else if (cont.isActive) cont.resumeWithException(IllegalStateException("Could not create the call offer"))
+                }
+                override fun onCreateFailure(error: String?) {
+                    if (cont.isActive) cont.resumeWithException(IllegalStateException(error ?: "Could not create the call offer"))
+                }
+                override fun onSetSuccess() = Unit
+                override fun onSetFailure(error: String?) = Unit
+            }, constraints)
+        }
+
+    private suspend fun createAnswer(pc: PeerConnection): SessionDescription =
+        suspendCancellableCoroutine { cont ->
+            pc.createAnswer(object : SdpObserver {
+                override fun onCreateSuccess(description: SessionDescription?) {
+                    if (description != null && cont.isActive) cont.resume(description)
+                    else if (cont.isActive) cont.resumeWithException(IllegalStateException("Could not answer the call"))
+                }
+                override fun onCreateFailure(error: String?) {
+                    if (cont.isActive) cont.resumeWithException(IllegalStateException(error ?: "Could not answer the call"))
+                }
+                override fun onSetSuccess() = Unit
+                override fun onSetFailure(error: String?) = Unit
+            }, mediaConstraints())
+        }
+
+    private suspend fun setLocalDescription(pc: PeerConnection, description: SessionDescription) =
+        suspendCancellableCoroutine<Unit> { cont ->
+            pc.setLocalDescription(object : SdpObserver {
+                override fun onCreateSuccess(description: SessionDescription?) = Unit
+                override fun onCreateFailure(error: String?) = Unit
+                override fun onSetSuccess() { if (cont.isActive) cont.resume(Unit) }
+                override fun onSetFailure(error: String?) {
+                    if (cont.isActive) cont.resumeWithException(IllegalStateException(error ?: "Call setup failed"))
+                }
+            }, description)
+        }
+
+    private suspend fun setRemoteDescription(pc: PeerConnection, description: SessionDescription) =
+        suspendCancellableCoroutine<Unit> { cont ->
+            pc.setRemoteDescription(object : SdpObserver {
+                override fun onCreateSuccess(description: SessionDescription?) = Unit
+                override fun onCreateFailure(error: String?) = Unit
+                override fun onSetSuccess() { if (cont.isActive) cont.resume(Unit) }
+                override fun onSetFailure(error: String?) {
+                    if (cont.isActive) cont.resumeWithException(IllegalStateException(error ?: "Call setup failed"))
+                }
+            }, description)
+        }
+
+    // ------------------------------------------------------------------
+    // Ending / history
+    // ------------------------------------------------------------------
+
     private fun recordCallHistory(s: CallState, notifyPeer: Boolean, reason: String) {
         if (!inviteSent || recordChatId.isBlank()) return
         if (callId.isNotBlank() && !recordedCallIds.add(callId)) return
@@ -1207,29 +1473,38 @@ class LiveKitCallManager(
     private fun endCall(notifyPeer: Boolean, reason: String = "Call ended") {
         val s = _state.value
         if (s.phase == CallPhase.IDLE || s.phase == CallPhase.ENDED) return
-        // Show ENDED immediately so the End button feels instant;
-        // signaling and room teardown follow right after.
-        _state.value = s.copy(phase = CallPhase.ENDED, error = reason, remoteVideo = null, remoteVideos = emptyList(), remoteAudio = null, localVideo = null, localAudio = null, elapsedSeconds = 0, reconnecting = false)
+        // Invalidate + cancel any in-flight begin/accept setup
+        // first, so it cannot recreate media or signal after
+        // teardown below.
+        callGeneration++
+        setupJob?.cancel()
+        setupJob = null
+        earlyRemoteIce.clear()
+        _state.value = s.copy(
+            phase = CallPhase.ENDED, error = reason,
+            remoteVideo = null, remoteVideos = emptyList(), remoteAudio = null,
+            localVideo = null, localAudio = null, elapsedSeconds = 0, reconnecting = false,
+        )
         recordCallHistory(s, notifyPeer, reason)
         elapsedJob?.cancel()
         ringJob?.cancel()
-        reconnectJob?.cancel()
-        qualityUpgradeJob?.cancel()
-        reconnectAttempt = 0
-        reconnectStartedAt = 0L
-        lastReceiveQuality = null
+        connectTimeoutJob?.cancel()
+        qualityJob?.cancel()
         stopRingback()
         stopIncomingRing()
         releaseWakeLock()
-        pendingCallKey = ""
+        pendingOfferSdp = ""
         awaitingOffer = false
         acceptQueued = false
         MessageNotifier.cancelIncomingCall(appContext)
         CallForegroundService.stop(appContext)
         if (notifyPeer) {
-            val kind = if (s.phase == CallPhase.INCOMING) "livekit-decline" else "livekit-ended"
+            val kind = when {
+                s.phase == CallPhase.INCOMING -> "call-decline"
+                outgoing && s.phase in listOf(CallPhase.DIALING, CallPhase.CONNECTING) -> "call-cancel"
+                else -> "call-hangup"
+            }
             if (groupCall && outgoing) {
-                // The caller ending a group call tells every member.
                 invitedMembers.forEach { member ->
                     signal(member, JSONObject().put("kind", kind)
                         .put("call_id", callId).put("from", session()?.username ?: ""))
@@ -1242,13 +1517,13 @@ class LiveKitCallManager(
         groupCall = false
         invitedMembers = mutableSetOf()
         declinedMembers = mutableSetOf()
-        val endingRoom = room
-        room = null
-        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO).launch {
-            disconnectRoomInstance(endingRoom)
-        }
+        teardownMedia()
         runCatching {
             if (Build.VERSION.SDK_INT >= 31) audio.clearCommunicationDevice()
+            @Suppress("DEPRECATION")
+            audio.isBluetoothScoOn = false
+            @Suppress("DEPRECATION")
+            audio.stopBluetoothSco()
             audio.mode = AudioManager.MODE_NORMAL
             @Suppress("DEPRECATION")
             audio.isSpeakerphoneOn = false
@@ -1258,9 +1533,35 @@ class LiveKitCallManager(
 
     private fun fail(message: String) = endCall(notifyPeer = outgoing, reason = message)
 
-    /** Keeps the CPU awake while a call runs so audio (and the
-     * camera feed to the peer) continues with the screen off.
-     * Released as soon as the call ends. */
+    private fun closeLeg(leg: PeerLeg) {
+        leg.iceFlushJob?.cancel()
+        leg.restartJob?.cancel()
+        runCatching { leg.pc?.close() }
+        runCatching { leg.pc?.dispose() }
+        leg.pc = null
+        leg.remoteVideo = null
+        leg.remoteAudio = null
+        leg.connected = false
+    }
+
+    private fun teardownMedia() {
+        peers.values.toList().forEach { closeLeg(it) }
+        peers.clear()
+        stopCapture()
+        runCatching { videoCapturer?.dispose() }
+        videoCapturer = null
+        runCatching { localVideoTrack?.dispose() }
+        localVideoTrack = null
+        runCatching { localVideoSource?.dispose() }
+        localVideoSource = null
+        runCatching { surfaceTextureHelper?.dispose() }
+        surfaceTextureHelper = null
+        runCatching { localAudioTrack?.dispose() }
+        localAudioTrack = null
+        runCatching { localAudioSource?.dispose() }
+        localAudioSource = null
+    }
+
     private fun acquireWakeLock() {
         runCatching {
             val power = appContext.getSystemService(Context.POWER_SERVICE) as PowerManager
@@ -1268,8 +1569,6 @@ class LiveKitCallManager(
                 it.setReferenceCounted(false)
                 wakeLock = it
             }
-            // No timeout: a call runs until a person ends it,
-            // and releaseWakeLock runs on every end path.
             if (!lock.isHeld) lock.acquire()
         }
     }
@@ -1278,48 +1577,11 @@ class LiveKitCallManager(
         runCatching { if (wakeLock?.isHeld == true) wakeLock?.release() }
     }
 
-    private fun disconnectRoom() {
-        val current = room ?: return
-        room = null
-        disconnectRoomInstance(current)
-    }
-
-    private fun disconnectRoomInstance(current: Room?) {
-        if (current == null) return
-        runCatching { current.remoteParticipants.values.flatMap { it.trackPublications.values }.forEach { it.track?.dispose() } }
-        runCatching { current.disconnect() }
-        runCatching { current.release() }
-    }
-
     private fun signal(peer: String, payload: JSONObject) = repository.sendCallSignal(peer, payload)
 
     // ------------------------------------------------------------------
-    // Audio devices
+    // Audio devices / routing (AudioManager, no Twilio)
     // ------------------------------------------------------------------
-
-    private fun AudioDevice.toRoute(): AudioRoute = when (this) {
-        is AudioDevice.BluetoothHeadset -> AudioRoute.BLUETOOTH
-        is AudioDevice.WiredHeadset -> AudioRoute.WIRED
-        is AudioDevice.Speakerphone -> AudioRoute.SPEAKER
-        else -> AudioRoute.EARPIECE
-    }
-
-    private fun routeClass(route: AudioRoute): Class<out AudioDevice> = when (route) {
-        AudioRoute.BLUETOOTH -> AudioDevice.BluetoothHeadset::class.java
-        AudioRoute.WIRED -> AudioDevice.WiredHeadset::class.java
-        AudioRoute.SPEAKER -> AudioDevice.Speakerphone::class.java
-        AudioRoute.EARPIECE -> AudioDevice.Earpiece::class.java
-    }
-
-    private fun defaultPreferredList(): List<Class<out AudioDevice>> = listOf(
-        AudioDevice.BluetoothHeadset::class.java,
-        AudioDevice.WiredHeadset::class.java,
-        AudioDevice.Earpiece::class.java,
-        AudioDevice.Speakerphone::class.java,
-    )
-
-    private fun preferredListWithHead(route: AudioRoute): List<Class<out AudioDevice>> =
-        listOf(routeClass(route)) + defaultPreferredList().filter { it != routeClass(route) }
 
     private fun preferredRoute(availability: Triple<Boolean, Boolean, String>): AudioRoute = when {
         availability.first -> AudioRoute.BLUETOOTH
@@ -1327,8 +1589,6 @@ class LiveKitCallManager(
         else -> AudioRoute.EARPIECE
     }
 
-    /** Bluetooth / wired detection straight from the system, used
-     * before the LiveKit room (and its AudioSwitch) has started. */
     private fun detectAvailability(): Triple<Boolean, Boolean, String> {
         var bluetooth = false
         var wired = false
@@ -1348,56 +1608,82 @@ class LiveKitCallManager(
                 }
             }
         }
-        // AudioSwitch may know about a headset the raw list missed.
-        if (!bluetooth) bluetooth = audioHandler.availableAudioDevices.any { it is AudioDevice.BluetoothHeadset }
-        if (!wired) wired = audioHandler.availableAudioDevices.any { it is AudioDevice.WiredHeadset }
         return Triple(bluetooth, wired, bluetoothName)
     }
 
-    private fun outputDeviceFor(route: AudioRoute): AudioDeviceInfo? {
-        val outputs = runCatching { audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).toList() }.getOrDefault(emptyList())
+    /** API 31+ only: the device must come from
+     * getAvailableCommunicationDevices() — a device picked
+     * from getDevices() is not guaranteed to be a valid
+     * communication device and setCommunicationDevice()
+     * silently rejects it. */
+    private fun communicationDeviceFor(route: AudioRoute): AudioDeviceInfo? {
+        if (Build.VERSION.SDK_INT < 31) return null
+        val devices = runCatching { audio.availableCommunicationDevices }
+            .getOrDefault(emptyList())
         return when (route) {
-            AudioRoute.BLUETOOTH -> outputs.firstOrNull {
+            AudioRoute.BLUETOOTH -> devices.firstOrNull {
                 it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || it.type == 26 /* TYPE_BLE_HEADSET */
             }
-            AudioRoute.WIRED -> outputs.firstOrNull {
+            AudioRoute.WIRED -> devices.firstOrNull {
                 it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
                     it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
                     it.type == AudioDeviceInfo.TYPE_USB_HEADSET
             }
-            AudioRoute.SPEAKER -> outputs.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
-            AudioRoute.EARPIECE -> outputs.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
+            AudioRoute.SPEAKER -> devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+            AudioRoute.EARPIECE -> devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
         }
     }
 
-    /** Route the incoming ringtone: Bluetooth only when a headset
-     * is connected, otherwise the speaker. */
-    private fun applyRingRoute(route: AudioRoute) {
-        runCatching {
-            audio.mode = AudioManager.MODE_IN_COMMUNICATION
-            if (Build.VERSION.SDK_INT >= 31) {
-                val device = outputDeviceFor(route)
-                if (device != null) audio.setCommunicationDevice(device)
-            } else {
-                @Suppress("DEPRECATION")
-                when (route) {
-                    AudioRoute.BLUETOOTH -> {
-                        audio.startBluetoothSco()
-                        audio.isBluetoothScoOn = true
-                        audio.isSpeakerphoneOn = false
-                    }
-                    AudioRoute.SPEAKER -> {
-                        audio.isBluetoothScoOn = false
-                        audio.isSpeakerphoneOn = true
-                    }
-                    else -> {
-                        audio.isBluetoothScoOn = false
-                        audio.isSpeakerphoneOn = false
-                    }
-                }
+    @Suppress("DEPRECATION")
+    private fun applyLegacyAudioRoute(route: AudioRoute) {
+        when (route) {
+            AudioRoute.BLUETOOTH -> {
+                audio.startBluetoothSco()
+                audio.isBluetoothScoOn = true
+                audio.isSpeakerphoneOn = false
+            }
+            AudioRoute.SPEAKER -> {
+                audio.isBluetoothScoOn = false
+                audio.stopBluetoothSco()
+                audio.isSpeakerphoneOn = true
+            }
+            else -> {
+                audio.isBluetoothScoOn = false
+                audio.stopBluetoothSco()
+                audio.isSpeakerphoneOn = false
             }
         }
     }
+
+    /** Apply the call audio route. API 31+ picks the exact
+     * communication device and checks the result, falling
+     * back to the legacy speakerphone / Bluetooth SCO
+     * switches when the platform refuses; older Android uses
+     * the legacy switches directly. */
+    private fun applyAudioRoute(route: AudioRoute) {
+        runCatching {
+            audio.mode = AudioManager.MODE_IN_COMMUNICATION
+            if (Build.VERSION.SDK_INT >= 31) {
+                val device = communicationDeviceFor(route)
+                val applied = device != null &&
+                    audio.setCommunicationDevice(device) &&
+                    audio.communicationDevice?.id == device.id
+                if (!applied) {
+                    // No valid communication device for this
+                    // route, or the platform refused it: clear
+                    // any stale selection and fall back.
+                    audio.clearCommunicationDevice()
+                    applyLegacyAudioRoute(route)
+                }
+            } else {
+                applyLegacyAudioRoute(route)
+            }
+        }
+    }
+
+    /** Route the incoming ringtone: Bluetooth only when a
+     * headset is connected, otherwise the speaker. */
+    private fun applyRingRoute(route: AudioRoute) = applyAudioRoute(route)
 
     // ------------------------------------------------------------------
     // Ringback (outgoing) and ringtone (incoming)
@@ -1431,10 +1717,7 @@ class LiveKitCallManager(
 
     private fun startIncomingRing() {
         stopIncomingRing()
-        val route = _state.value.audioRoute
-        applyRingRoute(route)
-        // Respect the phone's ringer mode: silent = no sound,
-        // vibrate = vibration only, normal = ringtone + vibration.
+        applyRingRoute(_state.value.audioRoute)
         val ringerMode = audio.ringerMode
         if (ringerMode != AudioManager.RINGER_MODE_SILENT) {
             runCatching { vibrator()?.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 800, 600), 0)) }
