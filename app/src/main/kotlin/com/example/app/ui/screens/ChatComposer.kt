@@ -391,7 +391,7 @@ fun ChatComposer(
                                     lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 5),
                                 )
                             }
-                            if (kind != "note") {
+                            run {
                                 IconButton(onClick = onCamera, enabled = !sending, modifier = Modifier.size(40.dp)) {
                                     Icon(Icons.Rounded.PhotoCamera, "Take a photo", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(23.dp))
                                 }
@@ -409,7 +409,7 @@ fun ChatComposer(
                         }
                     } else {
                         val hasText = inputState.text.isNotBlank()
-                        val showSend = hasText || kind == "note"
+                        val showSend = hasText
                         Box(
                             Modifier.size(48.dp).clip(CircleShape).background(TabutColors.Blue)
                                 .clickableScale(0.9f) {

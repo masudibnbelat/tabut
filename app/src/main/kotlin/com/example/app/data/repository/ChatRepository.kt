@@ -51,6 +51,10 @@ class ChatRepository(
      * message; cleared on disconnect so unacked rows retry.
      * Declared before init so the event collector can use it. */
     private val sentOutboxIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    // When each outbox frame was last put on the wire, so a
+    // forwarded-but-unconfirmed message retries on a timer
+    // instead of on every flush (v4.1.9).
+    private val outboxSentAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     private val _owner = MutableStateFlow("")
     val owner: StateFlow<String> = _owner.asStateFlow()
@@ -125,6 +129,28 @@ class ChatRepository(
      * connects them again through the normal flow.
      * Network failure changes nothing — offline keeps cache.
      */
+    /** Requests that arrived before v4.1.8 while the local
+     * row still said "chat" were filed as normal messages
+     * and never showed in Request. If a chat's newest
+     * message is an incoming request, it is a request. */
+    suspend fun healStuckRequests() {
+        val owner = _owner.value
+        if (owner.isBlank()) return
+        val rows = dao.observeContacts(owner).first()
+            .filter { it.kind == "chat" && it.chatId.startsWith("live-") }
+        for (row in rows) {
+            val latest = dao.observeMessages(owner, row.chatId).first()
+                .mapNotNull { MessageCodec.decodeOrNull(it.json) }
+                .maxByOrNull { it.timestamp } ?: continue
+            if (!latest.mine && latest.kind == MessageKind.REQUEST) {
+                val fresh = dao.contact(owner, row.chatId)?.toContact() ?: continue
+                if (fresh.kind == "chat") {
+                    putContact(fresh.copy(kind = "request", unread = maxOf(fresh.unread, 1)))
+                }
+            }
+        }
+    }
+
     suspend fun reconcileBuddiesWithServer() {
         val token = activeToken ?: return
         val owner = _owner.value
@@ -136,7 +162,7 @@ class ChatRepository(
             lastReconcileAt = now
             val rows = dao.observeContacts(owner).first()
                 .filter {
-                    it.kind in setOf("chat", "request", "outgoing") &&
+                    it.kind in setOf("chat", "request", "outgoing", "stale") &&
                         it.username.isNotBlank() &&
                         !it.username.equals(owner, true) &&
                         it.chatId.startsWith("live-")
@@ -168,6 +194,17 @@ class ChatRepository(
                         putContact(fresh.copy(kind = "stale", unread = 0))
                     }
                     _presence.value = _presence.value - row.username
+                } else if (row.kind == "stale") {
+                    // They joined this server again (v4.1.7):
+                    // an old buddy whose account exists here
+                    // is a normal chat again — composer and
+                    // call buttons come back by themselves,
+                    // no re-adding needed. Keys refresh on
+                    // the next message/call as usual.
+                    val fresh = dao.contact(owner, row.chatId)?.toContact() ?: continue
+                    if (fresh.kind == "stale") {
+                        putContact(fresh.copy(kind = "chat"))
+                    }
                 }
             }
         } finally {
@@ -355,8 +392,29 @@ class ChatRepository(
                 }
                 is SocketEvent.Incoming -> receive(event.message)
                 is SocketEvent.Ack -> {
+                    // "sent" only means the server forwarded the
+                    // frame to a socket it believed live. If that
+                    // phone was backgrounded/killed, the frame
+                    // can vanish with nobody holding a copy —
+                    // the message was lost forever (v4.1.9).
+                    // Visible messages stay in the outbox until
+                    // the recipient's delivered receipt; the
+                    // retry timer resends and the recipient
+                    // deduplicates by id. Controls/sync copies
+                    // (no receipt ever comes) drop as before.
                     sentOutboxIds.remove(event.id)
-                    dao.removeOutbox(event.id)
+                    outboxSentAt[event.id] = System.currentTimeMillis()
+                    val row = dao.outbox(_owner.value).firstOrNull { it.id == event.id }
+                    val frame = row?.let { MessageCodec.decodeOutgoingOrNull(it.json) }
+                    val visible = frame != null && !frame.sync && frame.kind in setOf(
+                        MessageKind.TEXT, MessageKind.REQUEST, MessageKind.STICKER,
+                        MessageKind.IMAGE, MessageKind.VIDEO, MessageKind.VOICE,
+                        MessageKind.DOCUMENT, MessageKind.DRAWING, MessageKind.CONTACT,
+                    )
+                    if (!visible) {
+                        dao.removeOutbox(event.id)
+                        outboxSentAt.remove(event.id)
+                    }
                     val logical = event.id.substringBefore('~')
                     // Media stays PENDING until the file itself
                     // is acked, so a restart rebuilds the relay.
@@ -380,7 +438,19 @@ class ChatRepository(
                 is SocketEvent.MediaError -> mediaStartWaiters[event.mid]?.complete(false)
                 is SocketEvent.MediaAck -> onMediaAck(event.mid, event.by)
                 is SocketEvent.MediaNack -> scope.launch { kotlinx.coroutines.delay(10_000); attemptMediaRelay(event.mid) }
-                is SocketEvent.Receipt -> updateMessage(event.id.substringBefore('~'), event.status)
+                is SocketEvent.Receipt -> {
+                    // The recipient really has it: the outbox
+                    // copy (all device variants) can finally go.
+                    val logical = event.id.substringBefore('~')
+                    for (row in dao.outbox(_owner.value)) {
+                        if (row.id == logical || row.id.startsWith("$logical~")) {
+                            dao.removeOutbox(row.id)
+                            sentOutboxIds.remove(row.id)
+                            outboxSentAt.remove(row.id)
+                        }
+                    }
+                    updateMessage(logical, event.status)
+                }
                 is SocketEvent.Typing -> {
                     // Each fresh typing frame restarts the
                     // expiry, so a steady typist never
@@ -955,6 +1025,24 @@ class ChatRepository(
             touchContact(to, chatId, blocked.preview)
             _warnings.tryEmit("This file is larger than ${sizeLimit / (1024 * 1024)} MB, so it was not sent.")
             return blocked
+        }
+        // Idea (note to self): everything other inboxes can
+        // send works here too, saved on this phone only —
+        // no upload, no relay, nothing leaves the device.
+        if (chatId == "note-self") {
+            val dir = mediaDir()
+            val extension = effName.substringAfterLast('.', "bin").take(8)
+            val localFile = java.io.File(dir, "$id.$extension")
+            localFile.writeBytes(effBytes)
+            val local = ChatMessage(
+                id = id, chatId = chatId, text = "", mine = true, kind = kind,
+                status = DeliveryStatus.READ, mediaKind = kind.wire, fileName = effName,
+                mediaPath = localFile.absolutePath, encrypted = false, localOnly = true,
+                durationSec = durationSec, waveform = waveform,
+            )
+            putMessage(local)
+            onProgress(100)
+            return local
         }
         // File name, voice length and waveform ride inside the
         // wrapped key material — they are never sent readable.
@@ -1999,6 +2087,9 @@ class ChatRepository(
         if (owner.isBlank()) return
         for (row in dao.outbox(owner)) {
             if (row.id in sentOutboxIds) continue
+            // Forwarded recently but unconfirmed: give the
+            // delivered receipt a chance before resending.
+            if (System.currentTimeMillis() - (outboxSentAt[row.id] ?: 0L) < 30_000L) continue
             val message = MessageCodec.decodeOutgoingOrNull(row.json)
             if (message == null) {
                 // A row written by a broken build can never be
@@ -2033,6 +2124,7 @@ class ChatRepository(
     }
 
     private var lastStrandedRecoveryAt = 0L
+    @Volatile private var sentHealDone = false
 
     /**
      * Messages stuck on the clock forever: still PENDING but
@@ -2045,11 +2137,19 @@ class ChatRepository(
         val now = System.currentTimeMillis()
         if (now - lastStrandedRecoveryAt < 2 * 60 * 1000L) return
         lastStrandedRecoveryAt = now
+        val healSent = !sentHealDone
+        sentHealDone = true
         val queuedLogical = dao.outbox(owner).map { it.id.substringBefore('~') }.toHashSet()
         val stranded = dao.allMessages(owner)
             .mapNotNull { MessageCodec.decodeOrNull(it.json) }
             .filter { message ->
-                message.mine && message.status == DeliveryStatus.PENDING && !message.localOnly &&
+                // SENT-but-never-delivered (forwarded to a dead
+                // socket before v4.1.9) heals once per launch:
+                // requeue recent ones, the peer dedups by id
+                // and its delivered receipt ends the retry.
+                message.mine && (message.status == DeliveryStatus.PENDING ||
+                    (message.status == DeliveryStatus.SENT && healSent &&
+                        now - message.timestamp < 7L * 24 * 3600 * 1000)) && !message.localOnly &&
                     message.deletedBy == null && message.kind in setOf(MessageKind.TEXT, MessageKind.STICKER) &&
                     message.chatId.startsWith("live-") && message.id !in queuedLogical &&
                     now - message.timestamp > 60_000L && message.text.isNotBlank()
@@ -2183,8 +2283,15 @@ class ChatRepository(
             }
         }
         val existing = dao.contact(owner, chatId)?.toContact()
+        // A REQUEST envelope means the sender is not my
+        // buddy on THEIR side (fresh account / new server),
+        // so it must surface in Request even when my local
+        // row still says "chat" from the old server —
+        // otherwise it lands as a silent normal message and
+        // no request ever appears (v4.1.8). Mutual (my own
+        // request outstanding) still connects directly.
         val isNewRequest = message.kind == MessageKind.REQUEST &&
-            (existing == null || existing.kind == "stale")
+            (existing == null || existing.kind in setOf("stale", "chat"))
         // Both sides asked: a request arriving while my own
         // request is outstanding is a mutual yes — connect
         // both sides instead of flipping me into "request"
@@ -3699,7 +3806,10 @@ class ChatRepository(
          * other, instead of being silently swallowed because
          * the chat screen is still composed behind the
          * launcher. */
-        @Volatile var appInForeground: Boolean = true
+        // Default false: a process woken by FCM for a closed
+        // app is not on screen, and defaulting true made the
+        // still-open chat swallow its notification (v4.1.8).
+        @Volatile var appInForeground: Boolean = false
 
         fun isChatVisible(chatId: String): Boolean =
             appInForeground && currentOpenChatId == chatId

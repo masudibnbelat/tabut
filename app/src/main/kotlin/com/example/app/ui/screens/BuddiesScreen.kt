@@ -117,7 +117,7 @@ fun BuddiesScreen(
     // Opening Buddies re-checks accounts against this
     // server, so former buddies who are not here leave the
     // list instead of sitting grey (v4.0.9).
-    LaunchedEffect(Unit) { repository.reconcileBuddiesWithServer() }
+    LaunchedEffect(Unit) { repository.healStuckRequests(); repository.reconcileBuddiesWithServer() }
     val presence by repository.presence.collectAsState()
     // Keep presence fresh while this tab is open so Active
     // fills and empties as buddies come and go (v3.15.6).

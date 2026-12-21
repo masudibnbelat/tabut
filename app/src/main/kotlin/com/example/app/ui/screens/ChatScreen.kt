@@ -908,7 +908,7 @@ fun ChatScreen(
                 }
                 // Calls exist for people and groups only — a
                 // note or a pending request has nobody to ring.
-                if (contact.kind == "chat" || contact.kind == "group") {
+                if (contact.kind == "chat" || contact.kind == "group" || contact.kind == "outgoing") {
                     IconButton(onClick = { onCall(false) }, modifier = Modifier.size(48.dp)) { Icon(Icons.Outlined.Phone, "Voice call", Modifier.size(27.dp)) }
                     IconButton(onClick = { onCall(true) }, modifier = Modifier.size(48.dp)) { Icon(Icons.Outlined.Videocam, "Video call", Modifier.size(27.dp)) }
                 }
