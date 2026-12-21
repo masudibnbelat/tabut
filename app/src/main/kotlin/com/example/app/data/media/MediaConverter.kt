@@ -11,7 +11,6 @@ import android.os.Build
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.effect.Presentation
-import androidx.media3.transformer.AudioEncoderSettings
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.DefaultEncoderFactory
 import androidx.media3.transformer.EditedMediaItem
@@ -227,9 +226,9 @@ object MediaConverter {
                         .setBitrate(videoBitrateFor(maxOf(targetHeight, 1)))
                         .build(),
                 )
-                .setRequestedAudioEncoderSettings(
-                    AudioEncoderSettings.Builder().setBitrate(AUDIO_BITRATE).build(),
-                )
+                // No audio bitrate cap: Media3 1.4.1 has no
+                // AudioEncoderSettings (that arrived later);
+                // the video cap is the size win anyway.
                 .build()
             val transformer = Transformer.Builder(context)
                 .setVideoMimeType(MimeTypes.VIDEO_H264)
