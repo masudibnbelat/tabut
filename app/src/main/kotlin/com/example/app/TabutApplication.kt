@@ -85,6 +85,11 @@ class TabutApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        // Removed colour icons (v4.1.2): if this phone was
+        // using one, no launcher icon is enabled any more;
+        // bring the default Tabut icon back before anything
+        // else. No-op when a remaining icon is in use.
+        com.example.app.ui.screens.ensureLauncherIconExists(this)
         // Animated images (GIF, animated WebP) must actually
         // animate in chat bubbles, the viewer and pickers.
         // Coil's default loader decodes only the first frame,
@@ -119,6 +124,16 @@ class TabutApplication : Application() {
         // this server: clear it and land on login/register.
         chatRepository.onSessionRejected = {
             applicationScope.launch { authRepository.clearExpiredSession() }
+        }
+        // Same verdict from the socket: a 401/403 on the
+        // upgrade means the saved account is not on this
+        // server, even if every HTTP check was swallowed by
+        // a network failure. Guard on the token so a refusal
+        // for an already-replaced session clears nothing.
+        socket.onAuthRefused = { refusedToken ->
+            if (authRepository.session.value?.token == refusedToken) {
+                applicationScope.launch { authRepository.clearExpiredSession() }
+            }
         }
         // Foreground tracking for notifications: a chat left
         // open while the app is minimized must not swallow

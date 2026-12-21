@@ -71,6 +71,13 @@ class TabutSocket(
         .build(),
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /** Set by the app on the main socket only: the server
+     * refused the upgrade itself (401/403), so this token is
+     * not an account on this server. Reconnecting would loop
+     * forever on the same refusal — the app clears the dead
+     * session and lands on login/register instead. */
+    var onAuthRefused: ((String) -> Unit)? = null
     private val _events = MutableSharedFlow<SocketEvent>(extraBufferCapacity = 1024)
     val events: SharedFlow<SocketEvent> = _events.asSharedFlow()
 
@@ -166,6 +173,12 @@ class TabutSocket(
                 if (this@TabutSocket.webSocket === webSocket) this@TabutSocket.webSocket = null
                 _connected.value = false
                 scope.launch { _events.emit(SocketEvent.Disconnected) }
+                val refused = onAuthRefused
+                if (refused != null && (response?.code == 401 || response?.code == 403)) {
+                    stopped = true
+                    refused(currentToken)
+                    return
+                }
                 scheduleReconnect()
             }
 

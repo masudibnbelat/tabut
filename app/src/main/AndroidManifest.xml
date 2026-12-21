@@ -94,6 +94,34 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity-alias>
+        <!-- Black variant of the new default icon (v4.1.4). -->
+        <activity-alias
+            android:name=".MainActivityBlack"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_icon_black"
+            android:label="Tabut"
+            android:roundIcon="@mipmap/ic_icon_black"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <!-- The previous default icon, kept as a choice (v4.1.3). -->
+        <activity-alias
+            android:name=".MainActivityClassic"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_icon_classic"
+            android:label="Tabut"
+            android:roundIcon="@mipmap/ic_icon_classic"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
         <activity-alias
             android:name=".MainActivityBlue"
             android:enabled="false"
@@ -114,71 +142,6 @@
             android:icon="@mipmap/ic_icon_dark"
             android:label="Tabut"
             android:roundIcon="@mipmap/ic_icon_dark"
-            android:targetActivity=".MainActivity">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity-alias>
-        <activity-alias
-            android:name=".MainActivityGreen"
-            android:enabled="false"
-            android:exported="true"
-            android:icon="@mipmap/ic_icon_green"
-            android:label="Tabut"
-            android:roundIcon="@mipmap/ic_icon_green"
-            android:targetActivity=".MainActivity">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity-alias>
-        <activity-alias
-            android:name=".MainActivityPurple"
-            android:enabled="false"
-            android:exported="true"
-            android:icon="@mipmap/ic_icon_purple"
-            android:label="Tabut"
-            android:roundIcon="@mipmap/ic_icon_purple"
-            android:targetActivity=".MainActivity">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity-alias>
-        <activity-alias
-            android:name=".MainActivityOrange"
-            android:enabled="false"
-            android:exported="true"
-            android:icon="@mipmap/ic_icon_orange"
-            android:label="Tabut"
-            android:roundIcon="@mipmap/ic_icon_orange"
-            android:targetActivity=".MainActivity">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity-alias>
-        <activity-alias
-            android:name=".MainActivitySunset"
-            android:enabled="false"
-            android:exported="true"
-            android:icon="@mipmap/ic_icon_sunset"
-            android:label="Tabut"
-            android:roundIcon="@mipmap/ic_icon_sunset"
-            android:targetActivity=".MainActivity">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity-alias>
-        <activity-alias
-            android:name=".MainActivityTeal"
-            android:enabled="false"
-            android:exported="true"
-            android:icon="@mipmap/ic_icon_teal"
-            android:label="Tabut"
-            android:roundIcon="@mipmap/ic_icon_teal"
             android:targetActivity=".MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -342,6 +305,29 @@
             </intent-filter>
         </activity-alias>
 
+
+        <!-- Removed-icon safety net (v4.1.2): if the phone was
+             using a removed colour icon, no launcher alias is
+             left enabled after the update; this turns the
+             default Tabut icon back on by itself. -->
+        <receiver
+            android:name=".ui.screens.AppIconMigrationReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Notification Reply / Like actions (v4.1.6). -->
+        <receiver
+            android:name=".notify.NotificationActionReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.example.app.action.NOTIFICATION_REPLY" />
+                <action android:name="com.example.app.action.NOTIFICATION_LIKE" />
+            </intent-filter>
+        </receiver>
+
         <service
             android:name=".call.CallForegroundService"
             android:exported="false"
@@ -360,7 +346,7 @@
             android:resource="@drawable/ic_stat_tabut" />
         <meta-data
             android:name="com.google.firebase.messaging.default_notification_color"
-            android:resource="@color/brand_blue" />
+            android:resource="@color/notification_icon_tint" />
 
         <service
             android:name=".notify.TabutMessagingService"

@@ -121,11 +121,14 @@ class TabutMessagingService : FirebaseMessagingService() {
                         val unread = runCatching { repo.hasUnread(chatId) }.getOrDefault(false)
                         val synced = MessageNotifier.lastActivityAt(chatId) > pushAt
                         if (unread || !synced) {
+                            val latest = runCatching { repo.latestIncomingMessage(chatId) }.getOrNull()
                             MessageNotifier.notifyMessage(
                                 context,
                                 chatId,
                                 fromUser.ifBlank { "Tabut" },
-                                "New message",
+                                latest?.preview?.ifBlank { "New message" } ?: "New message",
+                                peerUsername = fromUser.takeIf { it.isNotBlank() },
+                                messageId = latest?.id,
                             )
                         }
                       } finally {
@@ -142,6 +145,7 @@ class TabutMessagingService : FirebaseMessagingService() {
                         chatId,
                         notification.title ?: "Tabut",
                         notification.body ?: "New message",
+                        peerUsername = fromUser.takeIf { it.isNotBlank() },
                     )
                 }
             }

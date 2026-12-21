@@ -1094,6 +1094,7 @@ class UpdateManager(
         )
         val notification = NotificationCompat.Builder(appContext, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_tabut)
+            .setColor(androidx.core.content.ContextCompat.getColor(appContext, R.color.notification_icon_tint))
             .setContentTitle("Tabut update ready")
             .setContentText("Version $version is downloaded. Tap to install.")
             .setCategory(NotificationCompat.CATEGORY_STATUS)

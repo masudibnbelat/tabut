@@ -12,6 +12,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import com.example.app.MainActivity
 import com.example.app.R
 import com.example.app.TabutApplication
@@ -141,6 +142,7 @@ class CallForegroundService : Service() {
         // the shade: low-importance channel, no heads-up.
         val builder = NotificationCompat.Builder(this, if (incoming) INCOMING_CHANNEL_ID else ONGOING_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_tabut)
+            .setColor(ContextCompat.getColor(this, R.color.notification_icon_tint))
             .setContentTitle(state.peerName.ifBlank { "Tabut call" })
             .setContentText(status)
             .setCategory(NotificationCompat.CATEGORY_CALL)

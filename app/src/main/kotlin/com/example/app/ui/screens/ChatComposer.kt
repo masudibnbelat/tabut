@@ -262,7 +262,7 @@ fun ChatComposer(
             if (error != null) {
                 Text(error, color = MaterialTheme.colorScheme.error, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
             }
-            if (pasteCandidate != null && kind != "request") {
+            if (pasteCandidate != null && kind != "request" && kind != "stale") {
                 val pasteIsGif = pasteContext.contentResolver.getType(pasteCandidate) == "image/gif"
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)
@@ -304,7 +304,29 @@ fun ChatComposer(
                     }
                 }
             }
-            if (recording) {
+            if (kind == "stale") {
+                // A stale contact's account is not on this
+                // server (old-server buddy after an update):
+                // the history stays readable, but there is
+                // nobody to send to, so no composer — a typed
+                // message would sit pending forever with no
+                // explanation. When they join this server,
+                // adding them as a buddy reopens the chat.
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                        .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(16.dp))
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "This account is not on this server yet. Old messages stay here — when they join again, add them as a buddy to chat.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 14.sp,
+                    )
+                }
+            } else if (recording) {
                 RecordingBar(
                     seconds = recordingSeconds,
                     paused = recordingPaused,

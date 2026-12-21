@@ -4,5 +4,5 @@
      108dp canvas). Without this the launcher shrinks the
      legacy PNG inside its mask and the icon looks small. -->
 <inset xmlns:android="http://schemas.android.com/apk/res/android"
-    android:drawable="@drawable/ic_icon_sunset_full"
+    android:drawable="@drawable/ic_icon_classic_full"
     android:inset="16.6667%" />

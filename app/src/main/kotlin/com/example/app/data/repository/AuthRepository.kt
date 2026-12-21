@@ -39,7 +39,6 @@ class AuthRepository(
      */
     private val _pendingRecovery = MutableStateFlow(false)
     val pendingRecovery: StateFlow<Boolean> = _pendingRecovery.asStateFlow()
-    private var recoveryCheckedToken: String? = null
 
     /** Last username used on this phone, for prefill. */
     val lastUsername: Flow<String?> get() = sessionStore.lastUsername
@@ -78,18 +77,23 @@ class AuthRepository(
                         sessionStore.clearDeadSession(valid.username)
                         _initialized.value = true
                     }
-                    storedServer == ApiConfig.BASE_URL || valid.token == validatedToken -> {
+                    valid.token == validatedToken -> publish(valid)
+                    storedServer == ApiConfig.BASE_URL -> {
+                        // Stamped for this server, but the stamp
+                        // alone is not proof the account still
+                        // exists here (v4.0.9 stayed logged in
+                        // with a dead account): show the local
+                        // cache, then keep asking the server
+                        // until it gives a definite answer.
                         publish(valid)
-                        checkRecoveryWords(valid)
+                        ensureValidation(valid, holdSplash = false)
                     }
-                    validatingToken == valid.token -> Unit
                     else -> {
                         // No server stamp: a session saved by an
                         // older build. Hold on the splash and ask
                         // this server before showing Home — a 401
                         // means the account is not on this server.
-                        validatingToken = valid.token
-                        scope.launch { validateUnstampedSession(valid) }
+                        ensureValidation(valid, holdSplash = true)
                     }
                 }
             }
@@ -102,66 +106,70 @@ class AuthRepository(
         _initialized.value = true
     }
 
-    private suspend fun validateUnstampedSession(valid: Session) {
-        try {
-            // Profile 404s when the account is not on this
-            // server and 401s on a foreign token; words/status
-            // alone would answer 200 for a deleted account.
-            api.profile(valid.token, valid.username)
-            val wordsSet = api.recoveryWordsStatus(valid.token)
-            if (sessionStore.current()?.token != valid.token) return
-            validatedToken = valid.token
-            sessionStore.stampServer(ApiConfig.BASE_URL)
-            publish(valid)
-            if (!wordsSet && _session.value?.token == valid.token) {
-                _pendingRecovery.value = true
-            }
-        } catch (e: ApiException) {
-            if (e.statusCode == 401 || e.statusCode == 404) {
-                if (sessionStore.current()?.token != valid.token) return
-                socket.stop()
-                _session.value = null
-                _pendingRecovery.value = false
-                sessionStore.clearDeadSession(valid.username)
-                _initialized.value = true
-            } else {
-                // Server error, not a rejected session: show
-                // the local data and retry next launch.
-                if (sessionStore.current()?.token == valid.token) publish(valid)
-            }
-        } catch (_: Exception) {
-            // Offline: local cache paints as before; the
-            // check runs again on the next launch.
-            if (sessionStore.current()?.token == valid.token) publish(valid)
-        } finally {
-            if (validatingToken == valid.token) validatingToken = null
-        }
-    }
-
-    // Relaunch with a saved session (e.g. app killed right
-    // after account creation): if recovery words were never
-    // set, ask now. A failed check (offline) never locks the
-    // user out — it is retried on the next launch/login. A
-    // 401 means the account is gone on this server, so the
-    // dead session is cleared instead of showing stale Home.
-    private fun checkRecoveryWords(valid: Session) {
-        if (recoveryCheckedToken == valid.token) return
-        recoveryCheckedToken = valid.token
+    /**
+     * Ask this server whether the saved session is still a
+     * real account here, and keep asking until it answers
+     * definitely. The old one-shot check swallowed a network
+     * failure and never ran again while the process lived, so
+     * an update opened on a flaky connection stayed logged in
+     * to an account this server does not have. Now: a 401/404
+     * clears the dead session at once; offline/server errors
+     * show the local cache and retry every 15s, so the moment
+     * the network is back a dead account is logged out.
+     * Also settles the recovery-words gate on success.
+     */
+    private fun ensureValidation(valid: Session, holdSplash: Boolean) {
+        if (validatingToken == valid.token || validatedToken == valid.token) return
+        validatingToken = valid.token
         scope.launch {
             try {
-                api.profile(valid.token, valid.username)
-                val wordsSet = api.recoveryWordsStatus(valid.token)
-                if (!wordsSet && _session.value?.token == valid.token) {
-                    _pendingRecovery.value = true
+                var firstAttempt = true
+                while (sessionStore.current()?.token == valid.token) {
+                    try {
+                        // Profile 404s when the account is not
+                        // on this server and 401s on a foreign
+                        // token; words/status alone would answer
+                        // 200 for a deleted account.
+                        api.profile(valid.token, valid.username)
+                        val wordsSet = api.recoveryWordsStatus(valid.token)
+                        if (sessionStore.current()?.token != valid.token) return@launch
+                        validatedToken = valid.token
+                        sessionStore.stampServer(ApiConfig.BASE_URL)
+                        if (_session.value?.token != valid.token) publish(valid)
+                        if (_session.value?.token == valid.token) {
+                            _pendingRecovery.value = !wordsSet
+                        }
+                        return@launch
+                    } catch (e: ApiException) {
+                        if (e.statusCode == 401 || e.statusCode == 404) {
+                            if (sessionStore.current()?.token != valid.token) return@launch
+                            socket.stop()
+                            _session.value = null
+                            _pendingRecovery.value = false
+                            sessionStore.clearDeadSession(valid.username)
+                            _initialized.value = true
+                            return@launch
+                        }
+                        // Offline or server error: not a verdict
+                        // on the session. Paint the local cache
+                        // (releasing the splash) and retry.
+                        if (firstAttempt && holdSplash &&
+                            sessionStore.current()?.token == valid.token
+                        ) {
+                            publish(valid)
+                        }
+                    } catch (_: Exception) {
+                        if (firstAttempt && holdSplash &&
+                            sessionStore.current()?.token == valid.token
+                        ) {
+                            publish(valid)
+                        }
+                    }
+                    firstAttempt = false
+                    delay(15_000)
                 }
-            } catch (e: ApiException) {
-                if ((e.statusCode == 401 || e.statusCode == 404) &&
-                    _session.value?.token == valid.token
-                ) {
-                    clearExpiredSession()
-                }
-            } catch (_: Exception) {
-                // Offline — retry next launch.
+            } finally {
+                if (validatingToken == valid.token) validatingToken = null
             }
         }
     }
@@ -177,7 +185,6 @@ class AuthRepository(
             val needsWords = result.created || runCatching {
                 !api.recoveryWordsStatus(result.token)
             }.getOrDefault(false)
-            recoveryCheckedToken = result.token
             _pendingRecovery.value = needsWords
             save(result)
             result
@@ -207,7 +214,6 @@ class AuthRepository(
         socket.stop()
         sessionStore.logout(username)
         _pendingRecovery.value = false
-        recoveryCheckedToken = null
         validatedToken = null
         validatingToken = null
         _session.value = null
@@ -218,7 +224,6 @@ class AuthRepository(
         socket.stop()
         sessionStore.clearDeadSession(current.username)
         _pendingRecovery.value = false
-        recoveryCheckedToken = null
         validatedToken = null
         validatingToken = null
         _session.value = null

@@ -1,6 +1,7 @@
 package com.example.app.ui.screens
 
 import android.app.Activity
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -52,13 +53,10 @@ data class AppIconChoice(val alias: String, val label: String, val iconRes: Int)
 
 val APP_ICON_CHOICES = listOf(
     AppIconChoice("MainActivityDefault", "Tabut", R.drawable.ic_icon_default_full),
+    AppIconChoice("MainActivityBlack", "Tabut", R.drawable.ic_icon_black_full),
+    AppIconChoice("MainActivityClassic", "Tabut", R.drawable.ic_icon_classic_full),
     AppIconChoice("MainActivityBlue", "Tabut", R.drawable.ic_icon_blue_full),
     AppIconChoice("MainActivityDark", "Tabut", R.drawable.ic_icon_dark_full),
-    AppIconChoice("MainActivityGreen", "Tabut", R.drawable.ic_icon_green_full),
-    AppIconChoice("MainActivityPurple", "Tabut", R.drawable.ic_icon_purple_full),
-    AppIconChoice("MainActivityOrange", "Tabut", R.drawable.ic_icon_orange_full),
-    AppIconChoice("MainActivitySunset", "Tabut", R.drawable.ic_icon_sunset_full),
-    AppIconChoice("MainActivityTeal", "Tabut", R.drawable.ic_icon_teal_full),
     AppIconChoice("MainActivityNews", "News", R.drawable.ic_icon_news_full),
     AppIconChoice("MainActivityNotes", "Notes", R.drawable.ic_icon_notes_full),
     AppIconChoice("MainActivityWeather", "Weather", R.drawable.ic_icon_weather_full),
@@ -79,6 +77,51 @@ fun currentAppIcon(context: Context): AppIconChoice {
         pm.getComponentEnabledSetting(ComponentName(context, "com.example.app.${choice.alias}")) ==
             PackageManager.COMPONENT_ENABLED_STATE_ENABLED
     } ?: APP_ICON_CHOICES.first()
+}
+
+/**
+ * Safety net for removed icons (v4.1.2): the green, purple,
+ * orange, sunset and teal Tabut icons are gone. If the phone
+ * was using one of them when the update landed, every alias
+ * left in the manifest is disabled and Tabut would vanish
+ * from the home screen and app list with no way to open it.
+ * When no remaining alias is effectively enabled, turn the
+ * default Tabut icon back on. Runs on every app start and
+ * right after an update (see AppIconMigrationReceiver), so
+ * the icon comes back by itself.
+ */
+fun ensureLauncherIconExists(context: Context) {
+    runCatching {
+        val pm = context.packageManager
+        val anyEnabled = APP_ICON_CHOICES.any { choice ->
+            when (
+                pm.getComponentEnabledSetting(
+                    ComponentName(context, "com.example.app.${choice.alias}"),
+                )
+            ) {
+                PackageManager.COMPONENT_ENABLED_STATE_ENABLED -> true
+                // No explicit setting: the manifest value rules,
+                // and only the default alias is enabled there.
+                PackageManager.COMPONENT_ENABLED_STATE_DEFAULT ->
+                    choice.alias == "MainActivityDefault"
+                else -> false
+            }
+        }
+        if (!anyEnabled) {
+            pm.setComponentEnabledSetting(
+                ComponentName(context, "com.example.app.MainActivityDefault"),
+                PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                PackageManager.DONT_KILL_APP,
+            )
+        }
+    }
+}
+
+/** Fires right after Tabut is updated, before anyone opens it. */
+class AppIconMigrationReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        ensureLauncherIconExists(context)
+    }
 }
 
 private fun applyAppIcon(context: Context, choice: AppIconChoice) {

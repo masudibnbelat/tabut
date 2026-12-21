@@ -8,8 +8,6 @@ import android.content.Intent
 import android.media.AudioAttributes
 import android.media.RingtoneManager
 import android.net.Uri
-import android.graphics.Bitmap
-import android.graphics.Canvas
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -55,25 +53,6 @@ object MessageNotifier {
     fun lastActivityAt(chatId: String): Long = activityAt[chatId] ?: 0L
 
     fun lastClearedAt(chatId: String): Long = clearedAt[chatId] ?: 0L
-
-    @Volatile private var largeIconCache: Bitmap? = null
-
-    /** The app icon as the notification's large icon, so the
-     * shade shows the real Tabut icon in colour. The status
-     * bar itself always shows the small monochrome glyph
-     * (Android masks it by alpha — a colour icon there
-     * becomes a white square). */
-    private fun largeIcon(context: Context): Bitmap? {
-        largeIconCache?.let { return it }
-        val drawable = ContextCompat.getDrawable(context, R.mipmap.ic_launcher) ?: return null
-        val size = 192
-        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bitmap)
-        drawable.setBounds(0, 0, size, size)
-        drawable.draw(canvas)
-        largeIconCache = bitmap
-        return bitmap
-    }
 
     private fun ensureChannels(context: Context) {
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -122,7 +101,16 @@ object MessageNotifier {
         return NotificationManagerCompat.from(context).areNotificationsEnabled()
     }
 
-    fun notifyMessage(context: Context, chatId: String, title: String, body: String, senderName: String? = null) {
+    fun notifyMessage(
+        context: Context,
+        chatId: String,
+        title: String,
+        body: String,
+        senderName: String? = null,
+        peerUsername: String? = null,
+        messageId: String? = null,
+        onlyAlertOnce: Boolean = false,
+    ) {
         if (!canNotify(context)) return
         ensureChannels(context)
         val openIntent = Intent(context, MainActivity::class.java).apply {
@@ -152,15 +140,59 @@ object MessageNotifier {
             .addMessage(text, System.currentTimeMillis(), sender)
         val builder = NotificationCompat.Builder(context, MESSAGE_CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_tabut)
-            .setColor(ContextCompat.getColor(context, R.color.brand_blue))
+            .setColor(ContextCompat.getColor(context, R.color.notification_icon_tint))
             .setContentTitle(title.ifBlank { "Tabut" })
             .setContentText(text)
             .setStyle(style)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
+            .setOnlyAlertOnce(onlyAlertOnce)
             .setContentIntent(pending)
-        largeIcon(context)?.let { builder.setLargeIcon(it) }
+        // Reply straight from the shade, and Like (the same
+        // heart a double-tap sends) without opening the app.
+        // No large icon on the right — the user asked for
+        // that space to stay empty.
+        if (!peerUsername.isNullOrBlank()) {
+            val replyIntent = Intent(context, NotificationActionReceiver::class.java).apply {
+                action = NotificationActionReceiver.ACTION_REPLY
+                putExtra(NotificationActionReceiver.EXTRA_CHAT_ID, chatId)
+                putExtra(NotificationActionReceiver.EXTRA_PEER, peerUsername)
+                putExtra(NotificationActionReceiver.EXTRA_TITLE, title)
+                putExtra(NotificationActionReceiver.EXTRA_BODY, text)
+                putExtra(NotificationActionReceiver.EXTRA_SENDER, senderName)
+            }
+            val replyPending = PendingIntent.getBroadcast(
+                context,
+                chatId.hashCode() * 31 + 1,
+                replyIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
+            )
+            val remoteInput = androidx.core.app.RemoteInput.Builder(NotificationActionReceiver.KEY_REPLY)
+                .setLabel("Reply\u2026")
+                .build()
+            builder.addAction(
+                NotificationCompat.Action.Builder(0, "Reply", replyPending)
+                    .addRemoteInput(remoteInput)
+                    .setAllowGeneratedReplies(false)
+                    .build(),
+            )
+            if (!messageId.isNullOrBlank()) {
+                val likeIntent = Intent(context, NotificationActionReceiver::class.java).apply {
+                    action = NotificationActionReceiver.ACTION_LIKE
+                    putExtra(NotificationActionReceiver.EXTRA_CHAT_ID, chatId)
+                    putExtra(NotificationActionReceiver.EXTRA_PEER, peerUsername)
+                    putExtra(NotificationActionReceiver.EXTRA_MESSAGE_ID, messageId)
+                }
+                val likePending = PendingIntent.getBroadcast(
+                    context,
+                    chatId.hashCode() * 31 + 2,
+                    likeIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                )
+                builder.addAction(0, "\u2764\uFE0F Like", likePending)
+            }
+        }
         runCatching {
             NotificationManagerCompat.from(context).notify(chatId.hashCode(), builder.build())
             notifiedAt[chatId] = System.currentTimeMillis()
@@ -202,7 +234,7 @@ object MessageNotifier {
         )
         val builder = NotificationCompat.Builder(context, CALL_CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_tabut)
-            .setColor(ContextCompat.getColor(context, R.color.brand_blue))
+            .setColor(ContextCompat.getColor(context, R.color.notification_icon_tint))
             .setContentTitle(peerName.ifBlank { "Tabut call" })
             .setContentText(if (video) "Incoming video call" else "Incoming voice call")
             .setCategory(NotificationCompat.CATEGORY_CALL)
@@ -212,7 +244,6 @@ object MessageNotifier {
             .setContentIntent(pending)
             .addAction(0, "Answer", answerPending)
             .addAction(0, "Decline", com.example.app.call.CallForegroundService.endPendingIntent(context))
-        largeIcon(context)?.let { builder.setLargeIcon(it) }
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT < 34 || manager.canUseFullScreenIntent()) {
             builder.setFullScreenIntent(pending, true)

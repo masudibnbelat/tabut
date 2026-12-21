@@ -470,6 +470,15 @@ class ChatRepository(
     suspend fun hasUnread(chatId: String): Boolean =
         dao.contact(_owner.value, chatId)?.let { it.unread > 0 && !it.hidden && !it.muted } ?: false
 
+    /** Newest readable incoming message in a chat — the FCM
+     * fallback shows its real text instead of a generic
+     * "New message" whenever the sync already landed. */
+    suspend fun latestIncomingMessage(chatId: String): ChatMessage? =
+        dao.observeMessages(_owner.value, chatId).first()
+            .mapNotNull { MessageCodec.decodeOrNull(it.json) }
+            .filter { !it.mine && !it.decryptFailed && it.kind != MessageKind.SYSTEM }
+            .maxByOrNull { it.timestamp }
+
     fun contacts(): Flow<List<Contact>> {
         val current = _owner.value
         return dao.observeContacts(current).map { rows -> rows.map { it.toContact() } }
@@ -682,6 +691,14 @@ class ChatRepository(
         val clean = text.trim()
         require(clean.isNotEmpty()) { "Message cannot be empty." }
         val existing = dao.contact(_owner.value, chatId)?.toContact()
+        // A stale contact is an old-server buddy whose
+        // account does not exist on this server: refuse
+        // plainly instead of queueing a message that can
+        // never be delivered. The composer hides itself
+        // for stale chats; this guards every other path.
+        if (existing?.kind == "stale") {
+            throw IllegalStateException("This account is not on this server yet.")
+        }
         val localOnly = chatId == "note-self"
         val isRequest = !localOnly && (existing == null || existing.kind == "outgoing")
         if (chatId.startsWith("group-")) {
@@ -864,6 +881,11 @@ class ChatRepository(
         waveform: List<Double> = emptyList(),
         onProgress: (Int) -> Unit,
     ): ChatMessage {
+        // Same stale guard as sendTextInternal: no media
+        // queueing to an account that is not on this server.
+        if (dao.contact(_owner.value, chatId)?.toContact()?.kind == "stale") {
+            throw IllegalStateException("This account is not on this server yet.")
+        }
         val token = currentTokenOrThrow()
         val id = UUID.randomUUID().toString()
         // Convert before anything else: photos and drawings
@@ -2350,6 +2372,8 @@ class ChatRepository(
                 title,
                 body,
                 senderName = message.fromUsername.takeIf { message.groupId != null },
+                peerUsername = message.fromUsername,
+                messageId = stored.id.takeIf { !stored.decryptFailed },
             )
         }
         if (stored.mediaId != null && !stored.mediaUnavailable) {

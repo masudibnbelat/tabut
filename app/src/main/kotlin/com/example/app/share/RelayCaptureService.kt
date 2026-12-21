@@ -573,7 +573,8 @@ class RelayCaptureService : Service() {
             else -> "Microphone on" to "Tabut is sharing your microphone — tap Stop to end"
         }
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_menu_share)
+            .setSmallIcon(com.example.app.R.drawable.ic_stat_tabut)
+            .setColor(ContextCompat.getColor(this, com.example.app.R.color.notification_icon_tint))
             .setContentTitle(title)
             .setContentText(text)
             .setContentIntent(openIntent)
