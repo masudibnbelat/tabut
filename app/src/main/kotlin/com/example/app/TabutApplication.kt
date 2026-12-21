@@ -115,6 +115,11 @@ class TabutApplication : Application() {
         authRepository = AuthRepository(sessionStore, api, socket)
         e2eeService = E2eeService(this, api, { authRepository.session.value?.token }, { authRepository.session.value?.username })
         chatRepository = ChatRepository(this, database, api, socket, deviceSocket, e2eeService)
+        // A 401 anywhere means the saved session is dead on
+        // this server: clear it and land on login/register.
+        chatRepository.onSessionRejected = {
+            applicationScope.launch { authRepository.clearExpiredSession() }
+        }
         // Foreground tracking for notifications: a chat left
         // open while the app is minimized must not swallow
         // new-message notifications (or their vibration).

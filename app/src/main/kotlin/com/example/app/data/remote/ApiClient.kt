@@ -93,6 +93,15 @@ class ApiClient(
     suspend fun userExists(username: String): Boolean =
         throw ApiException("username check needs login", 401)
 
+    /** Does this account exist on THIS server? (v4.0.9)
+     * Login-only endpoint; throws ApiException on network
+     * failure or a rejected token so callers can tell
+     * "no such account" apart from "could not check". */
+    suspend fun accountExists(token: String, username: String): Boolean = withContext(Dispatchers.IO) {
+        get("/users/${android.net.Uri.encode(username.lowercase())}/exists", token)
+            .optBoolean("exists", false)
+    }
+
     suspend fun profile(token: String, username: String): PublicProfile = withContext(Dispatchers.IO) {
         val data = get("/users/${android.net.Uri.encode(username)}/profile", token)
         PublicProfile(

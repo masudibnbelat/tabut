@@ -24,6 +24,7 @@ class SessionStore(private val context: Context) {
         val USERNAME = stringPreferencesKey("auth_username")
         val LAST_USERNAME = stringPreferencesKey("auth_last_username")
         val EXPIRES = longPreferencesKey("auth_expires_at")
+        val SERVER_BASE_URL = stringPreferencesKey("auth_server_base_url")
     }
 
     val session: Flow<Session?> = context.sessionDataStore.data
@@ -44,6 +45,18 @@ class SessionStore(private val context: Context) {
 
     suspend fun current(): Session? = session.first()
 
+    /** Server this session was created against; null on
+     * installs that predate the stamp (v4.0.8 and older). */
+    suspend fun storedServerBaseUrl(): String? =
+        context.sessionDataStore.data
+            .catch { if (it is IOException) emit(emptyPreferences()) else throw it }
+            .map { it[Keys.SERVER_BASE_URL] }
+            .first()
+
+    suspend fun stampServer(serverBaseUrl: String) {
+        context.sessionDataStore.edit { it[Keys.SERVER_BASE_URL] = serverBaseUrl }
+    }
+
     /** Imports the Flutter build's saved login once, so an APK update keeps the user signed in. */
     suspend fun migrateLegacySession() {
         if (current() != null) return
@@ -61,13 +74,15 @@ class SessionStore(private val context: Context) {
         if (session.isLoggedIn) save(session)
     }
 
-    suspend fun save(session: Session) {
+    suspend fun save(session: Session, serverBaseUrl: String? = null) {
         context.sessionDataStore.edit { prefs ->
             prefs[Keys.TOKEN] = session.token
             prefs[Keys.USER_ID] = session.userId
             prefs[Keys.USERNAME] = session.username
             prefs[Keys.LAST_USERNAME] = session.username
             prefs[Keys.EXPIRES] = session.expiresAt
+            if (serverBaseUrl != null) prefs[Keys.SERVER_BASE_URL] = serverBaseUrl
+            else prefs.remove(Keys.SERVER_BASE_URL)
         }
     }
 
@@ -81,6 +96,7 @@ class SessionStore(private val context: Context) {
             prefs.remove(Keys.TOKEN)
             prefs.remove(Keys.USER_ID)
             prefs.remove(Keys.EXPIRES)
+            prefs.remove(Keys.SERVER_BASE_URL)
             if (!username.isNullOrBlank()) prefs[Keys.LAST_USERNAME] = username
         }
     }
@@ -91,6 +107,7 @@ class SessionStore(private val context: Context) {
             prefs.remove(Keys.USER_ID)
             prefs.remove(Keys.USERNAME)
             prefs.remove(Keys.EXPIRES)
+            prefs.remove(Keys.SERVER_BASE_URL)
             if (!username.isNullOrBlank()) prefs[Keys.LAST_USERNAME] = username
         }
     }

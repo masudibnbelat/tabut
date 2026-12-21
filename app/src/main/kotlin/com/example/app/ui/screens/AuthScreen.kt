@@ -83,6 +83,15 @@ fun AuthScreen(
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val pendingRecovery by auth.pendingRecovery.collectAsState()
+    // After a server move the old session is cleared but the
+    // username is kept: prefill it so re-registering with
+    // the same name is one password away.
+    val lastUsername by auth.lastUsername.collectAsState(initial = null)
+    LaunchedEffect(lastUsername) {
+        if (username.isBlank() && !lastUsername.isNullOrBlank()) {
+            username = lastUsername!!.lowercase()
+        }
+    }
 
     // Account created / logged in without recovery words:
     // jump straight to the mandatory set-words step. This

@@ -178,7 +178,7 @@ data class Contact(
     val chatId: String,
     val username: String = "",
     val name: String = "",
-    val kind: String = "chat", // chat | request | outgoing | group | note
+    val kind: String = "chat", // chat | request | outgoing | group | note | stale (account gone on this server; history kept)
     val lastMessage: String = "",
     val lastTime: Long = 0L,
     val unread: Int = 0,

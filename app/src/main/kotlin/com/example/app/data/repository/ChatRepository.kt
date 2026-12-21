@@ -14,6 +14,7 @@ import com.example.app.data.model.MessageKind
 import com.example.app.data.model.OutgoingMessage
 import com.example.app.data.model.Session
 import com.example.app.data.remote.ApiClient
+import com.example.app.data.remote.ApiException
 import com.example.app.data.remote.E2eeService
 import com.example.app.data.remote.SocketEvent
 import com.example.app.data.remote.TabutSocket
@@ -67,6 +68,11 @@ class ChatRepository(
     private val _lastSeen = MutableStateFlow<Map<String, Long>>(emptyMap())
     val lastSeen: StateFlow<Map<String, Long>> = _lastSeen.asStateFlow()
 
+    /** Set by the app: a 401 from the server means the saved
+     * session is dead (account gone / foreign token), so the
+     * auth layer clears it and lands on login/register. */
+    var onSessionRejected: (() -> Unit)? = null
+
     /**
      * Ask the server whether [username] is online right now
      * (v3.15.3). Presence frames only fire on a connect or
@@ -78,10 +84,94 @@ class ChatRepository(
     suspend fun refreshPresence(username: String) {
         if (username.isBlank()) return
         val token = activeToken ?: return
-        val result = runCatching { api.presence(token, username) }.getOrNull() ?: return
+        val result = try {
+            api.presence(token, username)
+        } catch (e: ApiException) {
+            when (e.statusCode) {
+                // No such account on this server: not "offline",
+                // gone. Reconcile so the buddy leaves the
+                // Buddies/Active lists instead of sitting grey.
+                404 -> {
+                    _presence.value = _presence.value + (username to false)
+                    scope.launch { reconcileBuddiesWithServer() }
+                }
+                401 -> onSessionRejected?.invoke()
+            }
+            return
+        } catch (_: Exception) {
+            return
+        }
         _presence.value = _presence.value + (username to result.online)
         result.lastSeenAt?.takeIf { it > 0 }?.let {
             _lastSeen.value = _lastSeen.value + (username to it)
+        }
+    }
+
+    private val reconcileMutex = Mutex()
+    @Volatile private var lastReconcileAt = 0L
+    @Volatile private var reconcileOffset = 0
+
+    /**
+     * Server-authoritative buddies (v4.0.9). Buddies are a
+     * local contacts table, so after a server move (Render →
+     * Cloudflare, fresh database) an updated install kept
+     * showing friends whose accounts do not exist here, all
+     * grey. Once the server answers, any chat/request/
+     * outgoing contact whose account is gone on THIS server
+     * is demoted to kind "stale": it leaves Buddies, Active
+     * and People, its presence dot goes away, but the chat
+     * row and full local history stay in Chats. If that
+     * person re-registers, Add Buddy / an incoming request
+     * connects them again through the normal flow.
+     * Network failure changes nothing — offline keeps cache.
+     */
+    suspend fun reconcileBuddiesWithServer() {
+        val token = activeToken ?: return
+        val owner = _owner.value
+        if (owner.isBlank()) return
+        if (!reconcileMutex.tryLock()) return
+        try {
+            val now = System.currentTimeMillis()
+            if (now - lastReconcileAt < 60_000L) return
+            lastReconcileAt = now
+            val rows = dao.observeContacts(owner).first()
+                .filter {
+                    it.kind in setOf("chat", "request", "outgoing") &&
+                        it.username.isNotBlank() &&
+                        !it.username.equals(owner, true) &&
+                        it.chatId.startsWith("live-")
+                }
+                .sortedBy { it.username.lowercase() }
+            if (rows.isEmpty()) return
+            // The exists endpoint is rate-limited (30/min):
+            // check at most 25 per run and rotate, so a long
+            // buddy list is fully covered over a few runs.
+            val start = reconcileOffset % rows.size
+            val batch = (rows.drop(start) + rows.take(start)).take(25)
+            reconcileOffset = start + batch.size
+            for (row in batch) {
+                if (activeToken != token || _owner.value != owner) return
+                val exists = try {
+                    api.accountExists(token, row.username)
+                } catch (e: ApiException) {
+                    when (e.statusCode) {
+                        401 -> { onSessionRejected?.invoke(); return }
+                        429 -> return
+                        else -> continue
+                    }
+                } catch (_: Exception) {
+                    continue
+                }
+                if (!exists) {
+                    val fresh = dao.contact(owner, row.chatId)?.toContact() ?: continue
+                    if (fresh.kind in setOf("chat", "request", "outgoing")) {
+                        putContact(fresh.copy(kind = "stale", unread = 0))
+                    }
+                    _presence.value = _presence.value - row.username
+                }
+            }
+        } finally {
+            reconcileMutex.unlock()
         }
     }
 
@@ -251,6 +341,7 @@ class ChatRepository(
             when (event) {
                 SocketEvent.Connected -> {
                     sendPresenceWatch()
+                    scope.launch { reconcileBuddiesWithServer() }
                     flushOutbox()
                     retryPendingMediaFromDb()
                     retryPendingDeletes()
@@ -995,13 +1086,33 @@ class ChatRepository(
         val token = activeToken ?: return
         val owner = _owner.value
         if (owner.isBlank()) return
-        val data = runCatching { api.myGroups(token) }.getOrNull() ?: return
+        val data = try {
+            api.myGroups(token)
+        } catch (e: ApiException) {
+            if (e.statusCode == 401) onSessionRejected?.invoke()
+            return
+        } catch (_: Exception) {
+            return
+        }
         val groups = data.optJSONArray("groups") ?: return
+        val serverGroupIds = mutableSetOf<String>()
         for (i in 0 until groups.length()) {
             val json = groups.optJSONObject(i) ?: continue
             val groupId = json.optString("group_id").takeIf { it.isNotBlank() } ?: continue
+            serverGroupIds += groupId
             upsertGroup(owner, groupId, json)
         }
+        // Same stale rule as buddies (v4.0.9): a local group
+        // the server does not return (e.g. from the old
+        // server) leaves the Group list; history stays.
+        // upsertGroup restores kind "group" if it reappears.
+        dao.observeContacts(owner).first()
+            .filter { it.kind == "group" && it.chatId.startsWith("group-") }
+            .forEach { row ->
+                if (row.chatId.removePrefix("group-") !in serverGroupIds) {
+                    putContact(row.toContact().copy(kind = "stale", unread = 0))
+                }
+            }
     }
 
     suspend fun refreshGroup(groupId: String) {
@@ -2050,14 +2161,15 @@ class ChatRepository(
             }
         }
         val existing = dao.contact(owner, chatId)?.toContact()
-        val isNewRequest = message.kind == MessageKind.REQUEST && existing == null
+        val isNewRequest = message.kind == MessageKind.REQUEST &&
+            (existing == null || existing.kind == "stale")
         // Both sides asked: a request arriving while my own
         // request is outstanding is a mutual yes — connect
         // both sides instead of flipping me into "request"
         // and making me accept a request I already answered
         // by asking.
         val mutualRequest = message.kind == MessageKind.REQUEST && existing?.kind == "outgoing"
-        val accepted = existing != null && existing.kind !in setOf("request", "outgoing")
+        val accepted = existing != null && existing.kind !in setOf("request", "outgoing", "stale")
         val repliedToOutgoing = existing?.kind == "outgoing" && message.kind != MessageKind.REQUEST
         val local = ChatMessage(
             id = logicalId,
@@ -3131,6 +3243,14 @@ class ChatRepository(
 
     suspend fun declineRequest(username: String) {
         val chatId = "live-$username"
+        // A re-request from a former buddy (stale row) carries
+        // real chat history: declining must not wipe it.
+        val history = dao.observeMessages(_owner.value, chatId).first()
+        val contact = dao.contact(_owner.value, chatId)?.toContact()
+        if (contact != null && history.size > 1) {
+            putContact(contact.copy(kind = "stale", unread = 0))
+            return
+        }
         dao.deleteContact(_owner.value, chatId)
         dao.clearMessages(_owner.value, chatId)
     }
@@ -3246,6 +3366,24 @@ class ChatRepository(
             acceptRequest(username)
             return
         }
+        // No account on this server: say so instead of
+        // leaving a "Waiting" row that can never arrive.
+        // A network failure does not block the request.
+        val token = activeToken
+        if (token != null) {
+            val exists = try {
+                api.accountExists(token, username)
+            } catch (e: ApiException) {
+                if (e.statusCode == 401) onSessionRejected?.invoke()
+                null
+            } catch (_: Exception) {
+                null
+            }
+            if (exists == false) {
+                _warnings.tryEmit("No Tabut account with that username.")
+                return
+            }
+        }
         // The request must actually travel: seal a REQUEST
         // envelope for the other phone (per-device when they
         // have devices, exactly like a first message). The
@@ -3355,7 +3493,22 @@ class ChatRepository(
         // Someone already in the contact list keeps their real kind
         // (chat / outgoing / request); a stranger is "new" so the
         // profile offers Add Buddy instead of pretending friendship.
-        dao.contact(_owner.value, "live-$clean")?.toContact()?.let { return it }
+        dao.contact(_owner.value, "live-$clean")?.toContact()?.let { existing ->
+            if (existing.kind != "stale") return existing
+            // Former buddy from another server: only offer
+            // Add Buddy again once the account exists here.
+            val token = activeToken ?: return existing
+            val exists = try {
+                api.accountExists(token, clean)
+            } catch (e: ApiException) {
+                if (e.statusCode == 401) onSessionRejected?.invoke()
+                null
+            } catch (_: Exception) {
+                null
+            }
+            if (exists == false) throw ApiException("No such username.", 404)
+            return existing
+        }
         val profile = api.profile(currentTokenOrThrow(), clean)
         return Contact(
             owner = _owner.value,

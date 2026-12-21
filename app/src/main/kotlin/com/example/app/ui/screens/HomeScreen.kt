@@ -227,7 +227,10 @@ fun HomeScreen(
     val presence by repository.presence.collectAsState()
 
     LaunchedEffect(owner) {
-        if (owner.isNotBlank()) repository.refreshGroups()
+        if (owner.isNotBlank()) {
+            repository.refreshGroups()
+            repository.reconcileBuddiesWithServer()
+        }
     }
 
     // Presence poll for the chat list (v3.15.3): same reason as

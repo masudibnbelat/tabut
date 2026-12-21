@@ -114,6 +114,10 @@ fun BuddiesScreen(
     // whichever list (Request / Active / Buddies) is showing.
     var search by remember { mutableStateOf("") }
     val contacts by repository.contacts().collectAsState(initial = emptyList())
+    // Opening Buddies re-checks accounts against this
+    // server, so former buddies who are not here leave the
+    // list instead of sitting grey (v4.0.9).
+    LaunchedEffect(Unit) { repository.reconcileBuddiesWithServer() }
     val presence by repository.presence.collectAsState()
     // Keep presence fresh while this tab is open so Active
     // fills and empties as buddies come and go (v3.15.6).
