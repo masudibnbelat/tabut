@@ -141,10 +141,17 @@ object AppDimens {
     val IconXl = 32.dp
 
     // Avatars — chat-list avatars match Messenger's scale
+<<<<<<< HEAD
     // (~64dp) so the Chats page reads big and clear.
     val AvatarSm = 44.dp
     val AvatarMd = 64.dp
     val AvatarLg = 64.dp
+=======
+    // (~66dp) so the Chats page reads big and clear.
+    val AvatarSm = 44.dp
+    val AvatarMd = 64.dp
+    val AvatarLg = 66.dp
+>>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
     val AvatarHeader = 44.dp
     val AvatarProfile = 148.dp
 
@@ -152,7 +159,11 @@ object AppDimens {
     val ButtonHeight = 52.dp
     val ButtonHeightSm = 48.dp
     val FabSize = 64.dp
+<<<<<<< HEAD
     val RowMinHeight = 78.dp
+=======
+    val RowMinHeight = 86.dp
+>>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
     val IconTileSize = 46.dp
     val SearchHeight = 56.dp
     val ComposerHeight = 54.dp
@@ -167,7 +178,11 @@ object AppDimens {
     val TextDisplay = 34.sp
     val TextTitle = 26.sp
     val TextHeadline = 22.sp
+<<<<<<< HEAD
     val TextRowTitle = 16.sp
+=======
+    val TextRowTitle = 17.sp
+>>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
     val TextBody = 16.sp
     val TextBodyLg = 17.sp
     val TextCaption = 14.sp

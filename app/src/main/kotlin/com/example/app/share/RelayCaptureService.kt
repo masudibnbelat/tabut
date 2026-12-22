@@ -248,7 +248,11 @@ class RelayCaptureService : Service() {
         /// already run at the right tier instead of the
         /// intent's slower defaults.
         @Volatile
+<<<<<<< HEAD
         var pendingQualityTier: Int = 0
+=======
+        var pendingQualityTier: Int = 1
+>>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
             private set
 
         /// Live quality tier from ShareEngine's backpressure
@@ -278,11 +282,19 @@ class RelayCaptureService : Service() {
     private var mediaProjection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
     private var screenReader: ImageReader? = null
+<<<<<<< HEAD
     private var screenJpegQuality: Int = 40
     private var screenTargetWidth: Int = 540
     private var screenFrameIntervalMs: Long = 200L
     private var screenLastSentAt: Long = 0L
     private var screenEncodeScale: Float = 0.67f
+=======
+    private var screenJpegQuality: Int = 48
+    private var screenTargetWidth: Int = 720
+    private var screenFrameIntervalMs: Long = 120L
+    private var screenLastSentAt: Long = 0L
+    private var screenEncodeScale: Float = 0.78f
+>>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
     private var lastScreenHash: Int = 0
     private var hasScreenHash: Boolean = false
 
@@ -292,6 +304,7 @@ class RelayCaptureService : Service() {
     /// growing queue of stale frames.
     private fun applyQualityTier(tier: Int) {
         when (tier) {
+<<<<<<< HEAD
             // v4.3.2: full JPEG frames at the old sizes were
             // several Mbps — far above a mobile uplink — so
             // the viewer watched a frozen backlog. Screen
@@ -312,6 +325,27 @@ class RelayCaptureService : Service() {
             else -> {
                 screenJpegQuality = 44; screenFrameIntervalMs = 150L; screenEncodeScale = 0.83f
                 cameraJpegQuality = 44; cameraFrameIntervalMs = 150L; cameraEncodeScale = 0.83f
+=======
+            // Smoothness round: intervals faster (tier1
+            // 140->120 ms, tier2 110->90 ms), JPEG quality a
+            // little lower to pay for the extra frames, and
+            // the camera picture smaller (capture capped at
+            // 640 wide, tier scales below that). Motion the
+            // eye can follow beats a sharper slideshow; the
+            // backpressure windows still step tiers down the
+            // moment the link cannot carry the rate.
+            0 -> {
+                screenJpegQuality = 42; screenFrameIntervalMs = 260L; screenEncodeScale = 0.62f
+                cameraJpegQuality = 42; cameraFrameIntervalMs = 260L; cameraEncodeScale = 0.55f
+            }
+            2 -> {
+                screenJpegQuality = 58; screenFrameIntervalMs = 90L; screenEncodeScale = 1.0f
+                cameraJpegQuality = 55; cameraFrameIntervalMs = 90L; cameraEncodeScale = 0.92f
+            }
+            else -> {
+                screenJpegQuality = 48; screenFrameIntervalMs = 120L; screenEncodeScale = 0.78f
+                cameraJpegQuality = 48; cameraFrameIntervalMs = 120L; cameraEncodeScale = 0.72f
+>>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
             }
         }
     }
@@ -320,10 +354,17 @@ class RelayCaptureService : Service() {
     private var cameraDevice: CameraDevice? = null
     private var captureSession: CameraCaptureSession? = null
     private var cameraReader: ImageReader? = null
+<<<<<<< HEAD
     private var cameraJpegQuality: Int = 40
     private var cameraTargetWidth: Int = 480
     private var cameraFrameIntervalMs: Long = 200L
     private var cameraEncodeScale: Float = 0.67f
+=======
+    private var cameraJpegQuality: Int = 48
+    private var cameraTargetWidth: Int = 480
+    private var cameraFrameIntervalMs: Long = 120L
+    private var cameraEncodeScale: Float = 0.72f
+>>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
     private var cameraLastSentAt: Long = 0L
     private var cameraRotationDegrees: Int = 0
     private var cameraSensorOrientation: Int = 0
@@ -610,6 +651,7 @@ class RelayCaptureService : Service() {
             releaseWakeLock()
             isCameraRunning = false
         }
+<<<<<<< HEAD
         // Screen capture is capped at 540 wide whatever the
         // caller asked for (old callers pass "720"/"960"):
         // the extra pixels cost uplink bytes on every frame
@@ -619,6 +661,27 @@ class RelayCaptureService : Service() {
         screenJpegQuality = 40
         screenFrameIntervalMs = 200L
         screenEncodeScale = 0.67f
+=======
+        when (intent.getStringExtra("quality") ?: "720") {
+            "480" -> {
+                screenTargetWidth = 480
+                screenJpegQuality = 45
+                screenFrameIntervalMs = 250L
+            }
+            "960" -> {
+                screenTargetWidth = 960
+                screenJpegQuality = 62
+                screenFrameIntervalMs = 120L
+                screenEncodeScale = 1.0f
+            }
+            else -> {
+                screenTargetWidth = 720
+                screenJpegQuality = 48
+                screenFrameIntervalMs = 120L
+                screenEncodeScale = 0.78f
+            }
+        }
+>>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
         // The engine's tier (low-end starts at 0) wins over
         // the intent defaults above.
         applyQualityTier(pendingQualityTier)
@@ -875,6 +938,7 @@ class RelayCaptureService : Service() {
             cleanupScreen()
         }
         currentFacing = intent.getStringExtra("facing") ?: "front"
+<<<<<<< HEAD
         // Camera capture capped at 480 wide whatever the
         // caller asked for (old callers pass "720"): the
         // extra pixels cost encode time and uplink bytes on
@@ -885,6 +949,26 @@ class RelayCaptureService : Service() {
         cameraJpegQuality = 40
         cameraFrameIntervalMs = 200L
         cameraEncodeScale = 0.67f
+=======
+        // Capture capped at 640 wide even for "720": the
+        // extra pixels cost encode time and uplink bytes on
+        // every frame and read as lag, not sharpness, at
+        // share preview size.
+        when (intent.getStringExtra("quality") ?: "480") {
+            "720" -> {
+                cameraTargetWidth = 640
+                cameraJpegQuality = 48
+                cameraFrameIntervalMs = 120L
+                cameraEncodeScale = 0.72f
+            }
+            else -> {
+                cameraTargetWidth = 480
+                cameraJpegQuality = 48
+                cameraFrameIntervalMs = 120L
+                cameraEncodeScale = 0.72f
+            }
+        }
+>>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
         applyQualityTier(pendingQualityTier)
         videoMode = MODE_CAMERA
         isStopping = false

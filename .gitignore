@@ -6,6 +6,9 @@ local.properties
 .idea/
 .DS_Store
 dist/
+<<<<<<< HEAD
 *.keystore
 *.jks
 key.properties
+=======
+>>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450

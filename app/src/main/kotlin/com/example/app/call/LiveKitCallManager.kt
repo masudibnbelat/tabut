@@ -11,7 +11,10 @@ import android.media.ToneGenerator
 import android.os.Build
 import android.os.Handler
 import android.os.PowerManager
+<<<<<<< HEAD
 import android.util.Log
+=======
+>>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -207,6 +210,7 @@ class LiveKitCallManager(
     private val audio = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
     // ---- Shared WebRTC plumbing (process-lifetime) ----
+<<<<<<< HEAD
     // Audio and video factories are separate on purpose: an
     // audio-only call must never create the EGL context or
     // the video codec factories. On some phones that native
@@ -234,6 +238,15 @@ class LiveKitCallManager(
     }
     private val videoFactory: PeerConnectionFactory by lazy {
         ensurePeerConnectionFactoryInitialized()
+=======
+    private val eglBase: EglBase by lazy { EglBase.create() }
+    private val factory: PeerConnectionFactory by lazy {
+        PeerConnectionFactory.initialize(
+            PeerConnectionFactory.InitializationOptions.builder(appContext)
+                .setEnableInternalTracer(false)
+                .createInitializationOptions(),
+        )
+>>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
         PeerConnectionFactory.builder()
             .setVideoEncoderFactory(
                 DefaultVideoEncoderFactory(eglBase.eglBaseContext, true, true),
@@ -241,11 +254,14 @@ class LiveKitCallManager(
             .setVideoDecoderFactory(DefaultVideoDecoderFactory(eglBase.eglBaseContext))
             .createPeerConnectionFactory()
     }
+<<<<<<< HEAD
     /** Factory for the current call: local tracks and every
      * PeerConnection of one call come from the same factory. */
     private var activeFactory: PeerConnectionFactory? = null
     private fun factoryFor(video: Boolean): PeerConnectionFactory =
         if (video) videoFactory else audioFactory
+=======
+>>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
     private val initializedRenderers: MutableSet<SurfaceViewRenderer> =
         java.util.Collections.newSetFromMap(WeakHashMap())
 
@@ -350,6 +366,7 @@ class LiveKitCallManager(
 
     fun start(peer: String, displayName: String, video: Boolean) {
         if (peer.isBlank()) return
+<<<<<<< HEAD
         // The click path itself is guarded: a synchronous
         // failure here must show an error, never close the app.
         try {
@@ -357,10 +374,14 @@ class LiveKitCallManager(
         } catch (e: Throwable) {
             onCallSetupFailure("Could not start the call", e, peer, displayName, video)
         }
+=======
+        beginCall(peer, displayName, video, listOf(peer), isGroup = false)
+>>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
     }
 
     /** Group call: mesh, one sealed offer per member. */
     fun startGroup(groupChatId: String, groupName: String, members: List<String>, video: Boolean) {
+<<<<<<< HEAD
         try {
             startGroupInternal(groupChatId, groupName, members, video)
         } catch (e: Throwable) {
@@ -369,6 +390,8 @@ class LiveKitCallManager(
     }
 
     private fun startGroupInternal(groupChatId: String, groupName: String, members: List<String>, video: Boolean) {
+=======
+>>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
         val current = session() ?: return
         val invitees = members.map { it.trim() }
             .filter { it.isNotBlank() && !it.equals(current.username, true) }
@@ -407,6 +430,7 @@ class LiveKitCallManager(
         _state.value = CallState()
     }
 
+<<<<<<< HEAD
     /** One failure path for call setup. WebRTC native/factory
      * failures are [Error]s (UnsatisfiedLinkError,
      * NoClassDefFoundError, …), not Exceptions — catching only
@@ -430,6 +454,8 @@ class LiveKitCallManager(
         }
     }
 
+=======
+>>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
     private fun beginCall(peerKey: String, displayName: String, video: Boolean, invitees: List<String>, isGroup: Boolean) {
         if (_state.value.phase !in listOf(CallPhase.IDLE, CallPhase.ENDED)) return
         val current = session() ?: return
@@ -534,9 +560,15 @@ class LiveKitCallManager(
                 startRingback()
             } catch (e: CancellationException) {
                 throw e
+<<<<<<< HEAD
             } catch (e: Throwable) {
                 if (generation == callGeneration) {
                     onCallSetupFailure("Could not start the call", e, peerKey, displayName, video)
+=======
+            } catch (e: Exception) {
+                if (generation == callGeneration) {
+                    fail(e.message ?: "Could not start the call.")
+>>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
                 }
             }
         }
@@ -598,6 +630,7 @@ class LiveKitCallManager(
     }
 
     fun accept() {
+<<<<<<< HEAD
         // Guarded like the outgoing click path: answering must
         // never close the app either.
         try {
@@ -608,6 +641,8 @@ class LiveKitCallManager(
     }
 
     private fun acceptInternal() {
+=======
+>>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
         val snapshot = _state.value
         if (snapshot.phase != CallPhase.INCOMING) return
         val current = session() ?: return
@@ -679,12 +714,18 @@ class LiveKitCallManager(
                 armConnectTimeout()
             } catch (e: CancellationException) {
                 throw e
+<<<<<<< HEAD
             } catch (e: Throwable) {
                 if (generation == callGeneration) {
                     onCallSetupFailure(
                         "Could not answer the call", e,
                         snapshot.peer, snapshot.peerName, snapshot.video,
                     )
+=======
+            } catch (e: Exception) {
+                if (generation == callGeneration) {
+                    fail(e.message ?: "Could not answer the call.")
+>>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
                 }
             }
         }
@@ -751,8 +792,11 @@ class LiveKitCallManager(
     // ------------------------------------------------------------------
 
     private fun createLocalMedia(video: Boolean) {
+<<<<<<< HEAD
         val factory = factoryFor(video)
         activeFactory = factory
+=======
+>>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
         if (localAudioTrack == null) {
             val source = factory.createAudioSource(MediaConstraints())
             localAudioSource = source
@@ -841,8 +885,12 @@ class LiveKitCallManager(
             bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE
             rtcpMuxPolicy = PeerConnection.RtcpMuxPolicy.REQUIRE
         }
+<<<<<<< HEAD
         val pc = (activeFactory ?: factoryFor(_state.value.video).also { activeFactory = it })
             .createPeerConnection(rtcConfig, object : PeerConnection.Observer {
+=======
+        val pc = factory.createPeerConnection(rtcConfig, object : PeerConnection.Observer {
+>>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
             override fun onSignalingChange(newState: PeerConnection.SignalingState?) = Unit
             override fun onIceConnectionChange(newState: PeerConnection.IceConnectionState?) {
                 scope.launch { onIceState(leg, newState) }
@@ -1305,7 +1353,11 @@ class LiveKitCallManager(
                 recordIsGroup = groupCall
                 if (groupCall) {
                     recordChatId = payload.optString("group_id").ifBlank { "live-$from" }
+<<<<<<< HEAD
                     val groupName = payload.optString("group_name").takeIf { it.isNotBlank() && it != "null" } ?: from
+=======
+                    val groupName = payload.optString("group_name").ifBlank { from }
+>>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
                     recordPeerName = groupName
                     _state.value = _state.value.copy(
                         peerName = groupName,
@@ -1372,9 +1424,15 @@ class LiveKitCallManager(
                 missed = true,
                 peerUsername = from,
                 peerName = if (missedGroup) {
+<<<<<<< HEAD
                     payload.optString("group_name").takeIf { it.isNotBlank() && it != "null" } ?: from
                 } else {
                     payload.optString("from_name").takeIf { it.isNotBlank() && it != "null" } ?: from
+=======
+                    payload.optString("group_name").ifBlank { from }
+                } else {
+                    payload.optString("from_name").ifBlank { from }
+>>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
                 },
                 isGroup = missedGroup,
             )
@@ -1402,9 +1460,15 @@ class LiveKitCallManager(
         val availability = detectAvailability()
         val video = payload.optBoolean("isVideo", true)
         val peerName = if (groupCall) {
+<<<<<<< HEAD
             payload.optString("group_name").takeIf { it.isNotBlank() && it != "null" } ?: payload.optString("from_name").takeIf { it.isNotBlank() && it != "null" } ?: from
         } else {
             payload.optString("from_name").takeIf { it.isNotBlank() && it != "null" } ?: from
+=======
+            payload.optString("group_name").ifBlank { payload.optString("from_name").ifBlank { from } }
+        } else {
+            payload.optString("from_name").ifBlank { from }
+>>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
         }
         recordPeerName = peerName
         _state.value = CallState(
@@ -1639,7 +1703,10 @@ class LiveKitCallManager(
         localAudioTrack = null
         runCatching { localAudioSource?.dispose() }
         localAudioSource = null
+<<<<<<< HEAD
         activeFactory = null
+=======
+>>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
     }
 
     private fun acquireWakeLock() {

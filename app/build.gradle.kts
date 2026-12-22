@@ -35,8 +35,13 @@ android {
         applicationId = "com.example.app"
         minSdk = 26
         targetSdk = 35
+<<<<<<< HEAD
         versionCode = 427
         versionName = "4.3.7"
+=======
+        versionCode = 422
+        versionName = "4.1.5"
+>>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true

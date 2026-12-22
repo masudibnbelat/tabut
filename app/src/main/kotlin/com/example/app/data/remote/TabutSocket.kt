@@ -428,7 +428,11 @@ class TabutSocket(
                 sync = sync, viaDevice = deviceId != null,
             )
         }
+<<<<<<< HEAD
         val wireText = data.optString("text").takeIf { it != "null" } ?: ""
+=======
+        val wireText = data.optString("text")
+>>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
         val wireMediaKey = data.optString("media_key").takeIf { it.isNotBlank() }
         val encrypted = wireText.startsWith("e2ee1.") || wireText.startsWith("e2ee2.") || wireText.startsWith("e2ee3.") || wireText.startsWith("e2eeg1.") ||
             wireMediaKey?.startsWith("e2ee1.") == true || wireMediaKey?.startsWith("e2ee2.") == true || wireMediaKey?.startsWith("e2ee3.") == true
@@ -448,6 +452,7 @@ class TabutSocket(
                 encrypted -> "This message couldn’t be decrypted yet."
                 else -> wireText
             },
+<<<<<<< HEAD
             mediaId = data.optString("media_id").takeIf { it.isNotBlank() && it != "null" },
             mediaKind = data.optString("media_kind").takeIf { it.isNotBlank() && it != "null" },
             fileName = data.optString("file_name").takeIf { it.isNotBlank() && it != "null" },
@@ -458,6 +463,18 @@ class TabutSocket(
             replyMine = data.optBoolean("reply_mine", false),
             replyKind = data.optString("reply_kind").takeIf { it.isNotBlank() && it != "null" },
             replyId = data.optString("reply_id").takeIf { it.isNotBlank() && it != "null" },
+=======
+            mediaId = data.optString("media_id").takeIf { it.isNotBlank() },
+            mediaKind = data.optString("media_kind").takeIf { it.isNotBlank() },
+            fileName = data.optString("file_name").takeIf { it.isNotBlank() },
+            groupId = data.optString("group_id").takeIf { it.isNotBlank() },
+            durationSec = data.optInt("duration_sec", 0),
+            replyTo = data.optString("reply_to").takeIf { it.isNotBlank() && !it.startsWith("e2ee") },
+            replySender = data.optString("reply_sender").takeIf { it.isNotBlank() },
+            replyMine = data.optBoolean("reply_mine", false),
+            replyKind = data.optString("reply_kind").takeIf { it.isNotBlank() },
+            replyId = data.optString("reply_id").takeIf { it.isNotBlank() },
+>>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
             encrypted = encrypted,
             decryptFailed = encrypted,
             rawText = wireText,

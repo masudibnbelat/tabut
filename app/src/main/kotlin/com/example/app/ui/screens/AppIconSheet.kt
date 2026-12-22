@@ -54,7 +54,10 @@ data class AppIconChoice(val alias: String, val label: String, val iconRes: Int)
 val APP_ICON_CHOICES = listOf(
     AppIconChoice("MainActivityDefault", "Tabut", R.drawable.ic_icon_default_full),
     AppIconChoice("MainActivityBlack", "Tabut", R.drawable.ic_icon_black_full),
+<<<<<<< HEAD
     AppIconChoice("MainActivityNewBlue", "Tabut", R.drawable.ic_icon_new_blue_full),
+=======
+>>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
     AppIconChoice("MainActivityClassic", "Tabut", R.drawable.ic_icon_classic_full),
     AppIconChoice("MainActivityBlue", "Tabut", R.drawable.ic_icon_blue_full),
     AppIconChoice("MainActivityDark", "Tabut", R.drawable.ic_icon_dark_full),
@@ -168,7 +171,17 @@ fun AppIconSheet(onDismiss: () -> Unit) {
             Modifier.fillMaxWidth().navigationBarsPadding().padding(vertical = 8.dp),
         ) {
             Text("App icon", fontSize = 20.sp, fontWeight = FontWeight.W800)
+<<<<<<< HEAD
             Spacer(Modifier.height(16.dp))
+=======
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "Choose an icon and name for the app. This is what shows on your home screen and in the app list. Notifications always show the default Tabut icon and name.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 14.sp,
+            )
+            Spacer(Modifier.height(18.dp))
+>>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
             APP_ICON_CHOICES.chunked(4).forEach { row ->
                 Row(Modifier.fillMaxWidth()) {
                     row.forEach { choice ->

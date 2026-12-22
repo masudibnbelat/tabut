@@ -34,6 +34,7 @@ object MessageNotifier {
     private const val CALL_CHANNEL = "tabut_calls_incoming"
     private const val CALL_NOTIFICATION_ID = 7001
 
+<<<<<<< HEAD
     // Per-chat notification bookkeeping. The FCM wake-up uses
     // it to avoid posting a generic alert when the real
     // (decrypted) notification already landed, when the chat
@@ -52,11 +53,23 @@ object MessageNotifier {
 
     private fun prefs(context: Context) =
         context.getSharedPreferences("tabut_notif_state", Context.MODE_PRIVATE)
+=======
+    // Per-chat notification bookkeeping, in memory only. The
+    // FCM wake-up uses it to avoid posting a generic alert
+    // when the real (decrypted) notification already landed,
+    // when the chat was read in the meantime, or when the
+    // push turned out to be a control envelope with no
+    // visible message behind it.
+    private val notifiedAt = mutableMapOf<String, Long>()
+    private val activityAt = mutableMapOf<String, Long>()
+    private val clearedAt = mutableMapOf<String, Long>()
+>>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
 
     fun noteActivity(chatId: String) {
         if (chatId.isNotBlank()) activityAt[chatId] = System.currentTimeMillis()
     }
 
+<<<<<<< HEAD
     fun lastNotifiedAt(context: Context, chatId: String): Long =
         notifiedAt[chatId] ?: prefs(context).getLong("notified_at_$chatId", 0L)
 
@@ -70,6 +83,13 @@ object MessageNotifier {
      * re-alert this id once it has been seen. */
     fun lastNotifiedMessageId(context: Context, chatId: String): String =
         notifiedMessageId[chatId] ?: prefs(context).getString("notified_id_$chatId", "") ?: ""
+=======
+    fun lastNotifiedAt(chatId: String): Long = notifiedAt[chatId] ?: 0L
+
+    fun lastActivityAt(chatId: String): Long = activityAt[chatId] ?: 0L
+
+    fun lastClearedAt(chatId: String): Long = clearedAt[chatId] ?: 0L
+>>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
 
     private fun ensureChannels(context: Context) {
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -212,6 +232,7 @@ object MessageNotifier {
         }
         runCatching {
             NotificationManagerCompat.from(context).notify(chatId.hashCode(), builder.build())
+<<<<<<< HEAD
             val now = System.currentTimeMillis()
             notifiedAt[chatId] = now
             val edit = prefs(context).edit().putLong("notified_at_$chatId", now)
@@ -220,10 +241,14 @@ object MessageNotifier {
                 edit.putString("notified_id_$chatId", messageId)
             }
             edit.apply()
+=======
+            notifiedAt[chatId] = System.currentTimeMillis()
+>>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
         }
     }
 
     fun cancelMessage(context: Context, chatId: String) {
+<<<<<<< HEAD
         if (chatId.isNotBlank()) {
             val now = System.currentTimeMillis()
             clearedAt[chatId] = now
@@ -231,6 +256,9 @@ object MessageNotifier {
                 prefs(context).edit().putLong("cleared_at_$chatId", now).apply()
             }
         }
+=======
+        if (chatId.isNotBlank()) clearedAt[chatId] = System.currentTimeMillis()
+>>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
         runCatching {
             NotificationManagerCompat.from(context).cancel(chatId.hashCode())
         }
@@ -262,6 +290,7 @@ object MessageNotifier {
             answerIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
+<<<<<<< HEAD
         // CallStyle (v4.3.4): the system call template draws
         // the green Receive and red End buttons the user asked
         // for, in the shade and on the lock screen. Answer
@@ -273,6 +302,8 @@ object MessageNotifier {
             .setName(peerName.ifBlank { "Tabut call" })
             .setImportant(true)
             .build()
+=======
+>>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
         val builder = NotificationCompat.Builder(context, CALL_CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_tabut)
             .setColor(ContextCompat.getColor(context, R.color.notification_icon_tint))
@@ -283,6 +314,7 @@ object MessageNotifier {
             .setOngoing(true)
             .setAutoCancel(false)
             .setContentIntent(pending)
+<<<<<<< HEAD
             .setStyle(
                 NotificationCompat.CallStyle.forIncomingCall(
                     caller,
@@ -291,6 +323,10 @@ object MessageNotifier {
                 ),
             )
             .addPerson(caller)
+=======
+            .addAction(0, "Answer", answerPending)
+            .addAction(0, "Decline", com.example.app.call.CallForegroundService.endPendingIntent(context))
+>>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT < 34 || manager.canUseFullScreenIntent()) {
             builder.setFullScreenIntent(pending, true)
