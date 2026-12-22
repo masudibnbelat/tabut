@@ -276,8 +276,7 @@ class E2eeService(
             // throttled/offline heal never leaves the phone unable
             // to seal per-device envelopes it could seal before.
             if (!deviceReady) {
-                var bypassAttemptThrottle = false
-            val persistedId = secure.getString("e2ee_phone_device_id_v1", null)
+                val persistedId = secure.getString("e2ee_phone_device_id_v1", null)
                 val persistedPub = prefs.getString("e2ee_device_pub_v1", null)
                 val currentPub = ownPub?.let { Base64.encodeToString(it, Base64.NO_WRAP) }
                 if (prefs.getBoolean("e2ee_device_ready_v1", false) &&
@@ -482,6 +481,7 @@ class E2eeService(
             // database that had never seen it. Verify against
             // this server once per process; offline keeps the
             // persisted slot usable and retries on a later call.
+            var bypassAttemptThrottle = false
             val persistedId = secure.getString("e2ee_phone_device_id_v1", null)
             val persistedPub = prefs.getString("e2ee_device_pub_v1", null)
             val currentPub = ownPub?.let { Base64.encodeToString(it, Base64.NO_WRAP) }
