@@ -15,10 +15,20 @@
 -keep class org.bouncycastle.jce.provider.BouncyCastleProvider { *; }
 -dontwarn org.bouncycastle.**
 -dontwarn com.google.crypto.tink.**
-# WebRTC native + JNI surface (android-prefixed build lives
-# in livekit.org.webrtc; no LiveKit SDK anymore).
--keep class livekit.org.webrtc.** { *; }
--dontwarn livekit.org.webrtc.**
+# WebRTC native + JNI surface (standard org.webrtc build,
+# io.github.webrtc-sdk:android; no third-party call SDK).
+# CRITICAL (v4.4.0): the WebRTC AAR ships NO
+# consumer-rules.pro, and no Java class references
+# org.jni_zero — only the native library does (JNI init
+# looks up org.jni_zero.JniZero). Keeping only org.webrtc
+# let R8 strip/rename jni_zero in release builds, so
+# loading the native library aborted the whole process
+# (SIGABRT, uncatchable) ~2s into every call, audio and
+# video. Keep BOTH trees.
+-keep class org.webrtc.** { *; }
+-keep class org.jni_zero.** { *; }
+-dontwarn org.webrtc.**
+-dontwarn org.jni_zero.**
 # OkHttp + kotlinx.serialization runtime.
 -dontwarn okhttp3.**
 -dontwarn okio.**

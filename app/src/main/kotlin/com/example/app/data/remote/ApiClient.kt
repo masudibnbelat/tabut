@@ -318,7 +318,7 @@ class ApiClient(
 
     /**
      * Cloudflare STUN/TURN credentials for peer-to-peer WebRTC
-     * calls (server v2.3.0, no LiveKit). POST /calls/turn
+     * calls (server v2.3.0, peer-to-peer). POST /calls/turn
      * returns ice_servers; TURN is present only when the server
      * has a TURN key configured, STUN always is.
      */

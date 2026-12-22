@@ -19,4 +19,4 @@ Lcom/example/app/data/remote/TabutSocket;
 Lcom/example/app/data/remote/E2eeService;
 Lcom/example/app/data/local/TabutDatabase;
 Lcom/example/app/update/UpdateManager;
-Lcom/example/app/call/LiveKitCallManager;
+Lcom/example/app/call/WebRtcCallManager;

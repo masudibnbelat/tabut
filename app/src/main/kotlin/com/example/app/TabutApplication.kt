@@ -2,7 +2,7 @@ package com.example.app
 
 import android.app.Application
 import androidx.room.Room
-import com.example.app.call.LiveKitCallManager
+import com.example.app.call.WebRtcCallManager
 import com.example.app.data.local.SessionStore
 import com.example.app.data.local.TabutDatabase
 import com.example.app.data.local.AppLockStore
@@ -47,7 +47,7 @@ class TabutApplication : Application() {
     lateinit var chatRepository: ChatRepository
         private set
 
-    lateinit var callManager: LiveKitCallManager
+    lateinit var callManager: WebRtcCallManager
         private set
 
     lateinit var updateManager: UpdateManager
@@ -164,7 +164,7 @@ class TabutApplication : Application() {
                 }
             },
         )
-        callManager = LiveKitCallManager(this, api, chatRepository, e2eeService) { authRepository.session.value }
+        callManager = WebRtcCallManager(this, api, chatRepository, e2eeService) { authRepository.session.value }
         // Automatic updates: check GitHub Releases in the background
         // as soon as the app opens and download a newer version
         // without waiting for the user to ask.

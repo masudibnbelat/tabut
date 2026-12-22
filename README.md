@@ -36,29 +36,16 @@ The debug APK assembled successfully, its APK v2 signature was verified, and the
 
 Known remaining gaps: voice/video calls, push/FCM, group-photo editing, and some Flutter-only control-message variants are not fully ported. Automatic update download/install was added in 3.0.8 (see AUTO_UPDATE.md). Group reactions/editing/deleting remain disabled in the UI; direct-chat controls are implemented.
 
-## Native LiveKit calls (2.8.0-kotlin, code 179)
+## Calls (peer-to-peer WebRTC)
 
-1-to-1 Audio/Video buttons in Chat and Profile use LiveKit Android SDK 2.5.0.
-Existing Tabut WebSocket `signal` frames carry only `livekit-invite`,
-`livekit-accept`, `livekit-decline`, `livekit-ended`, and `livekit-busy` setup
-events. Each side requests its own token from the authenticated Tabut API.
-Screen Share and Camera Share still use the existing Tabut relay only.
-
-Server contract used by this build:
-
-- `POST /calls/token`, Authorization: Bearer <Tabut token>
-- JSON request: `room`, `room_name`, `participant`, `identity`, `display_name`,
-  `username`, `is_video`, `video`, `kind` (audio/video)
-- JSON response: `token` (or `access_token`) and `url` (or `livekit_url`/`ws_url`).
-- If the server returns only a token, set `BuildConfig.LIVEKIT_URL` in
-  `app/build.gradle.kts` to the LiveKit websocket URL.
-- To use another route, change `LIVEKIT_TOKEN_PATH`; 404 responses additionally
-  try `/livekit/token`, `/calls/livekit/token`, and `/rtc/token`.
-
-The supplied Flutter 2.8.0 call service uses flutter_webrtc rather than
-LiveKit, so LiveKit calls require both clients on this protocol. The build
-successfully compiles, but actual calls still require a two-device test against
-the configured LiveKit server. Background/FCM call ringing is not implemented.
+Audio/video calls are direct phone-to-phone WebRTC
+(`io.github.webrtc-sdk:android`, `org.webrtc`). Signaling
+(SDP offer/answer, ICE candidates) is sealed with the E2EE
+message ratchet and relayed by the Tabut server, which
+never sees readable signaling or media. STUN/TURN config
+comes from `POST /calls/turn` on the Tabut server. Group
+calls are a thin mesh: the callee answers the caller only.
+Screen/camera share uses the Tabut relay, not WebRTC.
 
 ## Automatic updates (3.0.8)
 

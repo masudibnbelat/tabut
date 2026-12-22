@@ -2691,6 +2691,11 @@ class ChatRepository(
 
     private val resendRequestedAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
+    /** Resend asks received per message id (sender side):
+     * count + last-ask time, for the escalation in
+     * [resendMessage]. */
+    private val resendAsks = java.util.concurrent.ConcurrentHashMap<String, Pair<Int, Long>>()
+
     private fun requestResend(sender: String, messageId: String) {
         if (sender.isBlank() || messageId.isBlank()) return
         // One request per message per 30s: a resend that
@@ -3013,7 +3018,29 @@ class ChatRepository(
         // and ping-pong the session between roots. Only
         // when no session with the requester is established
         // are they all reset.
-        if (!e2ee.hasAnyEstablishedSession(requester)) {
+        //
+        // Escalation (v4.4.1): if the peer asks AGAIN for
+        // the same message at least 20s later, the first
+        // resend plainly did not heal it (it arrived still
+        // unreadable, or never arrived) — continuing the
+        // same session would loop forever, which is how a
+        // bubble stayed "could not be decrypted" for
+        // minutes with both phones online. A repeat ask
+        // therefore resets every session with the peer
+        // (old states are archived, so queued frames can
+        // still be read) and the resend starts a fresh
+        // initiation the peer can adopt. Asks closer than
+        // 20s are duplicates of the same ask, not proof
+        // the first resend failed.
+        val now = System.currentTimeMillis()
+        val previousAsk = resendAsks[message.id]
+        val askCount = when {
+            previousAsk == null -> 1
+            now - previousAsk.second < 20_000 -> previousAsk.first
+            else -> previousAsk.first + 1
+        }
+        resendAsks[message.id] = askCount to now
+        if (askCount >= 2 || !e2ee.hasAnyEstablishedSession(requester)) {
             e2ee.resetAllPeerRatchets(requester)
         }
         // Fresh frame ids (salted): the server dedups on

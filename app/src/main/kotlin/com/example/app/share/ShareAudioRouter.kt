@@ -20,7 +20,7 @@ import kotlinx.coroutines.flow.asStateFlow
  * there was no way to move sound between earpiece, speaker,
  * Bluetooth and a wired headset like in a call.
  *
- * Detection mirrors LiveKitCallManager.detectAvailability
+ * Detection mirrors WebRtcCallManager.detectAvailability
  * (TYPE_BLUETOOTH_SCO / TYPE_BLE_HEADSET, wired types,
  * productName), plus TYPE_BLUETOOTH_A2DP / TYPE_BLE_SPEAKER
  * so music-only headsets also count as Bluetooth here —

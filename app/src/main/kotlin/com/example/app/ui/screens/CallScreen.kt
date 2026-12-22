@@ -70,6 +70,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -79,18 +81,18 @@ import androidx.core.content.ContextCompat
 import com.example.app.call.AudioRoute
 import com.example.app.call.CallPhase
 import com.example.app.call.CallState
-import com.example.app.call.LiveKitCallManager
+import com.example.app.call.WebRtcCallManager
 import com.example.app.ui.components.AvatarImage
 import com.example.app.ui.components.KeepScreenOn
 import com.example.app.ui.components.clickableScale
 import com.example.app.ui.theme.AppColors
 import com.example.app.ui.theme.scaled
 import com.example.app.ui.theme.TabutColors
-import livekit.org.webrtc.SurfaceViewRenderer
-import livekit.org.webrtc.VideoTrack
-import livekit.org.webrtc.EglBase
-import livekit.org.webrtc.RendererCommon
-import livekit.org.webrtc.VideoSink
+import org.webrtc.SurfaceViewRenderer
+import org.webrtc.VideoTrack
+import org.webrtc.EglBase
+import org.webrtc.RendererCommon
+import org.webrtc.VideoSink
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -102,7 +104,7 @@ private val CallControlBgVideo = AppColors.DarkSurface
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun CallScreen(state: CallState, manager: LiveKitCallManager, onMinimize: () -> Unit = {}, pipMode: Boolean = false, showTimer: Boolean = true, autoAnswer: Boolean = false) {
+fun CallScreen(state: CallState, manager: WebRtcCallManager, onMinimize: () -> Unit = {}, pipMode: Boolean = false, showTimer: Boolean = true, autoAnswer: Boolean = false) {
     val context = LocalContext.current
     val incoming = state.phase == CallPhase.INCOMING
     // Video call on screen (ringing, connecting or connected,
@@ -127,6 +129,18 @@ fun CallScreen(state: CallState, manager: LiveKitCallManager, onMinimize: () -> 
         if (state.video) needed += Manifest.permission.CAMERA
         val missing = needed.filter { ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED }
         if (missing.isEmpty()) action() else requestPermissions.launch(missing.toTypedArray())
+    }
+
+    // Opening the call screen closes the keyboard: it used to
+    // stay up over the Mute/End buttons when a call was started
+    // from a chat with the composer focused (v4.3.9, same rule
+    // as the camera and other chat overlays).
+    val focusManager = LocalFocusManager.current
+    val rootView = LocalView.current
+    LaunchedEffect(Unit) {
+        focusManager.clearFocus()
+        androidx.core.view.ViewCompat.getWindowInsetsController(rootView)
+            ?.hide(androidx.core.view.WindowInsetsCompat.Type.ime())
     }
 
     // Answer tapped on the incoming-call notification: accept as
@@ -167,8 +181,8 @@ fun CallScreen(state: CallState, manager: LiveKitCallManager, onMinimize: () -> 
         if (pipMode) {
             // Picture-in-picture window: video only, no controls.
             when {
-                state.remoteVideo != null -> LiveKitVideo(state.remoteVideo!!, manager, Modifier.fillMaxSize(), mirror = false)
-                state.localVideo != null && state.cameraOn -> LiveKitVideo(state.localVideo!!, manager, Modifier.fillMaxSize(), mirror = true)
+                state.remoteVideo != null -> WebRtcVideo(state.remoteVideo!!, manager, Modifier.fillMaxSize(), mirror = false)
+                state.localVideo != null && state.cameraOn -> WebRtcVideo(state.localVideo!!, manager, Modifier.fillMaxSize(), mirror = true)
                 else -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     AvatarImage(state.peer, state.peerName, size = 72.dp)
                 }
@@ -230,13 +244,13 @@ fun CallScreen(state: CallState, manager: LiveKitCallManager, onMinimize: () -> 
                     label = "mainVideoSwap",
                 ) { localMain ->
                     if (localMain) {
-                        LiveKitVideo(state.localVideo!!, manager, Modifier.fillMaxSize(), mirror = true)
+                        WebRtcVideo(state.localVideo!!, manager, Modifier.fillMaxSize(), mirror = true)
                     } else {
-                        LiveKitVideo(state.remoteVideo!!, manager, Modifier.fillMaxSize(), mirror = false)
+                        WebRtcVideo(state.remoteVideo!!, manager, Modifier.fillMaxSize(), mirror = false)
                     }
                 }
-                state.remoteVideo != null -> LiveKitVideo(state.remoteVideo!!, manager, Modifier.fillMaxSize(), mirror = false)
-                state.localVideo != null && state.cameraOn -> LiveKitVideo(state.localVideo!!, manager, Modifier.fillMaxSize(), mirror = true)
+                state.remoteVideo != null -> WebRtcVideo(state.remoteVideo!!, manager, Modifier.fillMaxSize(), mirror = false)
+                state.localVideo != null && state.cameraOn -> WebRtcVideo(state.localVideo!!, manager, Modifier.fillMaxSize(), mirror = true)
                 else -> Box(
                     Modifier.fillMaxSize().statusBarsPadding().padding(top = 120.dp),
                     contentAlignment = Alignment.TopCenter,
@@ -307,9 +321,9 @@ fun CallScreen(state: CallState, manager: LiveKitCallManager, onMinimize: () -> 
                         label = "pipVideoSwap",
                     ) { localMain ->
                         if (localMain) {
-                            LiveKitVideo(state.remoteVideo!!, manager, Modifier.fillMaxSize(), mirror = false, overlay = true)
+                            WebRtcVideo(state.remoteVideo!!, manager, Modifier.fillMaxSize(), mirror = false, overlay = true)
                         } else {
-                            LiveKitVideo(state.localVideo!!, manager, Modifier.fillMaxSize(), mirror = true, overlay = true)
+                            WebRtcVideo(state.localVideo!!, manager, Modifier.fillMaxSize(), mirror = true, overlay = true)
                         }
                     }
                 }
@@ -323,7 +337,7 @@ fun CallScreen(state: CallState, manager: LiveKitCallManager, onMinimize: () -> 
                         .clip(RoundedCornerShape(14.dp)).background(AppColors.DarkCard)
                         .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(14.dp)),
                 ) {
-                    LiveKitVideo(state.localVideo!!, manager, Modifier.fillMaxSize(), mirror = true, overlay = true)
+                    WebRtcVideo(state.localVideo!!, manager, Modifier.fillMaxSize(), mirror = true, overlay = true)
                 }
             }
             AnimatedVisibility(
@@ -638,13 +652,13 @@ private fun callSubtitle(state: CallState): String = when {
 
 /** Group video: two cameras split the screen, more form a grid. */
 @Composable
-private fun RemoteVideoGrid(tracks: List<VideoTrack>, manager: LiveKitCallManager, modifier: Modifier) {
+private fun RemoteVideoGrid(tracks: List<VideoTrack>, manager: WebRtcCallManager, modifier: Modifier) {
     Column(modifier) {
         tracks.chunked(2).forEach { rowTracks ->
             Row(Modifier.weight(1f).fillMaxWidth()) {
                 rowTracks.forEach { track ->
                     Box(Modifier.weight(1f).fillMaxSize()) {
-                        LiveKitVideo(track, manager, Modifier.fillMaxSize(), mirror = false)
+                        WebRtcVideo(track, manager, Modifier.fillMaxSize(), mirror = false)
                     }
                 }
                 if (rowTracks.size == 1) Spacer(Modifier.weight(1f))
@@ -654,7 +668,7 @@ private fun RemoteVideoGrid(tracks: List<VideoTrack>, manager: LiveKitCallManage
 }
 
 @Composable
-private fun LiveKitVideo(track: VideoTrack, manager: LiveKitCallManager, modifier: Modifier, mirror: Boolean, overlay: Boolean = false) {
+private fun WebRtcVideo(track: VideoTrack, manager: WebRtcCallManager, modifier: Modifier, mirror: Boolean, overlay: Boolean = false) {
     val context = LocalContext.current
     val sink = remember(track) { SurfaceViewRenderer(context) }
     DisposableEffect(track, sink) {

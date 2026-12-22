@@ -508,9 +508,17 @@ fun ChatScreen(
 
     // Messages that arrived undecryptable get another chance
     // now that keys may have settled; anything still stuck
-    // asks the sender for a resend.
+    // asks the sender for a resend. Keep asking every 30s
+    // while this chat is open (v4.4.1): one lost request, or
+    // a sender who was offline when it was sent, must not
+    // leave the bubble stuck until the chat is reopened.
+    // The repository throttles requests per message to the
+    // same 30s, so this never spams the sender.
     LaunchedEffect(contact.chatId) {
-        repository.retryDecryptFailed(contact.chatId)
+        while (true) {
+            repository.retryDecryptFailed(contact.chatId)
+            delay(30_000)
+        }
     }
 
     // Media arrives ready to open: anything whose file is not

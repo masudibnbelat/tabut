@@ -71,7 +71,7 @@ interface RelayFrameListener {
 }
 
 /// CalNyx-style relay capture for Tabut share (replaces the old
-/// LiveKit capture path; MediaProjectionService stays untouched
+/// WebRTC capture path; MediaProjectionService stays untouched
 /// for legacy native integrations).
 ///
 /// Screen: MediaProjection (consent result passed from

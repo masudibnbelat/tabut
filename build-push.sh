@@ -56,6 +56,17 @@ Resolve the conflict in those files first, then run this script again.
 Nothing was built or pushed."
 fi
 
+# --- Preflight: WebRTC JNI keep rule -------------------------------------
+# The WebRTC AAR ships no consumer rules, and
+# only its native library references org.jni_zero. If
+# this keep rule is ever lost, R8 strips jni_zero and every
+# call crashes the whole app ~2s in (v4.3.9). Fail fast here
+# instead of publishing a crashing build.
+grep -q '^-keep class org\.jni_zero\.' app/proguard-rules.pro || \
+  fail "app/proguard-rules.pro is missing the org.jni_zero keep rule.
+Without it every call crashes the app. Restore this line, then run again:
+  -keep class org.jni_zero.** { *; }"
+
 # --- Version -------------------------------------------------------------
 CURRENT_VERSION="$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts | head -n 1)"
 [ -n "$CURRENT_VERSION" ] || fail "Could not read versionName from app/build.gradle.kts"
@@ -102,6 +113,31 @@ if [ "$VERSION" != "$CURRENT_VERSION" ]; then
   sed -i "s/versionName = \"$CURRENT_VERSION\"/versionName = \"$VERSION\"/" app/build.gradle.kts
   sed -i "s/versionCode = $CODE/versionCode = $NEW_CODE/" app/build.gradle.kts
   echo "==> Version stamped: $CURRENT_VERSION -> $VERSION (versionCode $CODE -> $NEW_CODE)"
+fi
+
+# --- Android SDK licenses (one-time per machine) ---------------------------
+# A fresh machine stops the build with "licences have not been
+# accepted". Accept them up front when sdkmanager is available.
+SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+if [ -z "$SDK_DIR" ] && [ -f local.properties ]; then
+  SDK_DIR="$(grep -E '^sdk\.dir=' local.properties | head -n 1 | cut -d= -f2- | tr -d '\r' | sed 's/\\:/:/g; s/\\\\/\//g')"
+fi
+if [ -n "$SDK_DIR" ] && command -v cygpath >/dev/null 2>&1; then
+  SDK_DIR="$(cygpath -u "$SDK_DIR" 2>/dev/null || echo "$SDK_DIR")"
+fi
+if [ -n "$SDK_DIR" ] && [ -d "$SDK_DIR" ] && [ ! -f "$SDK_DIR/licenses/android-sdk-license" ]; then
+  SDKM=""
+  for candidate in \
+    "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" \
+    "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager.bat" \
+    "$SDK_DIR/tools/bin/sdkmanager" \
+    "$SDK_DIR/tools/bin/sdkmanager.bat"; do
+    if [ -f "$candidate" ]; then SDKM="$candidate"; break; fi
+  done
+  if [ -n "$SDKM" ]; then
+    echo "==> Accepting Android SDK licenses (one-time on this machine) ..."
+    yes | "$SDKM" --licenses >/dev/null 2>&1 || true
+  fi
 fi
 
 # --- Build ----------------------------------------------------------------

@@ -55,27 +55,15 @@ Then build:
   once the peer is really in the room, controls appear when connected,
   and an incoming call draws above the app lock so it can be answered.
 - **Server 1.3.2** (`tabut-server-1.3.2-full.zip`, cargo check passes):
-  Kotlin `livekit-invite/ended/decline/busy` signals are normalised to
-  offer/hangup/decline, so calls to offline phones are held, pushed
-  and converted to missed calls. **Redeploy the server** for this.
+  Call signals are held for offline phones, pushed, and
+  converted to missed calls.
 
-## Calls need a LiveKit server — check Render
+## Calls are peer-to-peer WebRTC
 
-Call media runs on LiveKit. The Tabut server only mints tokens; it
-returns 503 unless these env vars are set on Render **and** a
-`livekit-server` is reachable at that URL:
-
-```
-LIVEKIT_API_KEY=<key from your livekit-server>
-LIVEKIT_API_SECRET=<secret from your livekit-server>
-LIVEKIT_URL=wss://<your livekit host>
-```
-
-LiveKit Cloud works too: use the project's `wss://…livekit.cloud` URL
-with its API key/secret. Without this, no app build can connect calls.
-Note: the Kotlin app has no FCM yet, so incoming calls ring while the
-app process is alive; a fully closed app gets the missed-call push
-from the server instead.
+Call media flows phone-to-phone (DTLS-SRTP). The Tabut
+server only relays sealed signaling and hands out
+STUN/TURN config via `POST /calls/turn`; no third-party
+call server, account or token is involved.
 
 ## Please test on the phone
 

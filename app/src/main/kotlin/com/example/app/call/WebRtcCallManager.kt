@@ -30,29 +30,29 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
-import livekit.org.webrtc.AudioSource
-import livekit.org.webrtc.AudioTrack
-import livekit.org.webrtc.Camera2Enumerator
-import livekit.org.webrtc.CameraVideoCapturer
-import livekit.org.webrtc.DataChannel
-import livekit.org.webrtc.DefaultVideoDecoderFactory
-import livekit.org.webrtc.DefaultVideoEncoderFactory
-import livekit.org.webrtc.EglBase
-import livekit.org.webrtc.IceCandidate
-import livekit.org.webrtc.MediaConstraints
-import livekit.org.webrtc.MediaStream
-import livekit.org.webrtc.PeerConnection
-import livekit.org.webrtc.PeerConnectionFactory
-import livekit.org.webrtc.RtpParameters
-import livekit.org.webrtc.RtpReceiver
-import livekit.org.webrtc.RtpTransceiver
-import livekit.org.webrtc.SdpObserver
-import livekit.org.webrtc.SessionDescription
-import livekit.org.webrtc.SurfaceTextureHelper
-import livekit.org.webrtc.SurfaceViewRenderer
-import livekit.org.webrtc.VideoCapturer
-import livekit.org.webrtc.VideoSource
-import livekit.org.webrtc.VideoTrack
+import org.webrtc.AudioSource
+import org.webrtc.AudioTrack
+import org.webrtc.Camera2Enumerator
+import org.webrtc.CameraVideoCapturer
+import org.webrtc.DataChannel
+import org.webrtc.DefaultVideoDecoderFactory
+import org.webrtc.DefaultVideoEncoderFactory
+import org.webrtc.EglBase
+import org.webrtc.IceCandidate
+import org.webrtc.MediaConstraints
+import org.webrtc.MediaStream
+import org.webrtc.PeerConnection
+import org.webrtc.PeerConnectionFactory
+import org.webrtc.RtpParameters
+import org.webrtc.RtpReceiver
+import org.webrtc.RtpTransceiver
+import org.webrtc.SdpObserver
+import org.webrtc.SessionDescription
+import org.webrtc.SurfaceTextureHelper
+import org.webrtc.SurfaceViewRenderer
+import org.webrtc.VideoCapturer
+import org.webrtc.VideoSource
+import org.webrtc.VideoTrack
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -112,7 +112,7 @@ data class CallState(
 )
 
 /**
- * Peer-to-peer WebRTC calls (no LiveKit, no SFU). Media flows
+ * Peer-to-peer WebRTC calls (no SFU, no third-party call server). Media flows
  * phone-to-phone with DTLS-SRTP; when NATs block a direct path,
  * Cloudflare TURN relays packets it cannot decrypt. Signaling
  * (SDP offer/answer, ICE candidates) is sealed with the existing
@@ -123,7 +123,7 @@ data class CallState(
  * only (thin callee, as before) — members do not mesh with
  * each other yet.
  */
-class LiveKitCallManager(
+class WebRtcCallManager(
     context: Context,
     private val api: ApiClient,
     private val repository: ChatRepository,
