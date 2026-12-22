@@ -151,6 +151,23 @@ class E2eeService(
     @Volatile private var ownPub: ByteArray? = null
     @Volatile private var ownUploaded = false
     @Volatile private var prekeysLoaded = false
+
+    // Server-directory heal (v4.4.2): the persisted "uploaded /
+    // ready" flags describe whichever server the install last
+    // talked to. After a server move (Render → Cloudflare, fresh
+    // database) they stayed true while the new server held no
+    // identity key, no signed prekey and no device prekeys, so
+    // peers sealed for keys this phone could not open and every
+    // message/call landed undecryptable. These in-memory flags
+    // force one verification against THIS server per process;
+    // the persisted server stamp forces a full heal whenever
+    // the base URL changes.
+    @Volatile private var ownKeyVerifiedThisProcess = false
+    @Volatile private var prekeysVerifiedThisProcess = false
+    @Volatile private var deviceVerifiedThisProcess = false
+    @Volatile private var devicePrekeysVerifiedThisProcess = false
+    @Volatile private var lastHealAttemptAt = 0L
+    @Volatile private var lastHealToken: String? = null
     private var spkId = 0
     private var spkSeed: ByteArray? = null
     private var nextOpkId = 1
@@ -184,39 +201,128 @@ class E2eeService(
         )
     }
 
+    private fun serverStampMismatch(): Boolean =
+        prefs.getString("e2ee_server_stamp_v1", null) != ApiConfig.BASE_URL
+
+    /** The base URL changed since the E2EE directory state was
+     * last verified: every "already uploaded / already ready"
+     * flag now describes a different server, and cached peer
+     * keys/devices may name accounts that do not exist here.
+     * Drop them so the heal below re-uploads and re-fetches
+     * against this server. Ratchet states stay — identity keys
+     * do not change with the server, and a changed peer identity
+     * is handled by the key-refresh paths. */
+    private fun resetServerScopedE2eeState() {
+        ownUploaded = false
+        ownKeyVerifiedThisProcess = false
+        prekeysVerifiedThisProcess = false
+        deviceVerifiedThisProcess = false
+        devicePrekeysVerifiedThisProcess = false
+        deviceReady = false
+        ownDevicesCache = null
+        peerKeys.clear()
+        val editor = prefs.edit()
+            .putBoolean("flutter.e2ee_pubkey_uploaded_v1", false)
+            .putBoolean("e2ee_device_ready_v1", false)
+            .putBoolean("e2ee_device_prekeys_uploaded_v1", false)
+            .putLong("flutter.e2ee_prekey_check_at_v1", 0L)
+            .putLong("e2ee_device_attempt_at_v1", 0L)
+            .putLong("e2ee_device_prekey_topup_at_v1", 0L)
+            .remove("flutter.e2ee_peer_keys_v1")
+        prefs.all.keys
+            .filter { it.startsWith("e2ee_peer_devices_v1_") || it.startsWith("e2ee_last_device_v1_") }
+            .forEach { editor.remove(it) }
+        editor.apply()
+    }
+
     suspend fun ensureOwnKey(): Boolean = withContext(Dispatchers.IO) {
         ensureMutex.withLock {
-            ownPriv?.let {
-                if (!ownUploaded) uploadOwnKey()
-                ensurePhoneDevice()
-                return@withLock true
+            if (ownPriv == null) {
+                LegacySecureStorage.migrate(appContext, secure)
+                val stored = secure.getString("e2ee_privkey_v1", null)
+                val seed = stored?.let { runCatching { Base64.decode(it, Base64.DEFAULT) }.getOrNull() }
+                    ?.takeIf { it.size == 32 }
+                val priv = seed ?: randomBytes(32).also {
+                    secure.edit().putString("e2ee_privkey_v1", Base64.encodeToString(it, Base64.NO_WRAP)).commit()
+                    prefs.edit().putBoolean("flutter.e2ee_pubkey_uploaded_v1", false).apply()
+                }
+                ownPriv = priv
+                ownPub = publicFromPrivate(priv)
+                ownUploaded = prefs.getBoolean("flutter.e2ee_pubkey_uploaded_v1", false)
             }
-            LegacySecureStorage.migrate(appContext, secure)
-            val stored = secure.getString("e2ee_privkey_v1", null)
-            val seed = stored?.let { runCatching { Base64.decode(it, Base64.DEFAULT) }.getOrNull() }
-                ?.takeIf { it.size == 32 }
-            val priv = seed ?: randomBytes(32).also {
-                secure.edit().putString("e2ee_privkey_v1", Base64.encodeToString(it, Base64.NO_WRAP)).commit()
-                prefs.edit().putBoolean("flutter.e2ee_pubkey_uploaded_v1", false).apply()
+            // Heal the key directory against THIS server once per
+            // process (and in full after a server move). A failed
+            // attempt (offline, logged out) retries at most once
+            // a minute instead of on every encrypt/decrypt, and
+            // never blocks local decrypting with the key we hold.
+            // A different session token means a different account
+            // (or the first login after a logged-out start): the
+            // directory entries belong to the account, so verify
+            // again instead of riding the previous account's heal.
+            val currentToken = tokenProvider()
+            if (currentToken != lastHealToken) {
+                val hadToken = lastHealToken != null
+                lastHealToken = currentToken
+                lastHealAttemptAt = 0L
+                if (currentToken != null) {
+                    ownKeyVerifiedThisProcess = false
+                    prekeysVerifiedThisProcess = false
+                    deviceVerifiedThisProcess = false
+                    devicePrekeysVerifiedThisProcess = false
+                    if (hadToken) deviceReady = false
+                }
             }
-            ownPriv = priv
-            ownPub = publicFromPrivate(priv)
-            ownUploaded = prefs.getBoolean("flutter.e2ee_pubkey_uploaded_v1", false)
-            if (!ownUploaded) uploadOwnKey()
-            ensurePrekeys()
-            ensurePhoneDevice()
+            // Restore the persisted device slot immediately so a
+            // throttled/offline heal never leaves the phone unable
+            // to seal per-device envelopes it could seal before.
+            if (!deviceReady) {
+                var bypassAttemptThrottle = false
+            val persistedId = secure.getString("e2ee_phone_device_id_v1", null)
+                val persistedPub = prefs.getString("e2ee_device_pub_v1", null)
+                val currentPub = ownPub?.let { Base64.encodeToString(it, Base64.NO_WRAP) }
+                if (prefs.getBoolean("e2ee_device_ready_v1", false) &&
+                    !persistedId.isNullOrBlank() && persistedPub != null && persistedPub == currentPub
+                ) {
+                    ownDeviceIdCache = persistedId
+                    deviceReady = true
+                }
+            }
+            val stampMismatch = serverStampMismatch()
+            val healNeeded = stampMismatch || !ownKeyVerifiedThisProcess ||
+                !prekeysVerifiedThisProcess || !deviceVerifiedThisProcess ||
+                !devicePrekeysVerifiedThisProcess
+            if (healNeeded) {
+                val now = System.currentTimeMillis()
+                if (lastHealAttemptAt == 0L || now - lastHealAttemptAt >= 60_000L) {
+                    lastHealAttemptAt = now
+                    if (stampMismatch) resetServerScopedE2eeState()
+                    if (!ownUploaded || !ownKeyVerifiedThisProcess) uploadOwnKey()
+                    val prekeysOk = ensurePrekeys(force = stampMismatch)
+                    val deviceOk = ensurePhoneDevice(force = stampMismatch)
+                    if (stampMismatch && ownKeyVerifiedThisProcess && prekeysOk && deviceOk &&
+                        devicePrekeysVerifiedThisProcess
+                    ) {
+                        prefs.edit().putString("e2ee_server_stamp_v1", ApiConfig.BASE_URL).apply()
+                    }
+                }
+            }
             true
         }
     }
 
-    private suspend fun uploadOwnKey() {
-        val token = tokenProvider() ?: return
-        val pub = ownPub ?: return
-        runCatching { api.uploadIdentityKey(token, Base64.encodeToString(pub, Base64.NO_WRAP)) }
+    private suspend fun uploadOwnKey(): Boolean {
+        val token = tokenProvider() ?: return false
+        val pub = ownPub ?: return false
+        // Idempotent upsert on the server: safe to repeat, and
+        // the only way to know this server actually holds the
+        // key peers will fetch.
+        return runCatching { api.uploadIdentityKey(token, Base64.encodeToString(pub, Base64.NO_WRAP)) }
             .onSuccess {
                 ownUploaded = true
+                ownKeyVerifiedThisProcess = true
                 prefs.edit().putBoolean("flutter.e2ee_pubkey_uploaded_v1", true).apply()
             }
+            .isSuccess
     }
 
     suspend fun warmPeerKey(username: String) {
@@ -357,9 +463,9 @@ class E2eeService(
      * in legacy-only mode until the next retry.
      */
     suspend fun ensurePhoneDevice(force: Boolean = false): Boolean {
-        if (deviceReady && !force) return true
+        if (deviceReady && deviceVerifiedThisProcess && !force) return true
         return deviceMutex.withLock {
-            if (deviceReady && !force) return@withLock true
+            if (deviceReady && deviceVerifiedThisProcess && !force) return@withLock true
             // A registration that already succeeded stays ready
             // across process restarts (v3.14.4): deviceReady is
             // in-memory, so without this the 10-minute attempt
@@ -369,6 +475,13 @@ class E2eeService(
             // server, looking exactly like "sync doesn't work".
             // The persisted identity key must still match, so a
             // reinstall with restored prefs re-registers below.
+            //
+            // v4.4.2: the persisted flag alone is no longer proof.
+            // It described the OLD server after a move, so the
+            // phone believed its device existed on a fresh
+            // database that had never seen it. Verify against
+            // this server once per process; offline keeps the
+            // persisted slot usable and retries on a later call.
             val persistedId = secure.getString("e2ee_phone_device_id_v1", null)
             val persistedPub = prefs.getString("e2ee_device_pub_v1", null)
             val currentPub = ownPub?.let { Base64.encodeToString(it, Base64.NO_WRAP) }
@@ -377,11 +490,33 @@ class E2eeService(
             ) {
                 ownDeviceIdCache = persistedId
                 deviceReady = true
-                ensureDevicePrekeys(force = false)
-                return@withLock true
+                if (deviceVerifiedThisProcess) {
+                    ensureDevicePrekeys(force = false, full = !devicePrekeysVerifiedThisProcess)
+                    return@withLock true
+                }
+                val token = tokenProvider() ?: return@withLock true
+                val listed = runCatching { api.listDevices(token) }.getOrNull()
+                    ?: return@withLock true
+                val mine = listed.firstOrNull { it.deviceId == persistedId }
+                if (mine != null && mine.approved && mine.publicKey == currentPub) {
+                    deviceVerifiedThisProcess = true
+                    ownDevicesCache = null
+                    ensureDevicePrekeys(force = false, full = !devicePrekeysVerifiedThisProcess)
+                    return@withLock true
+                }
+                // This server does not know the device (fresh
+                // database / wiped testing DB): fall through to
+                // registration, and force a full prekey upload —
+                // the "already uploaded" flag described the old
+                // server's directory, not this one.
+                prefs.edit().putBoolean("e2ee_device_prekeys_uploaded_v1", false).apply()
+                devicePrekeysVerifiedThisProcess = false
+                bypassAttemptThrottle = true
             }
             val now = System.currentTimeMillis()
-            if (!force && now - prefs.getLong("e2ee_device_attempt_at_v1", 0) < 10 * 60 * 1000L) {
+            if (!force && !bypassAttemptThrottle &&
+                now - prefs.getLong("e2ee_device_attempt_at_v1", 0) < 10 * 60 * 1000L
+            ) {
                 return@withLock deviceReady
             }
             prefs.edit().putLong("e2ee_device_attempt_at_v1", now).apply()
@@ -413,7 +548,23 @@ class E2eeService(
                     // it when it is ours with our key.
                     val relisted = runCatching { api.listDevices(token) }.getOrNull().orEmpty()
                     mine = relisted.firstOrNull { it.deviceId == deviceId && it.publicKey == pubB64 }
-                    if (mine == null) return@withLock false
+                    if (mine == null) {
+                        // The id belongs to another account on
+                        // this server (account switch on the same
+                        // phone, or a restored backup): it can
+                        // never become ours, so mint a fresh
+                        // device id for this account instead of
+                        // failing every heal forever (v4.4.2).
+                        deviceId = "phone-" + java.util.UUID.randomUUID().toString().replace("-", "").take(24)
+                        secure.edit().putString("e2ee_phone_device_id_v1", deviceId).commit()
+                        ownDeviceIdCache = deviceId
+                        prefs.edit().putBoolean("e2ee_device_prekeys_uploaded_v1", false).apply()
+                        devicePrekeysVerifiedThisProcess = false
+                        val retried = runCatching {
+                            api.registerDevice(token, deviceId, LinkedDevicesStore.currentLabel(), "android", pubB64)
+                        }
+                        if (retried.isFailure) return@withLock false
+                    }
                 }
                 if (mine == null || !mine.approved) {
                     runCatching { api.approveDevice(token, deviceId) }.getOrElse { return@withLock false }
@@ -422,12 +573,16 @@ class E2eeService(
                 runCatching { api.approveDevice(token, deviceId) }.getOrElse { return@withLock false }
             }
             deviceReady = true
+            deviceVerifiedThisProcess = true
             prefs.edit()
                 .putBoolean("e2ee_device_ready_v1", true)
                 .putString("e2ee_device_pub_v1", pubB64)
                 .apply()
             ownDevicesCache = null
-            ensureDevicePrekeys(force = false)
+            // Full upload, not the throttled top-up: a device this
+            // server just learned about has no prekey bundle here
+            // yet, whatever the persisted flag says.
+            ensureDevicePrekeys(force = true, full = true)
             true
         }
     }
@@ -437,41 +592,36 @@ class E2eeService(
      * the device id range. The server has no "my device OPK
      * count" endpoint (fetching a bundle would burn one), so
      * top-up is time-based: 20 fresh keys at most once a
-     * day, plus a top-up after one is consumed. */
-    private suspend fun ensureDevicePrekeys(force: Boolean) {
-        if (!deviceReady) return
-        prekeyMutex.withLock {
-            val token = tokenProvider() ?: return
-            val deviceId = ownDeviceId() ?: return
+     * day, plus a top-up after one is consumed.
+     *
+     * v4.4.2: every upload carries the signed prekey. The old
+     * top-up sent one-time keys only, so a device whose bundle
+     * was missing on this server (fresh database after a move)
+     * stayed bundle-less forever — fetch answered 404 and no
+     * fresh session could start. A full upload (50 keys) runs
+     * once per process and whenever the device was (re)created
+     * on this server; the private seeds of replaced one-time
+     * keys stay in local storage, so a peer who already fetched
+     * an older bundle can still be read. */
+    private suspend fun ensureDevicePrekeys(force: Boolean, full: Boolean = false): Boolean {
+        if (!deviceReady) return false
+        return prekeyMutex.withLock {
+            if (devicePrekeysVerifiedThisProcess && !force && !full) return@withLock true
+            val token = tokenProvider() ?: return@withLock false
+            val deviceId = ownDeviceId() ?: return@withLock false
             loadPrekeys()
             val spkSeedLocal = spkSeed
-            if (spkId == 0 || spkSeedLocal == null) return
+            if (spkId == 0 || spkSeedLocal == null) return@withLock false
             val now = System.currentTimeMillis()
             val uploaded = prefs.getBoolean("e2ee_device_prekeys_uploaded_v1", false)
-            if (!uploaded) {
-                val uploads = mutableListOf<JSONObject>()
-                repeat(50) {
-                    val id = nextDeviceOpkId++
-                    val seed = randomBytes(32)
-                    opkSeeds[id] = seed
-                    uploads += JSONObject().put("id", id)
-                        .put("public_key", Base64.encodeToString(publicFromPrivate(seed), Base64.NO_WRAP))
-                }
-                savePrekeys()
-                val spk = JSONObject().put("id", spkId)
-                    .put("public_key", Base64.encodeToString(publicFromPrivate(spkSeedLocal), Base64.NO_WRAP))
-                runCatching { api.uploadDevicePrekeys(token, deviceId, spk, uploads) }
-                    .onSuccess {
-                        prefs.edit()
-                            .putBoolean("e2ee_device_prekeys_uploaded_v1", true)
-                            .putLong("e2ee_device_prekey_topup_at_v1", now)
-                            .apply()
-                    }
-                return
+            val count = when {
+                full || !uploaded -> 50
+                force -> 20
+                now - prefs.getLong("e2ee_device_prekey_topup_at_v1", 0) >= 24 * 60 * 60 * 1000L -> 20
+                else -> return@withLock devicePrekeysVerifiedThisProcess
             }
-            if (!force && now - prefs.getLong("e2ee_device_prekey_topup_at_v1", 0) < 24 * 60 * 60 * 1000L) return
             val uploads = mutableListOf<JSONObject>()
-            repeat(20) {
+            repeat(count) {
                 val id = nextDeviceOpkId++
                 val seed = randomBytes(32)
                 opkSeeds[id] = seed
@@ -479,10 +629,17 @@ class E2eeService(
                     .put("public_key", Base64.encodeToString(publicFromPrivate(seed), Base64.NO_WRAP))
             }
             savePrekeys()
-            runCatching { api.uploadDevicePrekeys(token, deviceId, null, uploads) }
+            val spk = JSONObject().put("id", spkId)
+                .put("public_key", Base64.encodeToString(publicFromPrivate(spkSeedLocal), Base64.NO_WRAP))
+            runCatching { api.uploadDevicePrekeys(token, deviceId, spk, uploads) }
                 .onSuccess {
-                    prefs.edit().putLong("e2ee_device_prekey_topup_at_v1", now).apply()
+                    devicePrekeysVerifiedThisProcess = true
+                    prefs.edit()
+                        .putBoolean("e2ee_device_prekeys_uploaded_v1", true)
+                        .putLong("e2ee_device_prekey_topup_at_v1", now)
+                        .apply()
                 }
+                .isSuccess
         }
     }
 
@@ -1377,14 +1534,20 @@ class E2eeService(
         return sk to dh3
     }
 
-    private suspend fun ensurePrekeys(force: Boolean = false) {
-        prekeyMutex.withLock {
-            val token = tokenProvider() ?: return
+    private suspend fun ensurePrekeys(force: Boolean = false): Boolean {
+        return prekeyMutex.withLock {
+            val token = tokenProvider() ?: return@withLock false
             loadPrekeys()
             val now = System.currentTimeMillis()
             val last = prefs.getLong("flutter.e2ee_prekey_check_at_v1", 0)
             val hasSpk = spkId != 0 && spkSeed != null
-            if (!force && hasSpk && now - last < 60 * 60 * 1000L) return
+            // The hourly throttle only applies once this process
+            // has verified the directory on THIS server (v4.4.2):
+            // a recent check against the old server said nothing
+            // about a fresh database.
+            if (!force && prekeysVerifiedThisProcess && hasSpk &&
+                now - last < 60 * 60 * 1000L
+            ) return@withLock true
             prefs.edit().putLong("flutter.e2ee_prekey_check_at_v1", now).apply()
             if (!hasSpk) {
                 spkId = 1; spkSeed = randomBytes(32); opkSeeds.clear(); nextOpkId = 1
@@ -1395,18 +1558,38 @@ class E2eeService(
                 }
                 savePrekeys()
                 val spk = JSONObject().put("id", spkId).put("public_key", Base64.encodeToString(publicFromPrivate(spkSeed!!), Base64.NO_WRAP))
-                runCatching { api.uploadPrekeys(token, spk, (0 until uploads.length()).map { uploads.getJSONObject(it) }) }
-            } else {
-                val count = api.myPrekeys(token) ?: return
-                if (count >= 10) return
-                val uploads = JSONArray()
-                repeat(50 - count) {
-                    val id = nextOpkId++; val seed = randomBytes(32); opkSeeds[id] = seed
-                    uploads.put(JSONObject().put("id", id).put("public_key", Base64.encodeToString(publicFromPrivate(seed), Base64.NO_WRAP)))
-                }
-                savePrekeys()
-                runCatching { api.uploadPrekeys(token, null, (0 until uploads.length()).map { uploads.getJSONObject(it) }) }
+                val ok = runCatching {
+                    api.uploadPrekeys(token, spk, (0 until uploads.length()).map { uploads.getJSONObject(it) })
+                }.isSuccess
+                if (ok) prekeysVerifiedThisProcess = true
+                return@withLock ok
             }
+            val mine = api.myPrekeys(token) ?: return@withLock false
+            val spkPub = Base64.encodeToString(publicFromPrivate(spkSeed!!), Base64.NO_WRAP)
+            val signedOk = mine.signedPrekeyId == spkId && mine.signedPrekey == spkPub
+            if (signedOk && mine.onetimeCount >= 10) {
+                prekeysVerifiedThisProcess = true
+                return@withLock true
+            }
+            // Signed prekey missing/mismatched on this server, or
+            // the one-time pool is low. Always upload the signed
+            // prekey with the batch (v4.4.2): the old top-up sent
+            // one-time keys only, so a fresh database that held
+            // no signed prekey kept answering bundle fetches with
+            // 404 no matter how often the top-up ran.
+            val need = if (signedOk) (50 - mine.onetimeCount).coerceAtLeast(1) else 50
+            val uploads = JSONArray()
+            repeat(need) {
+                val id = nextOpkId++; val seed = randomBytes(32); opkSeeds[id] = seed
+                uploads.put(JSONObject().put("id", id).put("public_key", Base64.encodeToString(publicFromPrivate(seed), Base64.NO_WRAP)))
+            }
+            savePrekeys()
+            val spk = JSONObject().put("id", spkId).put("public_key", spkPub)
+            val ok = runCatching {
+                api.uploadPrekeys(token, spk, (0 until uploads.length()).map { uploads.getJSONObject(it) })
+            }.isSuccess
+            if (ok) prekeysVerifiedThisProcess = true
+            ok
         }
     }
 

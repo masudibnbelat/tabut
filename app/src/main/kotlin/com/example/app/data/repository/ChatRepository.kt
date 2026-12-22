@@ -2691,6 +2691,11 @@ class ChatRepository(
 
     private val resendRequestedAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
+    /** Resend asks sent per message id (recipient side): the
+     * second ask escalates to a fresh session, see
+     * [requestResend]. */
+    private val resendRequestCounts = java.util.concurrent.ConcurrentHashMap<String, Int>()
+
     /** Resend asks received per message id (sender side):
      * count + last-ask time, for the escalation in
      * [resendMessage]. */
@@ -2706,20 +2711,33 @@ class ChatRepository(
         val last = resendRequestedAt[messageId]
         if (last != null && now - last < 30_000) return
         resendRequestedAt[messageId] = now
+        val askCount = (resendRequestCounts[messageId] ?: 0) + 1
+        resendRequestCounts[messageId] = askCount
         scope.launch {
-            // Do NOT drop the session here. The old code reset
-            // every ratchet with this peer before asking, so
-            // every other queued message encrypted on that
-            // session became undecryptable too, and each of
-            // those failures reset again — one bad message
-            // cascaded into a screen of "could not be
-            // decrypted" (worst on the Go phone, where frames
-            // arrive in bursts after a kill). The request
-            // rides the existing session; the peer's resend
-            // continues it with a fresh ratchet step. If the
-            // session truly is dead, encrypt recovery starts
-            // a fresh one and the old state is archived in
-            // E2eeService, so queued frames can still be read.
+            // First ask rides the existing session: resetting on
+            // every failure cascaded one bad message into a
+            // screen of undecryptable bubbles (burst arrivals
+            // after a kill), and the peer's resend continuing
+            // the session heals the ordinary desync.
+            //
+            // Second ask (v4.4.2) means that did not heal it —
+            // the session itself is dead (server move, peer
+            // re-registered with a new identity, stale cached
+            // keys). The request is encrypted, so asking again
+            // on the dead session deadlocks: the peer cannot
+            // read the ask, never resends, and buddy_accepted
+            // controls fail the same way, which is how chats
+            // looped on "could not be decrypted" plus repeated
+            // buddy requests. Escalate instead: refresh the
+            // peer's key and device list from this server, drop
+            // every session with them (old states are archived,
+            // so queued frames can still be read), and let the
+            // ask start a fresh X3DH session the peer adopts.
+            if (askCount >= 2) {
+                runCatching { e2ee.peerPublicKey(sender, force = true) }
+                runCatching { e2ee.peerDevices(sender, force = true) }
+                e2ee.resetAllPeerRatchets(sender)
+            }
             val payload = JSONObject().put("tabut_control", "resend_request").put("id", messageId)
             val sent = sendControl(sender, MessageKind.REACT, payload.toString(), encrypt = true, notify = false)
             // A failed request (key not ready yet) may be asked
@@ -3533,6 +3551,17 @@ class ChatRepository(
         // for my first message. The control is encrypted
         // like every other control; if it cannot go out
         // now, my first message still connects them.
+        //
+        // Fresh session first (v4.4.2): a request arriving
+        // again after a server move / peer reinstall means
+        // the old session is exactly what is broken, and a
+        // buddy_accepted sealed on it never lands — the peer
+        // keeps sending requests and this side keeps
+        // accepting them. Refresh their key/device list from
+        // this server and start clean (old states archived).
+        runCatching { e2ee.peerPublicKey(username, force = true) }
+        runCatching { e2ee.peerDevices(username, force = true) }
+        e2ee.resetAllPeerRatchets(username)
         sendControl(
             username,
             MessageKind.REACT,

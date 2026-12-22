@@ -1062,7 +1062,14 @@ class WebRtcCallManager(
         val deviceId = if (sealDeviceIds.containsKey(member)) {
             sealDeviceIds[member]
         } else {
-            val found = runCatching { e2ee.peerDevices(member) }.getOrDefault(emptyList())
+            // Fresh list for the first seal of a call (v4.4.2):
+            // the cached list can name a device from before a
+            // server move / peer reinstall, and sealing the
+            // offer for that dead slot makes the callee decline
+            // without ringing. Later seals in the same call
+            // reuse the cached id, so ICE batches do not hit
+            // the device-lookup rate limit.
+            val found = runCatching { e2ee.peerDevices(member, force = true) }.getOrDefault(emptyList())
                 .firstOrNull { it.platform == "android" }?.deviceId
             sealDeviceIds[member] = found
             found

@@ -35,6 +35,17 @@ object ApiConfig {
         else "$WS_URL?token=$token&device_id=${android.net.Uri.encode(deviceId)}"
 }
 
+/** My own legacy prekey directory entry, as the server holds
+ * it. The signed prekey fields matter: a server that only has
+ * one-time prekeys (fresh database, migrated install) answers
+ * bundle fetches with 404, so "count looks fine" is not proof
+ * the bundle works. */
+data class MyPrekeys(
+    val signedPrekeyId: Int?,
+    val signedPrekey: String?,
+    val onetimeCount: Int,
+)
+
 class ApiClient(
     private val client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
@@ -185,9 +196,15 @@ class ApiClient(
         post("/prekeys", body, token).optInt("onetime_count", 0)
     }
 
-    suspend fun myPrekeys(token: String): Int? = withContext(Dispatchers.IO) {
+    suspend fun myPrekeys(token: String): MyPrekeys? = withContext(Dispatchers.IO) {
         try {
-            get("/prekeys/me", token).optInt("onetime_count", 0)
+            val data = get("/prekeys/me", token)
+            val spk = data.optJSONObject("signed_prekey")
+            MyPrekeys(
+                signedPrekeyId = spk?.optInt("id")?.takeIf { it > 0 },
+                signedPrekey = spk?.optString("public_key")?.takeIf { it.isNotBlank() },
+                onetimeCount = data.optInt("onetime_count", 0),
+            )
         } catch (_: Exception) {
             null
         }
