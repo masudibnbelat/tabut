@@ -513,11 +513,7 @@ class E2eeService(
         SyncPayload(
             to = to.lowercase(),
             kind = j.optString("kind").ifBlank { "message" },
-<<<<<<< HEAD
             text = j.optString("text").takeIf { it != "null" } ?: "",
-=======
-            text = j.optString("text"),
->>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
             syncOf = j.optString("syncOf"),
             ts = j.optLong("ts", System.currentTimeMillis()),
             mediaId = j.optString("media_id").takeIf { it.isNotBlank() },

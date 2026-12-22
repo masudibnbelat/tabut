@@ -35,6 +35,27 @@ git remote get-url origin >/dev/null 2>&1 || fail "No git remote named origin. A
 BRANCH="$(git branch --show-current)"
 [ -n "$BRANCH" ] || fail "You are not on a branch (detached HEAD). Run: git checkout main"
 
+# A leftover conflict around the version lines in
+# app/build.gradle.kts is safe to heal automatically: keep the
+# side with the higher versionCode, drop the markers. This also
+# handles Windows CRLF line endings, which a plain sed misses.
+if grep -q '^<<<<<<<' app/build.gradle.kts && command -v perl >/dev/null 2>&1; then
+  perl -0777 -i -pe 's/<<<<<<<[^\n]*\n(.*?)=======\r?\n(.*?)>>>>>>>[^\n]*\n/ my ($a,$b)=($1,$2); my ($ca)=$a=~\/versionCode = (\d+)\/; my ($cb)=$b=~\/versionCode = (\d+)\/; (($ca\/\/0) >= ($cb\/\/0)) ? $a : $b /se' app/build.gradle.kts
+  if ! grep -q '^<<<<<<<' app/build.gradle.kts; then
+    echo "==> Fixed a leftover git conflict in app/build.gradle.kts (kept the higher versionCode)."
+  fi
+fi
+
+# Any other leftover git conflict markers break the build minutes
+# in; catch them now and name the files instead.
+CONFLICTS="$(grep -rInE '^(<<<<<<<|>>>>>>>) ' --exclude-dir=.git --exclude-dir=build --exclude-dir=dist . || true)"
+if [ -n "$CONFLICTS" ]; then
+  echo "$CONFLICTS" >&2
+  fail "Git conflict markers (<<<<<<< / >>>>>>>) are still inside the files above.
+Resolve the conflict in those files first, then run this script again.
+Nothing was built or pushed."
+fi
+
 # --- Version -------------------------------------------------------------
 CURRENT_VERSION="$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts | head -n 1)"
 [ -n "$CURRENT_VERSION" ] || fail "Could not read versionName from app/build.gradle.kts"

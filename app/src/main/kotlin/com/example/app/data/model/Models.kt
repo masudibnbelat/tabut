@@ -152,20 +152,12 @@ data class ChatMessage(
  * encrypted exactly like a text message. These helpers read
  * it back; anything unreadable falls back to the raw text. */
 fun contactCardName(text: String): String =
-<<<<<<< HEAD
     runCatching { org.json.JSONObject(text).optString("name") }.getOrNull()?.takeIf { it.isNotBlank() && it != "null" } ?: "Contact"
-=======
-    runCatching { org.json.JSONObject(text).optString("name") }.getOrNull()?.ifBlank { null } ?: "Contact"
->>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
 
 fun parseContactCard(text: String): Pair<String, List<String>> {
     val json = runCatching { org.json.JSONObject(text) }.getOrNull()
         ?: return text.ifBlank { "Contact" } to emptyList()
-<<<<<<< HEAD
     val name = json.optString("name").takeIf { it.isNotBlank() && it != "null" } ?: "Contact"
-=======
-    val name = json.optString("name").ifBlank { "Contact" }
->>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
     val phonesArray = json.optJSONArray("phones")
     val phones = if (phonesArray == null) emptyList()
     else (0 until phonesArray.length()).map { phonesArray.optString(it) }.filter { it.isNotBlank() }

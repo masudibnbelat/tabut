@@ -175,11 +175,8 @@ import com.example.app.ui.theme.destructiveRed
 import com.example.app.ui.theme.replyQuoteBackground
 import androidx.compose.animation.core.Animatable
 import androidx.compose.runtime.key
-<<<<<<< HEAD
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
-=======
->>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -489,7 +486,6 @@ fun ChatScreen(
     // as the messages, so a badge left stuck by older builds
     // (incoming stored as READ, mark-read never ran) heals
     // the first time the chat opens.
-<<<<<<< HEAD
     // Only mark read while the app is actually on screen
     // (v4.3.4): this effect kept running with the app
     // minimized (composition retained, socket delivering),
@@ -502,9 +498,6 @@ fun ChatScreen(
     val lifecycleState by lifecycleOwner.lifecycle.currentStateFlow.collectAsState()
     LaunchedEffect(messages, contact.unread, lifecycleState) {
         if (!lifecycleState.isAtLeast(Lifecycle.State.STARTED)) return@LaunchedEffect
-=======
-    LaunchedEffect(messages, contact.unread) {
->>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
         val needsRead = contact.unread > 0 ||
             messages.any { !it.mine && it.status != DeliveryStatus.READ && it.id !in readIds }
         if (needsRead) {

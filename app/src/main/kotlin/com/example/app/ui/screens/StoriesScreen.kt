@@ -105,10 +105,7 @@ import com.example.app.ui.theme.AppColors
 import com.example.app.ui.theme.TabutColors
 import com.example.app.ui.theme.scaled
 import kotlinx.coroutines.Dispatchers
-<<<<<<< HEAD
 import kotlinx.coroutines.delay
-=======
->>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -119,7 +116,6 @@ import java.util.Date
 import java.util.Locale
 import com.example.app.ui.components.AlbumIcon
 
-<<<<<<< HEAD
 /** JSONObject.optString turns a JSON null into the literal
  * text "null" — a display name the user never set arrived
  * as exactly that and rendered under the story tile.
@@ -128,8 +124,6 @@ import com.example.app.ui.components.AlbumIcon
 private fun String?.cleanNull(): String =
     this?.takeIf { it.isNotBlank() && it != "null" } ?: ""
 
-=======
->>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
 private data class Story(
     val id: String, val author: String, val authorName: String, val hasAvatar: Boolean,
     val kind: String, val text: String, val mediaUrl: String, val createdAt: Long,
@@ -142,7 +136,6 @@ private data class Story(
         .put("created_at", createdAt / 1000).put("expires_at", expiresAt / 1000).put("visibility", visibility)
         .put("view_count", viewCount).put("viewed_by_me", viewed).put("key_envelope", keyEnvelope)
     companion object {
-<<<<<<< HEAD
         fun from(j: JSONObject): Story {
             val author = j.optString("author_username").cleanNull()
             return Story(j.optString("id").cleanNull(), author,
@@ -157,14 +150,6 @@ private data class Story(
             // only a real e2eeg1 envelope counts.
                 j.optString("key_envelope").takeIf { it.startsWith("e2eeg1.") } ?: "")
         }
-=======
-        fun from(j: JSONObject) = Story(j.optString("id"), j.optString("author_username"), j.optString("author_display_name").ifBlank { j.optString("author_username") },
-            j.optBoolean("author_has_avatar"), j.optString("kind", "text"), j.optString("text"), j.optString("media_url"),
-            j.optLong("created_at") * 1000, j.optLong("expires_at") * 1000, j.optString("visibility", "friends"), j.optInt("view_count"), j.optBoolean("viewed_by_me"),
-            // A JSON null envelope reads back as the text "null";
-            // only a real e2eeg1 envelope counts.
-            j.optString("key_envelope").takeIf { it.startsWith("e2eeg1.") } ?: "")
->>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
     }
 }
 
@@ -524,17 +509,10 @@ fun StoriesScreen(session: Session, api: ApiClient, repository: ChatRepository, 
  * pre-encryption stories). */
 @Composable
 private fun rememberStoryText(story: Story, repository: ChatRepository): String {
-<<<<<<< HEAD
     var text by remember(story.id) { mutableStateOf(story.text.cleanNull()) }
     LaunchedEffect(story.id, story.keyEnvelope) {
         if (story.keyEnvelope.isNotBlank()) {
             repository.decryptStoryEnvelope(story.author, story.keyEnvelope)?.let { text = it.text.cleanNull() }
-=======
-    var text by remember(story.id) { mutableStateOf(story.text) }
-    LaunchedEffect(story.id, story.keyEnvelope) {
-        if (story.keyEnvelope.isNotBlank()) {
-            repository.decryptStoryEnvelope(story.author, story.keyEnvelope)?.let { text = it.text }
->>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
         }
     }
     return text
@@ -603,7 +581,6 @@ private suspend fun ensureStoryMedia(
       // The media file itself is prefetched when the feed
       // loads, so this normally just decodes from disk.
       kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-<<<<<<< HEAD
         // The feed prefetch may still be downloading (or a
         // transient network failure hit it): retry a few
         // times with a growing pause instead of leaving a
@@ -623,13 +600,6 @@ private suspend fun ensureStoryMedia(
                 if (image == null) runCatching { file.delete() }
             }
           } else if (story.kind == "video") {
-=======
-        if (story.kind == "photo") {
-            ensureStoryMedia(context, story, api, token, repository)?.let { file ->
-                image = BitmapFactory.decodeFile(file.absolutePath)
-            }
-        } else if (story.kind == "video") {
->>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
             val thumbFile = File(storyDir(context), "story_${story.id}_thumb.jpg")
             if (thumbFile.exists()) image = BitmapFactory.decodeFile(thumbFile.absolutePath)
             else {
@@ -647,10 +617,7 @@ private suspend fun ensureStoryMedia(
                     retriever.release()
                 }
             }
-<<<<<<< HEAD
           }
-=======
->>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
         }
       }
     }
@@ -662,7 +629,6 @@ private suspend fun ensureStoryMedia(
             contentAlignment = Alignment.Center,
         ) {
             image?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
-<<<<<<< HEAD
             // No thumbnail yet (still loading, or the download
             // failed): the author's picture + kind icon, never
             // a bare empty card.
@@ -680,9 +646,6 @@ private suspend fun ensureStoryMedia(
                 if (storyText.isNotBlank()) Text(storyText, color = Color.White, fontSize = 15.sp, maxLines = 8, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(10.dp), lineHeight = 20.sp)
                 else AvatarImage(story.author, story.authorName, size = 56.dp)
             }
-=======
-            if (story.kind == "text") Text(storyText, color = Color.White, fontSize = 15.sp, maxLines = 8, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(10.dp), lineHeight = 20.sp)
->>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
             if (story.kind == "video") Icon(Icons.Outlined.PlayCircle, null, Modifier.size(30.dp), tint = Color.White)
             if (mine || story.viewed) Box(Modifier.align(Alignment.BottomEnd).padding(5.dp).size(19.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f)), contentAlignment = Alignment.Center) {
                 Icon(if (mine) Icons.Outlined.Visibility else Icons.Outlined.Check, null, Modifier.size(12.dp), tint = Color.White)
@@ -990,15 +953,10 @@ private fun StoryViewer(stories: List<Story>, index: Int, session: Session, api:
                 else items(list.length()) { i ->
                     val j = list.getJSONObject(i)
                     Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-<<<<<<< HEAD
                         val viewerUsername = j.optString("username").cleanNull()
                         val viewerName = j.optString("display_name").cleanNull().ifBlank { viewerUsername }
                         AvatarImage(viewerUsername, viewerName, size = 36.dp)
                         Column(Modifier.padding(start = 10.dp)) { Text(viewerName); Text("@$viewerUsername", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-=======
-                        AvatarImage(j.optString("username"), j.optString("display_name").ifBlank { j.optString("username") }, size = 36.dp)
-                        Column(Modifier.padding(start = 10.dp)) { Text(j.optString("display_name").ifBlank { j.optString("username") }); Text("@${j.optString("username")}", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
->>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
                     }
                 }
             }

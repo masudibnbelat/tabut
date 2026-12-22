@@ -832,24 +832,15 @@ private fun ChatMenuRow(icon: ImageVector, label: String, destructive: Boolean =
 @Composable
 private fun ChatRow(contact: Contact, online: Boolean?, typingLabel: String? = null, disappearingSeconds: Int = 0, onOpen: () -> Unit, onMenu: () -> Unit) {
     val rowInteraction = remember { MutableInteractionSource() }
-<<<<<<< HEAD
     // Messenger-matched row: 64dp avatar, 16sp name, 14sp
     // preview, ~78dp tall. Unread chats read bolder and
-=======
-    // Messenger-scale row: 66dp avatar, 17sp name, 15sp
-    // preview, ~86dp tall. Unread chats read bolder and
->>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
     // darker, the way Messenger marks them.
     val unread = contact.unread > 0
     Row(
         modifier = Modifier.fillMaxWidth()
             .pressScale(rowInteraction, 0.98f)
             .combinedClickable(interactionSource = rowInteraction, indication = null, onClick = onOpen, onLongClick = onMenu)
-<<<<<<< HEAD
             .padding(horizontal = 16.dp, vertical = 8.dp),
-=======
-            .padding(horizontal = 16.dp, vertical = 10.dp),
->>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
         verticalAlignment = Alignment.CenterVertically,
     ) {
         AvatarImage(
@@ -864,11 +855,7 @@ private fun ChatRow(contact: Contact, online: Boolean?, typingLabel: String? = n
                 Text(
                     contact.name.ifBlank { contact.username },
                     fontSize = AppDimens.TextRowTitle,
-<<<<<<< HEAD
                     lineHeight = 20.sp,
-=======
-                    lineHeight = 21.sp,
->>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
                     fontWeight = if (unread) FontWeight.W700 else FontWeight.W600,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -920,11 +907,7 @@ private fun ChatRow(contact: Contact, online: Boolean?, typingLabel: String? = n
                     )
                 }
             }
-<<<<<<< HEAD
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 2.dp)) {
-=======
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
->>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
                 if (typingLabel != null) {
                     // Someone is typing in this chat right
                     // now — the dots take the preview's place.
@@ -932,13 +915,8 @@ private fun ChatRow(contact: Contact, online: Boolean?, typingLabel: String? = n
                     Spacer(Modifier.width(7.dp))
                     Text(
                         typingLabel,
-<<<<<<< HEAD
                         fontSize = 14.sp,
                         lineHeight = 18.sp,
-=======
-                        fontSize = 15.sp,
-                        lineHeight = 19.sp,
->>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
                         color = TabutColors.Success,
                         fontWeight = FontWeight.W600,
                         maxLines = 1,
@@ -953,13 +931,8 @@ private fun ChatRow(contact: Contact, online: Boolean?, typingLabel: String? = n
                 }
                 Text(
                     subtitle,
-<<<<<<< HEAD
                     fontSize = 14.sp,
                     lineHeight = 18.sp,
-=======
-                    fontSize = 15.sp,
-                    lineHeight = 19.sp,
->>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
                     color = when {
                         subtitle.contains("Missed") -> TabutColors.DeleteRed
                         unread -> MaterialTheme.colorScheme.onSurface

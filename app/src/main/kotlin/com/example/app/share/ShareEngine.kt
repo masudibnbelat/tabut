@@ -111,7 +111,6 @@ class ShareEngine(private val context: Context, private val token: String, priva
     // queue is backed up, and step capture quality down/up to
     // match the link. Without this a slow uplink queues stale
     // frames and the viewer watches a frozen past.
-<<<<<<< HEAD
     @Volatile private var qualityTier = 0
     // Byte-budget pacing: earliest time the next video frame
     // may go out, from the last frame's size and the tier's
@@ -126,9 +125,6 @@ class ShareEngine(private val context: Context, private val token: String, priva
     @Volatile private var rxVideoBytesWindow = 0L
     @Volatile private var lastRxStatsSentAt = 0L
     @Volatile private var lastTierDowngradeAt = 0L
-=======
-    @Volatile private var qualityTier = 1
->>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
     @Volatile private var sentVideoWindow = 0
     @Volatile private var droppedVideoWindow = 0
     @Volatile private var goodWindows = 0
@@ -170,10 +166,7 @@ class ShareEngine(private val context: Context, private val token: String, priva
             if (_state.value == State.LIVE) {
                 _elapsed.value = (System.currentTimeMillis() - startedAt) / 1000
                 updateViewerQuality()
-<<<<<<< HEAD
                 sendRxStatsIfDue()
-=======
->>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
                 // Camera share: opposite frames stopped for
                 // ~3 s (camera off, left, link died) — fall
                 // back to your own picture instead of a
@@ -216,7 +209,6 @@ class ShareEngine(private val context: Context, private val token: String, priva
 
     suspend fun start(peer: String, displayName: String, kindName: String) {
         stop()
-<<<<<<< HEAD
         // Every share starts at the lightest tier and steps
         // up only while send windows stay clean: starting
         // mid-tier floods a mobile uplink from the first
@@ -224,13 +216,6 @@ class ShareEngine(private val context: Context, private val token: String, priva
         qualityTier = 0
         nextVideoSendAtMs = 0L
         rxVideoFramesWindow = 0; rxVideoBytesWindow = 0L; lastRxStatsSentAt = 0L; lastTierDowngradeAt = 0L
-=======
-        // Low-end phones start capture at the lightest tier
-        // and step up only while send windows stay clean:
-        // starting mid-tier makes their encoder fall behind
-        // from the first second.
-        qualityTier = if (com.example.app.util.DeviceProfile.isLowEnd(context)) 0 else 1
->>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
         sentVideoWindow = 0; droppedVideoWindow = 0; goodWindows = 0; windowStartedAt = 0L
         stopping = false; _error.value = null; _state.value = State.STARTING
         _speakerOn.value = true
@@ -253,7 +238,6 @@ class ShareEngine(private val context: Context, private val token: String, priva
             sendMediaState()
             captureStart = CaptureStart(kindName, java.util.concurrent.CompletableFuture())
             RelayCaptureService.listener = this
-<<<<<<< HEAD
             // Tier 0 from the first frame, not whatever tier a
             // previous share ended on.
             RelayCaptureService.setQualityTier(qualityTier)
@@ -261,12 +245,6 @@ class ShareEngine(private val context: Context, private val token: String, priva
                 val projection = com.example.app.share.ScreenShareActivity.pendingConsent ?: error("Screen capture was not allowed.")
                 if (projection.first != android.app.Activity.RESULT_OK || !RelayCaptureService.startScreen(context, projection.first, projection.second, "540")) error("Could not start screen capture.")
             } else if (!RelayCaptureService.startCamera(context, "front", "480")) error("Could not start the camera.")
-=======
-            if (kindName == "screen") {
-                val projection = com.example.app.share.ScreenShareActivity.pendingConsent ?: error("Screen capture was not allowed.")
-                if (projection.first != android.app.Activity.RESULT_OK || !RelayCaptureService.startScreen(context, projection.first, projection.second, "720")) error("Could not start screen capture.")
-            } else if (!RelayCaptureService.startCamera(context, "front", "720")) error("Could not start the camera.")
->>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
             RelayCaptureService.setQualityTier(qualityTier)
             ScreenShareActivity.pendingConsent = null
             // The capture service starts on the main looper, so this wait
@@ -287,12 +265,9 @@ class ShareEngine(private val context: Context, private val token: String, priva
 
     suspend fun join(link: String) {
         stop()
-<<<<<<< HEAD
         qualityTier = 0
         nextVideoSendAtMs = 0L
         rxVideoFramesWindow = 0; rxVideoBytesWindow = 0L; lastRxStatsSentAt = 0L; lastTierDowngradeAt = 0L
-=======
->>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
         stopping = false; _error.value = null; _state.value = State.STARTING; host = false
         _speakerOn.value = true
         ShareAudioRouter.start(context)
@@ -481,7 +456,6 @@ class ShareEngine(private val context: Context, private val token: String, priva
                     _remoteFrame.value = null
                 }
             }
-<<<<<<< HEAD
             "rx-stats" -> {
                 // The other side is starving (its received-video
                 // gap is over ~2 s): step our capture tier down
@@ -499,8 +473,6 @@ class ShareEngine(private val context: Context, private val token: String, priva
                     }
                 }
             }
-=======
->>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
             "ended" -> if (!stopping) {
                 reconnectGeneration++
                 _reconnecting.value = false
@@ -522,11 +494,8 @@ class ShareEngine(private val context: Context, private val token: String, priva
         // Video: keep only the newest frame waiting to decode,
         // so a slow decode never builds a stale backlog.
         if (data.size > 1 && data[1].toInt() == 1) {
-<<<<<<< HEAD
             rxVideoFramesWindow++
             rxVideoBytesWindow += data.size.toLong()
-=======
->>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
             lastRemoteVideoAt = System.currentTimeMillis()
             _remoteVideoOn.value = true
             pendingRemoteVideo = data
@@ -536,10 +505,6 @@ class ShareEngine(private val context: Context, private val token: String, priva
                     while (true) {
                         val frame = pendingRemoteVideo ?: break
                         pendingRemoteVideo = null
-<<<<<<< HEAD
-=======
-        pendingOutgoingVideo = null
->>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
                         runCatching {
                             // Plaintext is the raw JPEG — the kind
                             // byte lives in the frame header
@@ -681,7 +646,6 @@ class ShareEngine(private val context: Context, private val token: String, priva
     @Volatile private var frameKeySpec: SecretKeySpec? = null
     @Volatile private var frameKeyBytes: ByteArray? = null
 
-<<<<<<< HEAD
     /** Target video bitrate for the current tier. A screen
      * host gets more than a camera sender (text needs the
      * bytes); a viewer publishing its camera inside a screen
@@ -731,10 +695,6 @@ class ShareEngine(private val context: Context, private val token: String, priva
             adjustQualityIfNeeded()
             return
         }
-=======
-    private fun encryptAndSend(kind: Int, payload: ByteArray) {
-        val secret = key ?: return
->>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
         // Backpressure: if the socket still holds unsent
         // bytes, this video frame is already stale — drop
         // it so the next one goes out near-live.
@@ -756,7 +716,6 @@ class ShareEngine(private val context: Context, private val token: String, priva
             cipher.updateAAD(aad(kind, seq))
             val encrypted = cipher.doFinal(payload)
             val out = ByteBuffer.allocate(5 + 12 + encrypted.size).order(ByteOrder.BIG_ENDIAN).put(kind.toByte()).putInt(seq).put(nonce).put(encrypted).array()
-<<<<<<< HEAD
             val accepted = socket?.send(ByteString.of(*out)) ?: false
             if (kind == 1) {
                 if (accepted) {
@@ -769,11 +728,6 @@ class ShareEngine(private val context: Context, private val token: String, priva
                 } else {
                     droppedVideoWindow++
                 }
-=======
-            socket?.send(ByteString.of(*out))
-            if (kind == 1) {
-                sentVideoWindow++
->>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
                 adjustQualityIfNeeded()
             }
         } catch (_: Exception) { }
@@ -793,7 +747,6 @@ class ShareEngine(private val context: Context, private val token: String, priva
         if (total > 0) {
             val dropRatio = droppedVideoWindow.toFloat() / total
             when {
-<<<<<<< HEAD
                 dropRatio > 0.6f && qualityTier > 0 -> {
                     // Severe dropping: straight to the bottom
                     // tier instead of one step per window.
@@ -801,8 +754,6 @@ class ShareEngine(private val context: Context, private val token: String, priva
                     RelayCaptureService.setQualityTier(qualityTier)
                     goodWindows = 0
                 }
-=======
->>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
                 dropRatio > 0.25f && qualityTier > 0 -> {
                     qualityTier--
                     RelayCaptureService.setQualityTier(qualityTier)
@@ -810,11 +761,7 @@ class ShareEngine(private val context: Context, private val token: String, priva
                 }
                 droppedVideoWindow == 0 -> {
                     goodWindows++
-<<<<<<< HEAD
                     if (goodWindows >= 4 && qualityTier < 2) {
-=======
-                    if (goodWindows >= 2 && qualityTier < 2) {
->>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
                         qualityTier++
                         RelayCaptureService.setQualityTier(qualityTier)
                         goodWindows = 0
@@ -892,12 +839,8 @@ class ShareEngine(private val context: Context, private val token: String, priva
         // stays black otherwise.
         if (enabled) {
             RelayCaptureService.listener = this
-<<<<<<< HEAD
             RelayCaptureService.setQualityTier(qualityTier)
             RelayCaptureService.startCamera(context, "front", "480")
-=======
-            RelayCaptureService.startCamera(context, "front", "720")
->>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
         } else {
             RelayCaptureService.stopCamera()
             _localFrame.value = null
@@ -918,13 +861,9 @@ class ShareEngine(private val context: Context, private val token: String, priva
         _videoOn.value = false
         _micOn.value = false
         _remoteVideoOn.value = false; lastRemoteVideoAt = 0L
-<<<<<<< HEAD
         qualityTier = 0; nextVideoSendAtMs = 0L
         rxVideoFramesWindow = 0; rxVideoBytesWindow = 0L; lastRxStatsSentAt = 0L; lastTierDowngradeAt = 0L
         sentVideoWindow = 0; droppedVideoWindow = 0; goodWindows = 0; windowStartedAt = 0L
-=======
-        qualityTier = 1; sentVideoWindow = 0; droppedVideoWindow = 0; goodWindows = 0; windowStartedAt = 0L
->>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
         pendingRemoteVideo = null
         pendingOutgoingVideo = null
         reconnectGeneration++

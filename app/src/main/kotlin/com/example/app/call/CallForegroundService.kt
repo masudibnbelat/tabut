@@ -11,10 +11,7 @@ import android.content.pm.ServiceInfo
 import android.net.Uri
 import android.os.Build
 import android.os.IBinder
-<<<<<<< HEAD
 import android.util.Log
-=======
->>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.example.app.MainActivity
@@ -40,16 +37,12 @@ class CallForegroundService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var lastPhase: CallPhase? = null
     private var lastVideo: Boolean? = null
-<<<<<<< HEAD
     private var foregroundFailed = false
-=======
->>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
-<<<<<<< HEAD
         // Nothing in here may crash the app: a failure to build
         // the call notification degrades to a plain
         // notification + stopSelf, never a process death.
@@ -82,31 +75,10 @@ class CallForegroundService : Service() {
                         }
                     }
                 }.onFailure { Log.e("TabutCall", "call service state update failed", it) }
-=======
-        ensureChannel()
-        val manager = (application as TabutApplication).callManager
-        scope.launch {
-            manager.state.collect { state ->
-                if (state.phase == CallPhase.IDLE || state.phase == CallPhase.ENDED) {
-                    stopForeground(STOP_FOREGROUND_REMOVE)
-                    stopSelf()
-                } else {
-                    val notification = buildNotification(state)
-                    if (state.phase != lastPhase || state.video != lastVideo) {
-                        lastPhase = state.phase
-                        lastVideo = state.video
-                        startForegroundWithTypes(notification, state.video)
-                    } else {
-                        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                        nm.notify(NOTIFICATION_ID, notification)
-                    }
-                }
->>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
             }
         }
     }
 
-<<<<<<< HEAD
     /** Every startForeground variant was refused. Post the
      * notification plainly and stop promptly: a service that
      * was started with startForegroundService but never goes
@@ -147,22 +119,6 @@ class CallForegroundService : Service() {
             }
         }.onFailure {
             Log.e("TabutCall", "call service onStartCommand failed", it)
-=======
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_END) {
-            val manager = (application as TabutApplication).callManager
-            if (manager.state.value.phase == CallPhase.INCOMING) manager.decline() else manager.hangUp()
-        }
-        // Android requires startForeground soon after start; the
-        // state collector above does it, but cover the race where
-        // the call already ended before collection began.
-        val state = (application as TabutApplication).callManager.state.value
-        if (state.phase != CallPhase.IDLE && state.phase != CallPhase.ENDED) {
-            startForegroundWithTypes(buildNotification(state), state.video)
-            lastPhase = state.phase
-            lastVideo = state.video
-        } else {
->>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
             stopSelf()
         }
         return START_NOT_STICKY
@@ -173,18 +129,11 @@ class CallForegroundService : Service() {
         super.onDestroy()
     }
 
-<<<<<<< HEAD
     private fun startForegroundWithTypes(notification: Notification, video: Boolean): Boolean {
         if (Build.VERSION.SDK_INT < 30) {
             return runCatching { startForeground(NOTIFICATION_ID, notification) }
                 .onFailure { Log.e("TabutCall", "startForeground failed", it) }
                 .isSuccess
-=======
-    private fun startForegroundWithTypes(notification: Notification, video: Boolean) {
-        if (Build.VERSION.SDK_INT < 30) {
-            startForeground(NOTIFICATION_ID, notification)
-            return
->>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
         }
         // Android 14+ throws SecurityException when a type's
         // permission is not granted yet (e.g. camera on an
@@ -195,11 +144,7 @@ class CallForegroundService : Service() {
             (if (video) ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA else 0)
         val withoutCamera = ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL or
             ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-<<<<<<< HEAD
         return runCatching { startForeground(NOTIFICATION_ID, notification, full) }
-=======
-        runCatching { startForeground(NOTIFICATION_ID, notification, full) }
->>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
             .recoverCatching { startForeground(NOTIFICATION_ID, notification, withoutCamera) }
             .recoverCatching {
                 startForeground(
@@ -208,13 +153,9 @@ class CallForegroundService : Service() {
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL,
                 )
             }
-<<<<<<< HEAD
             .recoverCatching { startForeground(NOTIFICATION_ID, notification) }
             .onFailure { Log.e("TabutCall", "startForeground failed for every type", it) }
             .isSuccess
-=======
-            .onFailure { runCatching { startForeground(NOTIFICATION_ID, notification) } }
->>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
     }
 
     private fun buildNotification(state: CallState): Notification {
@@ -267,7 +208,6 @@ class CallForegroundService : Service() {
                 answerIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
-<<<<<<< HEAD
             // CallStyle (v4.3.4): system green Receive / red
             // End buttons in the shade and on the lock screen.
             // Answer keeps the tabut://call/answer auto-answer
@@ -279,10 +219,6 @@ class CallForegroundService : Service() {
             builder.setStyle(
                 NotificationCompat.CallStyle.forIncomingCall(caller, endPending, answerPending),
             ).addPerson(caller)
-=======
-            builder.addAction(0, "Answer", answerPending)
-            builder.addAction(0, "Decline", endPending)
->>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             if (Build.VERSION.SDK_INT < 34 || nm.canUseFullScreenIntent()) {
                 builder.setFullScreenIntent(openPending, true)
@@ -294,13 +230,9 @@ class CallForegroundService : Service() {
     }
 
     private fun ensureChannel() {
-<<<<<<< HEAD
         val nm = runCatching {
             getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         }.getOrNull() ?: return
-=======
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
->>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
         // The old single channel was high-importance, so even the
         // user's own outgoing call popped up. Channel importance
         // cannot be lowered after creation, so retire it and use

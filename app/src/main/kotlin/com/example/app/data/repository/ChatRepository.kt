@@ -1705,11 +1705,7 @@ class ChatRepository(
             owner = owner,
             chatId = chatId,
             username = groupId,
-<<<<<<< HEAD
             name = json.optString("name").takeIf { it.isNotBlank() && it != "null" } ?: "Group",
-=======
-            name = json.optString("name").ifBlank { "Group" },
->>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
             kind = "group",
             lastMessage = existing?.lastMessage ?: "Tap to open chat",
             lastTime = existing?.lastTime ?: createdAt,
@@ -2590,7 +2586,6 @@ class ChatRepository(
         if (chatVisible) {
             com.example.app.notify.MessageNotifier.cancelMessage(appContext, chatId)
         }
-<<<<<<< HEAD
         // Never alert the same message id twice (v4.3.4): a
         // healed resend is the one exception, replacing the
         // generic alert with the real text. A server missed-
@@ -2603,9 +2598,6 @@ class ChatRepository(
                 com.example.app.notify.MessageNotifier.lastNotifiedAt(appContext, chatId) < 120_000
         if ((!alreadyStored || healed) && !alreadyAlerted && !missedAlreadyAlerted &&
             !chatVisible && !contact.muted && !contact.hidden && tombstoneSender == null) {
-=======
-        if ((!alreadyStored || healed) && !chatVisible && !contact.muted && !contact.hidden && tombstoneSender == null) {
->>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
             val title = contact.name.ifBlank { message.fromUsername }
             val body = when {
                 stored.decryptFailed -> "New message"

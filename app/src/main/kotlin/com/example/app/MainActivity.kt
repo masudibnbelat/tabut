@@ -43,14 +43,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-<<<<<<< HEAD
         // Immediate foreground flag for notifications:
         // ProcessLifecycleOwner delays its ON_STOP by ~700ms,
         // and a message landing in that window in the open
         // chat was swallowed as "being read".
         com.example.app.data.repository.ChatRepository.appInForeground = true
-=======
->>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
         // Back in the app: offer a downloaded update again and
         // refresh a stale update check in the background.
         val app = application as TabutApplication
@@ -73,7 +70,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-<<<<<<< HEAD
     override fun onStop() {
         // Minimized: the still-open chat must notify like any
         // other chat from this moment, not after the
@@ -82,8 +78,6 @@ class MainActivity : ComponentActivity() {
         super.onStop()
     }
 
-=======
->>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
     override fun onDestroy() {
         activityScope.cancel()
         super.onDestroy()

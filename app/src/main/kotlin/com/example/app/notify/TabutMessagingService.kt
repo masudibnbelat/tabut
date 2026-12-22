@@ -70,13 +70,9 @@ class TabutMessagingService : FirebaseMessagingService() {
             }
             "missed_call" -> {
                 val video = data["is_video"] == "true"
-<<<<<<< HEAD
                 if (chatId.isNotBlank() &&
                     System.currentTimeMillis() - MessageNotifier.lastNotifiedAt(applicationContext, chatId) > 120_000
                 ) {
-=======
-                if (chatId.isNotBlank()) {
->>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
                     MessageNotifier.notifyMessage(
                         applicationContext,
                         chatId,
@@ -119,7 +115,6 @@ class TabutMessagingService : FirebaseMessagingService() {
                     }.getOrNull()
                     CoroutineScope(Dispatchers.IO).launch {
                       try {
-<<<<<<< HEAD
                         // Two checks (v4.3.4): the sender's
                         // outbox retry can land ~30s after the
                         // push, so a sync that missed the first
@@ -157,17 +152,6 @@ class TabutMessagingService : FirebaseMessagingService() {
                             if (latest == null &&
                                 MessageNotifier.lastNotifiedAt(context, chatId) > pushAt - 30_000
                             ) return@launch
-=======
-                        delay(10_000)
-                        val repo = app?.chatRepository ?: return@launch
-                        if (com.example.app.data.repository.ChatRepository.isChatVisible(chatId)) return@launch
-                        if (MessageNotifier.lastClearedAt(chatId) > pushAt) return@launch
-                        if (MessageNotifier.lastNotifiedAt(chatId) > pushAt - 30_000) return@launch
-                        val unread = runCatching { repo.hasUnread(chatId) }.getOrDefault(false)
-                        val synced = MessageNotifier.lastActivityAt(chatId) > pushAt
-                        if (unread || !synced) {
-                            val latest = runCatching { repo.latestIncomingMessage(chatId) }.getOrNull()
->>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
                             MessageNotifier.notifyMessage(
                                 context,
                                 chatId,
@@ -176,10 +160,7 @@ class TabutMessagingService : FirebaseMessagingService() {
                                 peerUsername = fromUser.takeIf { it.isNotBlank() },
                                 messageId = latest?.id,
                             )
-<<<<<<< HEAD
                             return@launch
-=======
->>>>>>> 5edf988e15a63a0c6536e2de702dd485fd222450
                         }
                       } finally {
                         runCatching { if (wakeLock?.isHeld == true) wakeLock.release() }
