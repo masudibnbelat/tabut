@@ -25,8 +25,14 @@ import javax.crypto.Mac
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
-/** Drop a video frame when more than this many bytes are still queued on the socket. */
-private const val MAX_QUEUED_VIDEO_BYTES = 64L * 1024L
+/** Drop a video frame when more than this many bytes are
+ * still queued on the socket. v4.4.2: 64 KB was seconds of
+ * stale picture on a weak uplink (64 KB at 200 kbps is
+ * ~2.6 s in flight) — that queue WAS the 3-5 s share
+ * latency. 16 KB keeps the in-flight backlog under ~0.6 s
+ * even on a poor link; fresher frames replace dropped
+ * ones instead of queueing behind them. */
+private const val MAX_QUEUED_VIDEO_BYTES = 16L * 1024L
 
 /** Encrypted JPEG/PCM relay transport; the server never receives a media key. */
 class ShareEngine(private val context: Context, private val token: String, private val api: ApiClient, private val username: String, private val onInvite: (String, JSONObject) -> Unit) : RelayFrameListener {
@@ -159,7 +165,32 @@ class ShareEngine(private val context: Context, private val token: String, priva
     private val audioExecutor = Executors.newSingleThreadExecutor()
     @Volatile private var previewFrameCount = 0
     @Volatile private var previewDecodeBusy = false
-    private val client = OkHttpClient.Builder().pingInterval(20, TimeUnit.SECONDS).readTimeout(0, TimeUnit.SECONDS).build()
+    // Small TCP send buffer (v4.4.2): the kernel buffer is
+    // invisible to OkHttp's queueSize(), and a big one holds
+    // seconds of stale frames the drop logic cannot see.
+    // Capping it keeps total in-flight video near-live.
+    private val client = OkHttpClient.Builder()
+        .pingInterval(20, TimeUnit.SECONDS)
+        .readTimeout(0, TimeUnit.SECONDS)
+        .socketFactory(object : javax.net.SocketFactory() {
+            override fun createSocket(): java.net.Socket =
+                java.net.Socket().apply { sendBufferSize = 32 * 1024 }
+            override fun createSocket(host: String, port: Int): java.net.Socket =
+                createSocket().apply { connect(java.net.InetSocketAddress(host, port)) }
+            override fun createSocket(host: String, port: Int, localHost: java.net.InetAddress, localPort: Int): java.net.Socket =
+                createSocket().apply {
+                    bind(java.net.InetSocketAddress(localHost, localPort))
+                    connect(java.net.InetSocketAddress(host, port))
+                }
+            override fun createSocket(host: java.net.InetAddress, port: Int): java.net.Socket =
+                createSocket().apply { connect(java.net.InetSocketAddress(host, port)) }
+            override fun createSocket(address: java.net.InetAddress, port: Int, localAddress: java.net.InetAddress, localPort: Int): java.net.Socket =
+                createSocket().apply {
+                    bind(java.net.InetSocketAddress(localAddress, localPort))
+                    connect(java.net.InetSocketAddress(address, port))
+                }
+        })
+        .build()
     private var startedAt = 0L
     private val ticker = Thread {
         while (!Thread.currentThread().isInterrupted) {
@@ -463,10 +494,10 @@ class ShareEngine(private val context: Context, private val token: String, priva
                 // Rate-limited so a burst of reports (several
                 // viewers) cannot slam the tier repeatedly.
                 val gapMs = msg.optLong("gap_ms")
-                if (gapMs > 2_000L) {
+                if (gapMs > 1_200L) {
                     goodWindows = 0
                     val now = System.currentTimeMillis()
-                    if (qualityTier > 0 && now - lastTierDowngradeAt >= 3_000L) {
+                    if (qualityTier > 0 && now - lastTierDowngradeAt >= 2_000L) {
                         qualityTier--
                         RelayCaptureService.setQualityTier(qualityTier)
                         lastTierDowngradeAt = now
@@ -653,9 +684,9 @@ class ShareEngine(private val context: Context, private val token: String, priva
     private fun targetVideoBitrateBps(): Long {
         val screenHost = host && _session.value?.kind == "screen"
         return if (screenHost) {
-            when (qualityTier) { 0 -> 600_000L; 2 -> 1_800_000L; else -> 1_100_000L }
+            when (qualityTier) { 0 -> 350_000L; 2 -> 1_100_000L; else -> 650_000L }
         } else {
-            when (qualityTier) { 0 -> 350_000L; 2 -> 1_100_000L; else -> 700_000L }
+            when (qualityTier) { 0 -> 250_000L; 2 -> 800_000L; else -> 450_000L }
         }
     }
 
@@ -743,7 +774,7 @@ class ShareEngine(private val context: Context, private val token: String, priva
             return
         }
         val total = sentVideoWindow + droppedVideoWindow
-        if (total < 15 && now - windowStartedAt < 3000L) return
+        if (total < 8 && now - windowStartedAt < 1500L) return
         if (total > 0) {
             val dropRatio = droppedVideoWindow.toFloat() / total
             when {

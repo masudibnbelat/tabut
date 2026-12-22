@@ -302,16 +302,21 @@ class RelayCaptureService : Service() {
             // budget. A smaller picture that moves beats a
             // sharp slideshow.
             0 -> {
-                screenJpegQuality = 40; screenFrameIntervalMs = 200L; screenEncodeScale = 0.67f
-                cameraJpegQuality = 40; cameraFrameIntervalMs = 200L; cameraEncodeScale = 0.67f
+                // v4.4.2: smaller still — on a weak uplink a
+                // 360-wide q40 screen frame is 30-50 KB, over
+                // a second of upload by itself. ~300 wide at
+                // q38 roughly halves the bytes, so motion
+                // stays near-live instead of seconds behind.
+                screenJpegQuality = 38; screenFrameIntervalMs = 200L; screenEncodeScale = 0.56f
+                cameraJpegQuality = 38; cameraFrameIntervalMs = 200L; cameraEncodeScale = 0.60f
             }
             2 -> {
                 screenJpegQuality = 50; screenFrameIntervalMs = 120L; screenEncodeScale = 1.0f
                 cameraJpegQuality = 50; cameraFrameIntervalMs = 120L; cameraEncodeScale = 1.0f
             }
             else -> {
-                screenJpegQuality = 44; screenFrameIntervalMs = 150L; screenEncodeScale = 0.83f
-                cameraJpegQuality = 44; cameraFrameIntervalMs = 150L; cameraEncodeScale = 0.83f
+                screenJpegQuality = 42; screenFrameIntervalMs = 150L; screenEncodeScale = 0.75f
+                cameraJpegQuality = 42; cameraFrameIntervalMs = 150L; cameraEncodeScale = 0.75f
             }
         }
     }
