@@ -1,0 +1,22 @@
+# Baseline/startup profile (v4.2.8): the classes on the
+# app-open path, so Android pre-compiles them at install
+# instead of interpreting them on the first launches.
+HSPLcom/example/app/TabutApplication;->onCreate()V
+HSPLcom/example/app/MainActivity;->onCreate(Landroid/os/Bundle;)V
+Lcom/example/app/TabutApplication;
+Lcom/example/app/MainActivity;
+Lcom/example/app/ui/TabutRootKt;
+Lcom/example/app/ui/screens/HomeScreenKt;
+Lcom/example/app/ui/screens/ChatScreenKt;
+Lcom/example/app/ui/screens/ChatComposerKt;
+Lcom/example/app/ui/components/CommonKt;
+Lcom/example/app/ui/theme/ThemeKt;
+Lcom/example/app/ui/theme/TokensKt;
+Lcom/example/app/data/repository/ChatRepository;
+Lcom/example/app/data/repository/AuthRepository;
+Lcom/example/app/data/remote/ApiClient;
+Lcom/example/app/data/remote/TabutSocket;
+Lcom/example/app/data/remote/E2eeService;
+Lcom/example/app/data/local/TabutDatabase;
+Lcom/example/app/update/UpdateManager;
+Lcom/example/app/call/LiveKitCallManager;

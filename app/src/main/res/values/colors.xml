@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="window_background">#FFFFFF</color>
+    <color name="brand_blue">#0079FF</color>
+    <!-- Notification small-icon tint: black on the light shade,
+         white on the dark shade (values-night). No blue. -->
+    <color name="notification_icon_tint">#111111</color>
+    <color name="ic_launcher_background">#FFFFFF</color>
+</resources>
